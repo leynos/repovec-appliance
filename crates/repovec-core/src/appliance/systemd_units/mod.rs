@@ -64,6 +64,10 @@ mod validate;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_proptest;
+#[cfg(test)]
+mod tests_proptest_strategies;
 
 // The contract vocabulary is re-exported under the module's own name so the
 // validators, their tests, and the public API all keep referring to a single

@@ -12,6 +12,8 @@ accepted = []
 
 [patterns]
 ignore = [
+  # The upstream systemd unit verification executable has a fixed name.
+  '\bsystemd-analyze\b',
   # The mold linker, named in the build standard and Cargo configuration. The
   # checker's `regex` crate has no lookaround, so the delimiters are matched
   # instead of asserted: most occurrences are subwords inside identifiers

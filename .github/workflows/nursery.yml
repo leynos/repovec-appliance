@@ -1,0 +1,82 @@
+name: Nursery crates
+
+permissions:
+  contents: read
+
+# CI already checks Markdown across the repository, including nursery READMEs.
+'on':
+  push:
+    branches: [main]
+    paths:
+      - 'crates/nursery/**'
+      - '.github/workflows/nursery.yml'
+  pull_request:
+    paths:
+      - 'crates/nursery/**'
+      - '.github/workflows/nursery.yml'
+  workflow_dispatch:
+
+jobs:
+  nursery:
+    name: nursery
+    runs-on: >-
+      ${{ (github.event.pull_request.head.repo.fork
+      || github.event.pull_request.user.login == 'dependabot[bot]')
+      && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Setup Rust
+        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          install-binstall: false
+          use-sccache: false
+      - name: Install build standard
+        run: make install-build-tools
+      - name: Check nursery formatting
+        run: cargo fmt --manifest-path crates/nursery/Cargo.toml --all -- --check
+      - name: Check nursery interfaces
+        run: >-
+          cargo check --locked --manifest-path crates/nursery/Cargo.toml --workspace
+          --all-targets
+      - name: Lint nursery interfaces
+        run: >-
+          cargo clippy --locked --manifest-path crates/nursery/Cargo.toml --workspace
+          --all-targets -- -D warnings
+      - name: Test nursery interfaces
+        run: >-
+          cargo test --locked --manifest-path crates/nursery/Cargo.toml --workspace
+      - name: Build nursery documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc --locked --manifest-path crates/nursery/Cargo.toml --workspace
+          --no-deps
+
+  nursery-msrv:
+    name: nursery-msrv
+    runs-on: >-
+      ${{ (github.event.pull_request.head.repo.fork
+      || github.event.pull_request.user.login == 'dependabot[bot]')
+      && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Setup minimum supported Rust
+        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          install-binstall: false
+          toolchain: '1.85.0'
+          use-sccache: false
+      - name: Check nursery interfaces on the minimum supported Rust
+        # The production workspace sets nightly-only -Zthreads in Cargo config.
+        env:
+          RUSTFLAGS: ''
+        run: >-
+          cargo +1.85.0 check --locked
+          --manifest-path crates/nursery/Cargo.toml --workspace
+          --all-targets

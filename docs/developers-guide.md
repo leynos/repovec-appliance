@@ -334,6 +334,25 @@ Markdown lint rules are checked separately by `make markdownlint`. Run
 list. A trybuild-style test asserts on the exact text of those fixtures, so
 formatting them would change what the test proves.
 
+### Nursery crate interfaces
+
+The non-publishable crate interfaces under `crates/nursery/` are excluded from
+the production Cargo workspace. Their ownership, API boundaries, and adoption
+limits are documented in the [nursery crate guide](nursery-crates.md).
+
+Changes to nursery sources use the dedicated nursery workflow. It checks
+formatting, all-target compilation, Clippy with warnings denied, tests and
+Rustdoc. The nursery test command includes doctests. Its separate MSRV job
+checks Rust 1.85. These jobs do not replace the production workspace gates.
+
+Run the workflow commands from the repository root with
+`--manifest-path crates/nursery/Cargo.toml` and `--locked`. The normal job uses
+the repository nightly toolchain. Rustdoc receives `RUSTDOCFLAGS=-D warnings`.
+The MSRV job uses `RUSTFLAGS=''` with Rust 1.85 because the repository Cargo
+configuration contains nightly-only flags; it runs `cargo check` for all
+workspace targets. The nightly commands also require the development build
+tools installed by `make install-build-tools`.
+
 ## 2. GitHub Actions gate set
 
 The repository CI workflow exposes seven stable, required job names:
@@ -528,6 +547,11 @@ so the ceiling covers work that has not been timed here. `docs-gate` installs
 Nixie and Merman with the shared `install-nixie` action when a changed Markdown
 file contains a Mermaid diagram; the action downloads prebuilt, verified Merman
 release assets, so it needs no source build.
+
+The separate `nursery` and `nursery-msrv` jobs use `ubicloud-standard-2` with
+the same fork and Dependabot fallback. Their initial 15-minute ceilings match
+the build job. Both compile only the isolated workspace. Reassess the limits
+against hosted timings as the nursery grows.
 
 #### The contract
 

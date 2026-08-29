@@ -27,9 +27,26 @@
 - [ADR 0004: Terminate MCP and manage grepai backends](adrs/adr-0004-grepai-backend-bridge.md):
   separation of the protocol lifecycle from pooled grepai subprocesses, with
   authorization of each tool call.
+- [Nursery crates](nursery-crates.md): experimental crate interfaces,
+  dependency boundaries, adoption constraints, and graduation evidence.
 - [Complexity antipatterns and refactoring strategies](complexity-antipatterns-and-refactoring-strategies.md):
   maintainability and refactoring reference for contributors working in the
   codebase.
+
+## Architecture decision records
+
+- [ADR 0005: Retire the custom OAuth device flow](adrs/adr-0005-retire-custom-oauth-device-flow.md):
+  delegates RFC 8628 protocol mechanics to the `oauth2` crate.
+- [ADR 0006: Rationalize systemd and Quadlet analysis](adrs/adr-0006-rationalize-systemd-and-quadlet-analysis.md):
+  separates parser adapters, appliance policy, official-tool verification, and
+  live systemd control.
+- [ADR 0007: Centralize unit contract policy](adrs/adr-0007-centralize-unit-contract-policy.md):
+  defines parser-neutral rules and structured diagnostics.
+- [ADR 0008: Manage extraction candidates in a nursery](adrs/adr-0008-manage-extraction-candidates-in-a-nursery.md):
+  establishes the in-repository incubation and graduation model.
+- [ADR 0009: Rationalize secret persistence](adrs/adr-0009-rationalize-secret-persistence.md):
+  separates systemd credential delivery, protection codecs, durable storage,
+  and Podman secret synchronization.
 
 ## Plans and execution
 
@@ -69,6 +86,5 @@
   guidance for keeping Rust documentation examples maintainable.
 - [Rust testing with rstest fixtures](rust-testing-with-rstest-fixtures.md):
   unit and integration testing reference for fixture-based Rust tests.
-
 - [Scripting standards](scripting-standards.md): repository guidance for shell
   and CI glue scripts.

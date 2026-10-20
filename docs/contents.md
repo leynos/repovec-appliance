@@ -41,6 +41,8 @@
   pre-implementation plan for roadmap item `2.1.1`.
 - [GitHub device-flow OAuth client retrospective](execplans/2-1-1-implement-device-flow-oauth-client-retrospective.md):
   execution evidence and validation notes for roadmap item `2.1.1`.
+- [Token refresh and expiry handling ExecPlan](execplans/2-1-2-token-refresh-and-expiry-handling.md):
+  approval-gated implementation and verification plan for roadmap item `2.1.2`.
 - [Qdrant API-key authentication ExecPlan](execplans/1-2-2-configure-qdrant-api-key-authentication.md):
   delivery plan and validation notes for roadmap item `1.2.2`.
 - [Qdrant liveness validation ExecPlan](execplans/1-2-3-validate-qdrant-liveness-from-rust.md):

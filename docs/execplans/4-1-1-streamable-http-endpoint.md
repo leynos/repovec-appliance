@@ -342,6 +342,11 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   because the item exists only with `test-support`; rendering it as a code span
   fixed the gate. **Impact:** Refer to feature-gated items in code spans, not
   intra-doc links.
+- **Observation:** A `watch` notification is not a predicate wait. **Evidence:**
+  `Receiver::changed()` resolves on any send, including `false`, so a
+  cancellation wait that treated a wake-up as cancellation could release a
+  backend early. **Impact:** `Cancellation::cancelled` loops until the value is
+  true or the sender closes, and a test sends `false` before `true`.
 
 ## Decision log
 
@@ -432,10 +437,16 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 Planning delivered as a draft for approval, then reopened on 2026-11-26 before
 any implementation. The lesson recorded so far is that the first draft accepted
 the roadmap's mechanisms as requirements and designed carefully around them;
-the review asked which capabilities those mechanisms served and found none. No
-code, dependency, or endpoint behaviour has been changed. At completion, record
-the delivered endpoint behaviour, all accepted deviations, gate results, and
-any remaining limitation here.
+the review asked which capabilities those mechanisms served and found none.
+
+Implementation is in progress. EP-M1 verified RMCP over a real socket, and
+EP-M2 delivered the application ports and the tools-only server handler. As of
+2026-11-29 there is no HTTP endpoint, no listener, and no composition root
+change: `main.rs` still validates startup and exits, and the shipped
+composition remains closed. The endpoint, the loopback contract tests, and the
+users-guide update belong to EP-M3 and EP-M4. At completion, record the
+delivered endpoint behaviour, all accepted deviations, gate results, and any
+remaining limitation here.
 
 ## Context and orientation
 
@@ -444,9 +455,10 @@ tracing, calls synchronous startup validation in `repovec-core`, and exits. The
 implementation retains these startup checks, then creates one persistent async
 runtime and a loopback listener at `127.0.0.1:8080`; it must not create a
 nested runtime. The listener returns 503 while backend or security policies are
-absent. Its manifest currently has no HTTP framework, no MCP dependency, and no
-async runtime: `tokio` is a workspace dependency that this crate does not yet
-use. `Cargo.toml` holds workspace dependency versions.
+absent. EP-M2 added the `rmcp`, `axum`, and `tokio` dependencies and the
+application ports; the listener, router, and composition root arrive with
+EP-M3, so `main.rs` still starts up and exits. `Cargo.toml` holds workspace
+dependency versions.
 
 The terms used below:
 
@@ -862,8 +874,15 @@ Implementation evidence:
 - EP-M2 (2026-11-29): `make check-fmt`, `make typecheck`, `make lint`,
   `make test`, `make markdownlint`, `make nixie`, and `make spelling` pass.
   `make test` reports 888 nextest cases passed (4 skipped) and 160 doctests
-  passed, of which 14 unit tests and 14 doctests belong to `repovec-mcpd`. Logs:
+  passed, of which 15 unit tests and 14 doctests belong to `repovec-mcpd`. Logs:
   `/tmp/repovec-*-4-1-1.out`.
+- Milestone review (2026-11-29):
+  `coderabbit review --agent --committed --base-commit e8ed3100` completed over
+  all 19 changed files with three findings, all dispositioned:
+  `Caller::admitted` now shares the test-support gate,
+  `Cancellation::cancelled` rechecks the value after every notification, and
+  the stale Outcomes/Context/contents wording was corrected. Log:
+  `/tmp/repovec-coderabbit-ep-m2-4-1-1.out`.
 
 Planning validation (2026-10-20): `make fmt`, `make check-fmt`,
 `make markdownlint` (including spelling), `make nixie`, and `git diff --check`

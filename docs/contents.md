@@ -53,7 +53,7 @@
 - [Migration notes for 0.2.0](migrations/0-2-0.md): compatibility guidance for
   callers updating to the Qdrant Quadlet observer trait-object API.
 - [Streamable HTTP endpoint ExecPlan](execplans/4-1-1-streamable-http-endpoint.md):
-  pre-implementation plan for roadmap item `4.1.1`.
+  implementation plan and delivery evidence for roadmap item `4.1.1`.
 
 ## Reference and style
 

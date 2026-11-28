@@ -4,14 +4,10 @@
 //! application ports replaced by fakes. The loopback contract tests in
 //! `tests/` exercise the same handler through RMCP and HTTP.
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
 
 use pretty_assertions::assert_eq;
 use rmcp::{
-    ErrorData as McpError,
     ServerHandler,
     model::{
         CallToolRequestParams,
@@ -349,46 +345,5 @@ async fn call_tool_forwards_progress_updates() {
             message: Some("halfway".to_owned()),
         }],
         "the handler must forward the backend's progress update"
-    );
-}
-
-#[tokio::test]
-async fn cancellation_signal_reports_and_resolves() {
-    let (sender, receiver) = watch::channel(false);
-    let mut cancellation = Cancellation::new(receiver);
-
-    assert!(
-        !cancellation.is_cancelled(),
-        "a fresh request is not cancelled"
-    );
-    sender.send(true).expect("the receiver is alive");
-    assert!(
-        cancellation.is_cancelled(),
-        "a signalled request reports cancellation"
-    );
-    tokio::time::timeout(Duration::from_secs(1), cancellation.cancelled())
-        .await
-        .expect("cancellation resolves immediately");
-}
-
-#[tokio::test]
-async fn a_dropped_sender_ends_cancellation_waits() {
-    let (sender, receiver) = watch::channel(false);
-    let mut cancellation = Cancellation::new(receiver);
-    drop(sender);
-
-    tokio::time::timeout(Duration::from_secs(1), cancellation.cancelled())
-        .await
-        .expect("a closed cancellation channel ends the wait");
-}
-
-#[test]
-fn protocol_errors_carry_a_stable_message() {
-    let error = McpError::internal_error(BackendError::Unavailable.to_string(), None);
-
-    assert_eq!(
-        error.message.as_ref(),
-        "the tool backend is unavailable",
-        "the protocol error keeps the semantic failure message"
     );
 }

@@ -4,9 +4,10 @@ use std::fmt;
 
 /// The identity of a caller that admission has accepted.
 ///
-/// A `Caller` is opaque outside this crate. Production admission policies
-/// construct one with the crate-private `admitted` constructor; test fakes use
-/// `Caller::for_test`, which exists only with the `test-support` feature.
+/// A `Caller` is opaque outside this crate. Until production admission is
+/// wired, test fakes construct one with `Caller::for_test`, which exists only
+/// with the `test-support` feature; the crate-private constructor it uses
+/// shares that gate and reopens when production admission first calls it.
 ///
 /// Every backend call receives the caller, so item 4.2.2 can authorize tool
 /// arguments instead of trusting them. The subject is deliberately not exposed
@@ -20,7 +21,11 @@ pub struct Caller {
 impl Caller {
     /// Records an admitted caller with the given subject.
     ///
-    /// Admission is the only production producer of a `Caller`.
+    /// Admission is the only production producer of a `Caller`. Until items
+    /// 4.1.3 and 4.3 add a production admission policy, the only caller is a
+    /// test fake, so this constructor shares the test-support gate. Remove the
+    /// gate when production admission first calls it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn admitted(subject: impl Into<String>) -> Self {
         Self {
             subject: subject.into(),

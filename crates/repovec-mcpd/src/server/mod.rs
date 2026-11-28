@@ -242,3 +242,5 @@ impl ProgressSink for PeerProgressSink {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_context;

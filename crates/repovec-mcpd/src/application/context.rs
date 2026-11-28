@@ -44,13 +44,18 @@ impl Cancellation {
     /// A dropped sender counts as cancellation: the request that owned the
     /// signal has ended, so there is no work left to keep alive.
     pub async fn cancelled(&mut self) {
-        if self.is_cancelled() {
-            return;
-        }
-        // A closed channel means the sender was dropped, which also ends the
-        // request; either outcome releases the caller.
-        if self.receiver.changed().await.is_err() {
-            tracing::trace!("cancellation sender closed before signalling");
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            // A closed channel means the sender was dropped, which also ends
+            // the request. Any other notification may carry `false`, so the
+            // loop rechecks the value rather than treating a wake-up as
+            // cancellation.
+            if self.receiver.changed().await.is_err() {
+                tracing::trace!("cancellation sender closed before signalling");
+                return;
+            }
         }
     }
 }

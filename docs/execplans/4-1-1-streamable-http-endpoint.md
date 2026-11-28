@@ -193,7 +193,12 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   disconnect for both eras. The handwritten handler passed Clippy and Whitaker.
   Evidence is recorded in ADR 0003, and the prototype was deleted before this
   milestone.
-- [ ] EP-M2: application ports, server handler, and unit evidence.
+- [x] (2026-11-29) EP-M2 complete. Added `src/lib.rs`, the `Admission`,
+  `ToolBackend`, `Caller`, `CallContext`, and `RequestHead` application ports,
+  the tools-only RMCP `ServerHandler`, shared test fakes behind `test-support`,
+  and `docs/repovec-mcpd-architecture.md` recording port ownership and reuse.
+  Evidence: 14 unit tests and 14 doctests pass; the full gates pass with
+  `make test` reporting 888 nextest cases and 160 doctests.
 - [ ] EP-M3: HTTP endpoint, admission, composition, and loopback contract tests.
 - [ ] EP-M4: documentation, roadmap, and acceptance evidence.
 
@@ -322,6 +327,21 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   result omits it, and `tools/list` gains `ttlMs` and `cacheScope` only for a
   modern peer. **Impact:** Snapshot normalization must keep the protocol
   version in the test case rather than asserting one shape for both eras.
+- **Observation:** RMCP's handler bounds require `Send` futures from a backend
+  port. **Evidence:** The first EP-M2 signature used `async fn` in the trait,
+  and the handler's future failed `Send`; changing the trait to
+  `fn ... -> impl Future<...> + Send` fixed it. **Impact:** Keep the explicit
+  `+ Send` on port methods; it is part of the contract RMCP needs.
+- **Observation:** This repository requires `mod.rs` for a module that has
+  child files. **Evidence:** `clippy::self_named_module_files` rejected
+  `server.rs` beside `server/tests.rs`, so the handler lives in
+  `server/mod.rs`. **Impact:** Follow the `mod.rs` layout for any module that
+  grows test or child modules.
+- **Observation:** A doc link to a feature-gated item breaks the default-feature
+  rustdoc gate. **Evidence:** `make lint` failed on `[`Caller::for_test`]`
+  because the item exists only with `test-support`; rendering it as a code span
+  fixed the gate. **Impact:** Refer to feature-gated items in code spans, not
+  intra-doc links.
 
 ## Decision log
 
@@ -393,8 +413,14 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - **Decision:** Keep the handler generic over the backend type rather than
   introducing an `async-trait` dependency. **Rationale:** RMCP's
   `StreamableHttpService` is generic over its handler, and the workspace has no
-  `async-trait` requirement; generics keep the port's `async fn` spelling
+  `async-trait` requirement; generics keep the port's future-returning methods
   without another dependency. **Date/author:** 2026-11-28, implementation agent.
+- **Decision:** Record the internal structure, port ownership, and reuse policy
+  in `docs/repovec-mcpd-architecture.md` as the ports are introduced.
+  **Rationale:** The repository's abstraction policy requires a new port's
+  scope and reuse rules to be documented before it spreads; keeping the record
+  beside the implementation avoids a late documentation catch-up.
+  **Date/author:** 2026-11-29, implementation agent.
 - **Superseded (2026-11-26):** The first draft proposed pinning MCP
   2025-11-25, comparing a thin Axum adapter with the SDK, owning a GET stream
   per connection, rejecting `Last-Event-ID` as a documented replay gap, and
@@ -829,6 +855,15 @@ Expected implementation artefacts include handler unit tests, the BDD feature
 and step bindings, stable normalized snapshots for the JSON and SSE variants,
 and a loopback end-to-end test. Exact module paths may be refined in EP-M1, but
 that choice must not change port ownership or protocol contracts.
+
+Implementation evidence:
+
+- EP-M1 commit: `c5046d8`. Evidence in ADR 0003, "Verification record".
+- EP-M2 (2026-11-29): `make check-fmt`, `make typecheck`, `make lint`,
+  `make test`, `make markdownlint`, `make nixie`, and `make spelling` pass.
+  `make test` reports 888 nextest cases passed (4 skipped) and 160 doctests
+  passed, of which 14 unit tests and 14 doctests belong to `repovec-mcpd`. Logs:
+  `/tmp/repovec-*-4-1-1.out`.
 
 Planning validation (2026-10-20): `make fmt`, `make check-fmt`,
 `make markdownlint` (including spelling), `make nixie`, and `git diff --check`

@@ -16,6 +16,8 @@
 
 - [repovec-appliance technical design](repovec-appliance-technical-design.md):
   system architecture, constraints, and design rationale for the appliance.
+- [repovec-mcpd architecture](repovec-mcpd-architecture.md): internal structure,
+  ports, ownership, and reuse policy for the MCP daemon.
 - [ADR 0002: Share one confined traversal for GitHub REST listings](adrs/adr-0002-shared-github-rest-traversal.md):
   why every GitHub REST listing uses one crate-private, profile-driven, bounded
   traversal.

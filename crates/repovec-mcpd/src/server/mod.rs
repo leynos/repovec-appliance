@@ -1,0 +1,244 @@
+//! Inbound MCP protocol adapter.
+//!
+//! This module translates RMCP's [`ServerHandler`] calls into the application
+//! ports. It is adapter code: RMCP and HTTP extension types stay here, and the
+//! [`crate::application`] modules never see them.
+//!
+//! The handler advertises tools only. It reads the [`Caller`] that admission
+//! placed on the HTTP request, so a request that bypasses admission is refused
+//! rather than served without an owner.
+
+use std::{borrow::Cow, sync::Arc};
+
+use axum::http::request::Parts;
+use rmcp::{
+    ErrorData as McpError,
+    Peer,
+    RoleServer,
+    ServerHandler,
+    model::{
+        CallToolRequestParams,
+        CallToolResponse,
+        CallToolResult,
+        ContentBlock,
+        Extensions,
+        Implementation,
+        ListToolsResult,
+        PaginatedRequestParams,
+        ProgressNotificationParam,
+        ProgressToken,
+        ProtocolVersion,
+        ServerCapabilities,
+        ServerConfig,
+    },
+    service::RequestContext,
+};
+use tokio::{sync::watch, task::JoinHandle};
+
+use crate::application::{
+    BackendError,
+    CallContext,
+    Caller,
+    Cancellation,
+    ProgressFuture,
+    ProgressSink,
+    ProgressUpdate,
+    ToolBackend,
+};
+
+/// The MCP revisions this server offers.
+///
+/// Revision 2026-07-28 is the stateless foundation. The earlier Streamable
+/// HTTP revisions from 2025-03-26 to 2025-11-25 are served through
+/// `initialize` without sessions. The deprecated 2024-11-05 HTTP+SSE transport
+/// is not offered; an `initialize` naming it is answered with the newest
+/// supported handshake version, as MCP's negotiation rule requires.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
+    ProtocolVersion::V_2025_03_26,
+    ProtocolVersion::V_2025_06_18,
+    ProtocolVersion::V_2025_11_25,
+    ProtocolVersion::V_2026_07_28,
+];
+
+/// The RMCP server handler over a [`ToolBackend`].
+///
+/// # Examples
+///
+/// ```
+/// use repovec_mcpd::{server::McpServerHandler, testing::FakeBackend};
+///
+/// let handler = McpServerHandler::new(FakeBackend::new());
+/// assert!(handler.backend().calls().is_empty());
+/// ```
+pub struct McpServerHandler<B> {
+    /// The backend every protocol request delegates to.
+    backend: B,
+}
+
+impl<B> McpServerHandler<B> {
+    /// Creates a handler over the backend.
+    #[must_use]
+    pub const fn new(backend: B) -> Self { Self { backend } }
+
+    /// Returns the backend.
+    #[must_use]
+    pub const fn backend(&self) -> &B { &self.backend }
+}
+
+impl<B: ToolBackend + 'static> ServerHandler for McpServerHandler<B> {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
+        )
+    }
+
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(SUPPORTED_PROTOCOL_VERSIONS)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let caller = admitted_caller(&context.extensions)?;
+        list_tools_for(&self.backend, &caller).await
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let caller = admitted_caller(&context.extensions)?;
+        let (bridge, call_context) = request_call_context(&context);
+        let outcome = call_tool_for(&self.backend, &caller, request, call_context).await;
+        bridge.abort();
+        outcome
+    }
+}
+
+/// Returns the caller admission inserted, or a protocol error when absent.
+fn admitted_caller(extensions: &Extensions) -> Result<Caller, McpError> {
+    extensions
+        .get::<Parts>()
+        .and_then(|parts| parts.extensions.get::<Caller>())
+        .cloned()
+        .ok_or_else(|| {
+            tracing::warn!("rejected MCP request without an admitted caller");
+            McpError::internal_error("request was not admitted", None)
+        })
+}
+
+/// Builds the list-tools response from the backend.
+async fn list_tools_for<B: ToolBackend>(
+    backend: &B,
+    caller: &Caller,
+) -> Result<ListToolsResult, McpError> {
+    let tools = backend
+        .catalogue(caller)
+        .await
+        .map_err(|error| protocol_error(&error))?;
+    tracing::debug!(tool_count = tools.len(), "served the tool catalogue");
+    Ok(ListToolsResult::with_all_items(tools))
+}
+
+/// Builds the call-tool response from the backend.
+async fn call_tool_for<B: ToolBackend>(
+    backend: &B,
+    caller: &Caller,
+    request: CallToolRequestParams,
+    context: CallContext,
+) -> Result<CallToolResponse, McpError> {
+    let tool = request.name.clone();
+    match backend.call(caller, request, context).await {
+        Ok(result) => {
+            tracing::debug!(%tool, "served a tool call");
+            Ok(result.into())
+        }
+        Err(error) => tool_error(error),
+    }
+}
+
+/// Maps a backend failure to a protocol error or a caller-visible tool error.
+///
+/// An invalid request is the caller's to correct, so it becomes a normal tool
+/// error result whose message the caller's client renders. An operational
+/// failure becomes a JSON-RPC internal error. Neither path fabricates success.
+fn tool_error(error: BackendError) -> Result<CallToolResponse, McpError> {
+    match error {
+        BackendError::InvalidRequest { reason } => {
+            Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into())
+        }
+        other => Err(protocol_error(&other)),
+    }
+}
+
+/// Logs a backend failure and converts it to a JSON-RPC internal error.
+fn protocol_error(error: &BackendError) -> McpError {
+    tracing::warn!(error_category = error.category(), "tool backend failure");
+    McpError::internal_error(error.to_string(), None)
+}
+
+/// Builds the per-call context and the task that signals its cancellation.
+///
+/// The returned handle must be aborted once the backend call finishes. If the
+/// handler future is dropped first, the request's own cancellation token fires
+/// and the task exits on its own.
+fn request_call_context(context: &RequestContext<RoleServer>) -> (JoinHandle<()>, CallContext) {
+    let (sender, receiver) = watch::channel(false);
+    let token = context.ct.clone();
+    let bridge = tokio::spawn(async move {
+        token.cancelled().await;
+        if sender.send(true).is_err() {
+            tracing::trace!("cancellation receiver closed before the request ended");
+        }
+    });
+    let progress = Arc::new(PeerProgressSink {
+        peer: context.peer.clone(),
+        token: context.meta.get_progress_token(),
+    });
+    let call_context = CallContext::new(Cancellation::new(receiver), progress);
+    (bridge, call_context)
+}
+
+/// Forwards application progress updates through the RMCP peer.
+struct PeerProgressSink {
+    /// The peer connected to this request's client.
+    peer: Peer<RoleServer>,
+    /// The progress token the request supplied, if any.
+    token: Option<ProgressToken>,
+}
+
+impl ProgressSink for PeerProgressSink {
+    fn report(&self, update: ProgressUpdate) -> ProgressFuture<'_> {
+        Box::pin(async move {
+            let Some(token) = self.token.clone() else {
+                tracing::trace!("dropped a progress update: the request supplied no token");
+                return Ok(());
+            };
+            let ProgressUpdate {
+                completed,
+                total: total_units,
+                message: note,
+            } = update;
+            let mut notification = ProgressNotificationParam::new(token, f64::from(completed));
+            if let Some(total) = total_units {
+                notification = notification.with_total(f64::from(total));
+            }
+            if let Some(message) = note {
+                notification = notification.with_message(message);
+            }
+            self.peer
+                .notify_progress(notification)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "failed to deliver a progress notification");
+                    BackendError::Internal
+                })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

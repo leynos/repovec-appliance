@@ -5,12 +5,32 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Exposes test fakes for the application ports. It adds no production
+# behaviour and is enabled only by this crate's dev-dependencies.
+test-support = []
+
 [dependencies]
+axum = "0.8.9"
 repovec-core = { path = "../repovec-core" }
+rmcp = { version = "3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "signal", "sync"] }
+tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# Enable the crate's own test fakes for its test targets only.
+repovec-mcpd = { path = ".", features = ["test-support"] }
+insta.workspace = true
+pretty_assertions.workspace = true
 repovec-test-helpers = { path = "../repovec-test-helpers", features = ["snapshots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rstest.workspace = true
+rstest-bdd.workspace = true
+rstest-bdd-macros = { workspace = true, features = ["strict-compile-time-validation"] }
+serde_json.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

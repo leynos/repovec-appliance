@@ -6,8 +6,8 @@ This ExecPlan is a living document. Its `Constraints`,
 `Conformance basis`, and `Verification plan` must be updated as the work
 proceeds.
 
-Status: APPROVED — design decisions accepted on 2026-11-26; implementation not
-started.
+Status: APPROVED — design decisions accepted on 2026-11-26; implementation
+started on 2026-11-28.
 
 ## Purpose / big picture
 
@@ -185,8 +185,17 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   fail-closed delivery boundary, tools-only capabilities, the move of request
   limits to 4.1.2, tokens on every request, and the tool allowlist. ADR 0003
   and ADR 0004 are now Accepted.
-- [ ] Implement milestones EP-M1 through EP-M4 and keep
-  this plan current at each stopping point.
+- [x] (2026-11-28) EP-M1 complete. A disposable prototype verified `rmcp`
+  3.12.0 (resolved from the caret requirement `3.11.0`) over loopback with
+  `curl`: both response modes, `server/discover`, three legacy versions without
+  sessions, 405 for GET and DELETE, ignored session and replay headers, the
+  body bound, pre-body admission, caller propagation, and cancellation on
+  disconnect for both eras. The handwritten handler passed Clippy and Whitaker.
+  Evidence is recorded in ADR 0003, and the prototype was deleted before this
+  milestone.
+- [ ] EP-M2: application ports, server handler, and unit evidence.
+- [ ] EP-M3: HTTP endpoint, admission, composition, and loopback contract tests.
+- [ ] EP-M4: documentation, roadmap, and acceptance evidence.
 
 ## Surprises & discoveries
 
@@ -280,6 +289,39 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   `crates/repovec-core/src/appliance/daemon_startup/` (`tests.rs` and
   `tests_live.rs`). **Impact:** The serve handoff needs its own evidence, and
   the startup tests in `repovec-core` must keep passing unchanged.
+- **Observation:** The caret requirement resolves to a newer release than the
+  one described in the review. **Evidence:** `rmcp = "3.11.0"` resolved to
+  3.12.0 (2026-11-26) during EP-M1. Its changelog changes client internals,
+  cache hints, auth, and transport error handling, and the observed server
+  behaviour is from 3.12.0. **Impact:** ADR 0003 records 3.12.0 as the verified
+  release; the caret requirement stays, so a later resolution must be rechecked
+  against the same contract tests.
+- **Observation:** SEP-2243 standard headers become mandatory with the HTTP
+  protocol-version header. **Evidence:** A POST carrying
+  `MCP-Protocol-Version: 2026-07-28` without `Mcp-Method` returned 400 with
+  JSON-RPC `-32020`; a `tools/call` also needs `Mcp-Name`. **Impact:** The
+  status contract gains these rows, and the loopback tests must send the
+  headers a real modern client sends. A client that signals the version only in
+  `_meta` still works, as the RMCP tests show.
+- **Observation:** `initialize` does not reject an unknown or modern version.
+  **Evidence:** RMCP falls back to the newest supported handshake version
+  (2025-11-25) when the requested version is unavailable over `initialize`, so
+  a 2024-11-05 or 2026-07-28 `initialize` is answered as 2025-11-25.
+  **Impact:** This is the specified negotiation fallback, not the removed
+  HTTP+SSE transport; record it in the contract and do not add a bespoke
+  refusal.
+- **Observation:** Two repository lints shape the implementation. **Evidence:**
+  Whitaker's `no_expect_outside_tests` rejects `#[tokio::main]`, which expands
+  to an `expect`; `clippy::unused_async_trait_impl` rejects an `async fn` trait
+  method that never awaits. **Impact:** The binary builds its runtime
+  explicitly, and a handler method with no await is written as
+  `fn ... -> impl Future`. The real `list_tools` awaits the backend, so the
+  Clippy finding is specific to the prototype.
+- **Observation:** JSON mode distinguishes eras in the result shape.
+  **Evidence:** A modern result carries `resultType: "complete"`; a legacy
+  result omits it, and `tools/list` gains `ttlMs` and `cacheScope` only for a
+  modern peer. **Impact:** Snapshot normalization must keep the protocol
+  version in the test case rather than asserting one shape for both eras.
 
 ## Decision log
 
@@ -325,6 +367,34 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   Cranelift is retained only as an unsupported compile-time option, and the
   experiment is due to be revisited in about six months (May 2027).
   **Date/author:** 2026-11-18, planning agent, on the user's instruction.
+- **Decision:** Treat `rmcp` 3.12.0 as the verified release while keeping the
+  caret requirement `3.11.0`. **Rationale:** Cargo resolves the caret
+  requirement to 3.12.0, so verifying 3.11.0 alone would leave the shipped
+  resolution untested. The 3.12.0 changelog was reviewed and the whole EP-M1
+  contract observed against it. **Date/author:** 2026-11-28, implementation
+  agent.
+- **Decision:** Model admission as one `Admission` port returning a semantic
+  `Denial` of `Unauthorized`, `Forbidden`, or `Unavailable`. **Rationale:**
+  4.1.1 needs the pre-body gate and its 401/403/503 outcomes; composing the
+  Origin policy of 4.1.3 with the token policy of 4.3 belongs to those items,
+  not to a second port. The adapter maps each denial to its status.
+  **Date/author:** 2026-11-28, implementation agent.
+- **Decision:** Make `Caller` opaque, with construction for test fakes behind
+  the crate's `test-support` feature. **Rationale:** Admission is the only
+  production producer; test composition must inject an accepting admission
+  without opening a public constructor. **Date/author:** 2026-11-28,
+  implementation agent.
+- **Decision:** Implement the pre-body gate as Axum middleware
+  (`from_fn_with_state`) rather than a handwritten Tower layer. **Rationale:**
+  Axum is an approved dependency and its middleware is the same Tower layer
+  contract; adding `tower` directly would be an unapproved dependency for no
+  behavioural gain. EP-M1 observed the required 401/403/503 and caller
+  propagation. **Date/author:** 2026-11-28, implementation agent.
+- **Decision:** Keep the handler generic over the backend type rather than
+  introducing an `async-trait` dependency. **Rationale:** RMCP's
+  `StreamableHttpService` is generic over its handler, and the workspace has no
+  `async-trait` requirement; generics keep the port's `async fn` spelling
+  without another dependency. **Date/author:** 2026-11-28, implementation agent.
 - **Superseded (2026-11-26):** The first draft proposed pinning MCP
   2025-11-25, comparing a thin Axum adapter with the SDK, owning a GET stream
   per connection, rejecting `Last-Event-ID` as a documented replay gap, and
@@ -439,25 +509,33 @@ takes precedence over every other `/mcp` outcome. In an injected open
 composition the order is Origin, then authentication, then the protocol.
 Unknown paths return 404; no second MCP route is introduced.
 
-| Input or outcome                                           | HTTP result                                                       | Owner         |
-| ---------------------------------------------------------- | ----------------------------------------------------------------- | ------------- |
-| Production admission is closed                             | `503` for every `/mcp` method, before the body is read            | RepoVec       |
-| Injected Origin policy denies a request                    | `403`, before the backend is called                               | RepoVec, MCP  |
-| Injected authentication policy denies a request            | `401`, before the backend is called                               | RepoVec       |
-| GET or DELETE on `/mcp`                                    | `405`                                                             | MCP, ADR 0003 |
-| Modern request whose backend replies without notifications | `200`, `application/json`, one result object                      | MCP           |
-| Modern request whose backend emits progress first          | `200`, `text/event-stream`, notifications then one final response | MCP           |
-| `server/discover`                                          | `200`, supported versions, tools capability, server identity      | MCP           |
-| Modern request with a version the server does not support  | `400`, `UnsupportedProtocolVersionError` listing supported ones   | MCP           |
-| Modern request whose header and `_meta` versions differ    | `400`, `HeaderMismatch` error                                     | MCP           |
-| Modern request for a method the server does not implement  | `404`, JSON-RPC error `-32601`                                    | MCP           |
-| Legacy `initialize`                                        | `200`, negotiated legacy version, no `Mcp-Session-Id` header      | ADR 0003      |
-| Legacy tool call after `initialize`                        | `200`, served without a session                                   | ADR 0003      |
-| Request carrying `Mcp-Session-Id` or `Last-Event-ID`       | The header is ignored; no session header is returned              | MCP           |
-| Request body larger than the configured limit              | `413`                                                             | RMCP          |
-| Any path other than `/mcp`                                 | `404`                                                             | RepoVec       |
+| Input or outcome                                                            | HTTP result                                                       | Owner         |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------- |
+| Production admission is closed                                              | `503` for every `/mcp` method, before the body is read            | RepoVec       |
+| Injected Origin policy denies a request                                     | `403`, before the backend is called                               | RepoVec, MCP  |
+| Injected authentication policy denies a request                             | `401`, before the backend is called                               | RepoVec       |
+| GET or DELETE on `/mcp`                                                     | `405`                                                             | MCP, ADR 0003 |
+| Modern request whose backend replies without notifications                  | `200`, `application/json`, one result object                      | MCP           |
+| Modern request whose backend emits progress first                           | `200`, `text/event-stream`, notifications then one final response | MCP           |
+| `server/discover`                                                           | `200`, supported versions, tools capability, server identity      | MCP           |
+| Modern request with a version the server does not support                   | `400`, `UnsupportedProtocolVersionError` listing supported ones   | MCP           |
+| Modern request whose header and `_meta` versions differ                     | `400`, `HeaderMismatch` error                                     | MCP           |
+| Modern request for a method the server does not implement                   | `404`, JSON-RPC error `-32601`                                    | MCP           |
+| Legacy `initialize`                                                         | `200`, negotiated legacy version, no `Mcp-Session-Id` header      | ADR 0003      |
+| Legacy tool call after `initialize`                                         | `200`, served without a session                                   | ADR 0003      |
+| Request carrying `Mcp-Session-Id` or `Last-Event-ID`                        | The header is ignored; no session header is returned              | MCP           |
+| POST without both accepted media types in `Accept`                          | `406`                                                             | MCP, RMCP     |
+| POST whose `Content-Type` is not `application/json`                         | `415`                                                             | MCP, RMCP     |
+| 2026-07-28 request without `Mcp-Method`, or `tools/call` without `Mcp-Name` | `400`, JSON-RPC `-32020`                                          | MCP, RMCP     |
+| `initialize` naming a version unavailable over the handshake                | `200`, newest supported handshake version (2025-11-25)            | MCP, RMCP     |
+| Modern `tools/list`                                                         | `200`, catalogue with RMCP-supplied cache hints                   | MCP           |
+| Request body larger than the configured limit                               | `413`                                                             | RMCP          |
+| Any path other than `/mcp`                                                  | `404`                                                             | RepoVec       |
 
-Caption: Status contract for the endpoint, and who defines each row.
+Caption: Status contract for the endpoint, and who defines each row. The
+Accept, Content-Type, standard-header, initialize-fallback, and `tools/list`
+rows were observed in EP-M1 and added before EP-M2, as the plan requires for
+behaviour the specification leaves open.
 
 Rows owned by MCP cite the 2026-07-28 transport and versioning pages. EP-M1
 observes every row against the real RMCP crate. If RMCP's behaviour differs

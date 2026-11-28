@@ -10,6 +10,10 @@ its stateless foundation, serves earlier Streamable HTTP revisions through
 treats a closed response stream as cancellation in both eras, and ships closed
 until authentication, Origin policy, and a backend exist.
 
+The verification milestone ran on 2026-11-28 against `rmcp` 3.12.0, resolved
+from the caret requirement `3.11.0`. Its observations are recorded under
+"Verification record" below.
+
 This decision replaces the first proposal, which pinned Model Context Protocol
 (MCP) revision 2025-11-25. That proposal was never accepted; it is retained
 below as Option A.
@@ -168,18 +172,78 @@ deployment, API-token storage, Origin policy, or the grepai bridge.
    This ADR and [ADR 0004](adr-0004-grepai-backend-bridge.md) were accepted on
    2026-11-26.
 2. Run the plan's RMCP verification milestone, and record the verified crate
-   version, features, and observed behaviour here.
+   version, features, and observed behaviour here. Completed on 2026-11-28; see
+   "Verification record".
 3. Deliver the endpoint behind the closed production composition.
 4. A later protocol
    revision must update the roadmap, design, client documentation, and contract
    tests together.
 
+## Verification record
+
+The plan's EP-M1 milestone ran on 2026-11-28. A disposable workspace prototype
+mounted `StreamableHttpService` with `NeverSessionManager`,
+`legacy_session_mode = false`, `json_response = true`, a 1 MiB body limit, and
+a handwritten `ServerHandler` advertising tools only and the versions
+`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`. Every observation
+came from `curl` over loopback, not from an RMCP client. The prototype was
+deleted before the milestone commit.
+
+- **Resolved version and features.** The requirement is
+  `rmcp = { version = "3.11.0", default-features = false, features = ["server",
+  "transport-streamable-http-server"] }`.
+  Cargo resolved `3.12.0`, released on 2026-11-26; its changelog was reviewed
+  and changes only client internals, cache hints, auth, and transport error
+  handling. The observed API and wire behaviour below are from 3.12.0.
+- **HTTP stack.** `axum` 0.8.9 and `hyper` 1.10.1, already in `Cargo.lock`,
+  unify with RMCP's stack. `cargo tree -d` shows one copy of each; the only
+  duplicates are `syn` 2 and 3 through unrelated macros.
+- **Lints.** The handwritten handler passed the repository's Clippy
+  configuration and the Whitaker suite. Two findings shaped the implementation:
+  an `async fn` trait method with no `.await` trips
+  `clippy::unused_async_trait_impl` (`list_tools` must return `impl Future`
+  when it has nothing to await), and `#[tokio::main]` expands to an `expect`
+  that Whitaker's `no_expect_outside_tests` rejects. The binary therefore
+  builds its runtime explicitly.
+
+| Check                                                | Observed result                                                                                                   |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 1. Modern tool call; `server/discover`               | 200 `application/json`; discover lists the four versions, `capabilities: {tools: {}}`, server identity in `_meta` |
+| 2. Legacy `initialize` and tool call, three versions | 200 for each; negotiated version echoed; neither response carries `Mcp-Session-Id`                                |
+| 3. GET and DELETE; session and replay headers        | 405 with `Allow: POST` for both methods; `Mcp-Session-Id` and `Last-Event-ID` request headers change nothing      |
+| 4. Status contract rows owned by MCP or RMCP         | Every row reproduced as stated; additional rows recorded below                                                    |
+| 5. Notification before the result                    | 200 `text/event-stream`; one progress notification, then the final result, in valid event framing                 |
+| 6. Closing the response stream                       | Cancels the handler for a modern and for a legacy request                                                         |
+| 7. Tower-layer admission                             | Answered 401, 403, and 503 before reading a 1.2 MB body; an admitted caller reached the handler                   |
+| 8. Handwritten handler under repository lints        | Clippy and Whitaker pass                                                                                          |
+| 9. HTTP stack unification                            | Single `axum` 0.8.9 and `hyper` 1.10.1 in the graph                                                               |
+
+_Table 2: EP-M1 observations against `rmcp` 3.12.0._
+
+Behaviour the specification leaves to the implementation, observed and adopted:
+
+| Request                                                            | Observed result                                                                         |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| Missing or one-sided `Accept` on POST                              | 406; the client must accept both `application/json` and `text/event-stream`             |
+| POST whose `Content-Type` is not `application/json`                | 415                                                                                     |
+| `MCP-Protocol-Version` at or above 2026-07-28 without `Mcp-Method` | 400, JSON-RPC `-32020`; `tools/call` also requires `Mcp-Name`                           |
+| `initialize` naming a version unavailable over the handshake       | 200 with the newest supported handshake version (2025-11-25); RMCP falls back by design |
+| Modern `tools/list`                                                | 200 JSON with the catalogue and RMCP-supplied `ttlMs`/`cacheScope` hints                |
+
+_Table 3: Implementation-defined transport behaviour adopted by RepoVec._
+
+The `initialize` fallback means a client that names `2024-11-05` is answered as
+`2025-11-25` rather than refused. This does not offer the 2024-11-05 HTTP+SSE
+transport: the client receives a Streamable HTTP response for a version the
+server supports, exactly as the versioning specification permits.
+
 ## Known risks and limitations
 
-- **SDK conformance is asserted, not yet observed.** The RMCP behaviour cited
-  here comes from its documentation. The first milestone tests it over a real
-  socket, and the contract tests use a raw HTTP client so that an RMCP client
-  and server cannot agree on a shared defect.
+- **SDK conformance is verified for one pinned resolution.** RMCP 3.12.0 was
+  exercised over a real socket on 2026-11-28, and the endpoint's contract tests
+  use a raw HTTP client so that an RMCP client and server cannot agree on a
+  shared defect. The caret requirement permits a later 3.x resolution, which
+  must be rechecked against the same tests.
 - **Legacy clients lose stateful features.** A legacy client that expects a
   GET stream receives 405. RepoVec emits nothing on such a stream, so no
   capability is lost, but a strict client may log the refusal.

@@ -1,0 +1,28 @@
+---
+source: crates/repovec-mcpd/tests/streamable_http_endpoint.rs
+expression: body
+---
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "repovec-mcpd",
+        "version": "0.1.0"
+      }
+    },
+    "cacheScope": "private",
+    "capabilities": {
+      "tools": {}
+    },
+    "resultType": "complete",
+    "supportedVersions": [
+      "2025-03-26",
+      "2025-06-18",
+      "2025-11-25",
+      "2026-07-28"
+    ],
+    "ttlMs": 0
+  }
+}

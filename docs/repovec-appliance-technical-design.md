@@ -345,9 +345,14 @@ add/remove projects and start/stop corresponding indexers.
 [ADR 0003: MCP transport baseline](adrs/adr-0003-mcp-transport-baseline.md)
 records the evidence for a stateless protocol foundation and the bounded
 delivery of roadmap item 4.1.1. Its
-[execution plan](execplans/4-1-1-streamable-http-endpoint.md) has not yet been
-implemented; the following describes the target architecture, not a shipped
-endpoint.
+[execution plan](execplans/4-1-1-streamable-http-endpoint.md) is in
+implementation: the transport, application ports, and tools-only handler are
+delivered, and the daemon serves a loopback `/mcp` endpoint. The shipped
+composition is still closed and answers every MCP request with `503` until
+authentication, Origin policy, and the grepai backend are wired by items 4.1.2,
+4.1.3, 4.2, and 4.3. The
+[repovec-mcpd architecture](repovec-mcpd-architecture.md) records the internal
+module and port structure.
 
 repovec-mcpd implements MCP Streamable HTTP transport because MCP defines
 Streamable HTTP as the standard remote transport. Its foundation is MCP

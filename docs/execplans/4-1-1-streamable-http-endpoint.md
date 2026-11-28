@@ -199,7 +199,15 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   and `docs/repovec-mcpd-architecture.md` recording port ownership and reuse.
   Evidence: 14 unit tests and 14 doctests pass; the full gates pass with
   `make test` reporting 888 nextest cases and 160 doctests.
-- [ ] EP-M3: HTTP endpoint, admission, composition, and loopback contract tests.
+- [x] (2026-11-29) EP-M3 complete. Added the Axum `/mcp` route, pre-body
+  admission middleware, RMCP Streamable HTTP service with legacy sessions
+  disabled, 1 MiB body bound, graceful shutdown, and the closed production
+  composition. Loopback contract tests cover both response modes, discover,
+  three legacy versions, 405, ignored session headers, negotiation failures,
+  the body bound, unknown paths, concurrent equal ids, shutdown, and the
+  production 503 gate; six `rstest-bdd` scenarios and three wire snapshots pin
+  the observable contract. The daemon now runs startup checks and then serves
+  the closed endpoint.
 - [ ] EP-M4: documentation, roadmap, and acceptance evidence.
 
 ## Surprises & discoveries
@@ -347,6 +355,29 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   cancellation wait that treated a wake-up as cancellation could release a
   backend early. **Impact:** `Cancellation::cancelled` loops until the value is
   true or the sender closes, and a test sends `false` before `true`.
+- **Observation:** The test-support lints conflict in two places. **Evidence:**
+  Clippy's `option_if_let_else` wants `map_or_else` where the closure panics,
+  while Whitaker's `no_unwrap_or_else_panic` rejects the panicking closure and
+  `unnecessary_option_map_or_else` rejects the identity form. Also, the
+  `#[fixture]` macro re-emits its body as an inner block, moving
+  `let_and_return` outside an item-scoped expectation. **Impact:** The test
+  harness uses a documented `match` plus explicit `panic!` with an item-scoped
+  `expect` for `option_if_let_else`, and the BDD module carries a module-level
+  expectation for the macro-generated `let_and_return`.
+- **Observation:** `reqwest` cannot produce a chunked body without a stream
+  dependency. **Evidence:** Its length-carrying bodies always set
+  `Content-Length`. **Impact:** The chunked body-bound test writes HTTP/1.1
+  framing over a raw TCP connection, which also keeps the client independent of
+  RMCP.
+- **Observation:** Shutdown ends open SSE streams. **Evidence:** A
+  progress-reporting call with a 30-second backend delay ends when the serving
+  future is shut down, the server task joins, and a later connection fails.
+  **Impact:** V-8's stream-ending and stop-accepting claims are pinned without
+  a timeout-shaped test.
+- **Observation:** The `serve` signature exceeded the repository's argument
+  limit. **Evidence:** Clippy's `too_many_arguments` rejected five parameters.
+  **Impact:** The backend and admission policy are grouped in `Endpoint`, which
+  also makes the injected services explicit.
 
 ## Decision log
 
@@ -420,6 +451,16 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   `StreamableHttpService` is generic over its handler, and the workspace has no
   `async-trait` requirement; generics keep the port's future-returning methods
   without another dependency. **Date/author:** 2026-11-28, implementation agent.
+- **Decision:** Group the endpoint's backend and admission policy in an
+  `Endpoint` value passed to `serve`. **Rationale:** The serving function has
+  to accept both injected services and lifecycle controls; grouping the two
+  services satisfies the repository's argument limit and makes the dependency
+  pair explicit. **Date/author:** 2026-11-29, implementation agent.
+- **Decision:** Use a raw TCP client for the chunked body-bound test rather
+  than add a stream dependency. **Rationale:** The plan permits one non-RMCP
+  HTTP client; `reqwest` cannot send a chunked body without another crate, and
+  a raw request keeps the test independent of both clients. **Date/author:**
+  2026-11-29, implementation agent.
 - **Decision:** Record the internal structure, port ownership, and reuse policy
   in `docs/repovec-mcpd-architecture.md` as the ports are introduced.
   **Rationale:** The repository's abstraction policy requires a new port's
@@ -594,6 +635,27 @@ EP-M1 and added to this table before EP-M2 begins.
 | V-8 Startup and shutdown | Startup checks run before the runtime starts; a failed check starts no listener. Shutdown stops accepting and ends open streams.                                                             | Composition-function tests with injected startup checks and an ephemeral listener         |
 
 Caption: Verification obligations and their executable evidence.
+
+Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
+
+- V-1 and V-2: `streamable_http_endpoint` covers the modern JSON call, the SSE
+  call, `server/discover`, three legacy versions with no session header, and
+  405 for GET and DELETE. `streamable_http_partitions` covers unsupported
+  versions, header/`_meta` mismatch, unknown methods, missing standard headers,
+  media types, the body bound in both encodings, and the denial statuses.
+- V-3: `insta` snapshots pin the modern JSON result, the SSE event sequence,
+  and the discover result.
+- V-4: `streamable_http_ownership` sends two concurrent requests with id 7 as
+  different principals and asserts each response carries its own marker.
+- V-5: `streamable_http_production` starts the shipped `serve_closed`
+  composition and observes 503 for an oversized POST, GET, DELETE, and a tool
+  call, while an unknown path stays 404.
+- V-6: the six `streamable_http_bdd` scenarios execute the feature file.
+- V-7: the same partitions file sends a `Content-Length` body and a raw
+  chunked body over 1 MiB and observes 413 for both.
+- V-8: `composition::tests` proves a failed startup check starts no runtime;
+  `streamable_http_ownership` proves shutdown ends an open SSE stream and stops
+  accepting connections.
 
 Each obligation needs a plausible wrong implementation that its test rejects.
 For V-2, a server left in RMCP's default legacy session mode returns a session

@@ -1771,6 +1771,50 @@ composition. Revisit a Verus or Kani milestone only if a pure policy kernel
 with nontrivial arithmetic or invariants is introduced here, such as a
 reconciliation planner.
 
+## 10. MCP daemon adapters
+
+`repovec-mcpd` separates the MCP protocol adapter from its application ports;
+[the architecture note](repovec-mcpd-architecture.md) records the module
+ownership and reuse rules. The following conventions apply when changing it.
+
+### 10.1 Ports and transport types
+
+`application` owns `Admission`, `ToolBackend`, `Caller`, `CallContext`, and
+`RequestHead`. HTTP, Tower, and Axum types stay in `server` and `transport`.
+RMCP's protocol model types are the shared MCP vocabulary and may cross the
+port boundary; do not add a second tool model only to translate it back.
+
+`ToolBackend` returns `impl Future + Send` from both methods because RMCP
+requires a `Send` handler future. Keep the `Send` bound when changing the port;
+an `async fn` trait method alone is not enough.
+
+### 10.2 Admission before the body
+
+Admission runs as Axum middleware in front of the RMCP service, so a denial is
+answered without reading the request body. The shipped `ClosedAdmission`
+returns 503 for every `/mcp` method; an injected policy returns 401, 403, or
+503 through its `Denial`. The middleware inserts the admitted `Caller` into the
+request extensions, and RMCP forwards the HTTP request parts to the handler.
+
+A handler request without a `Caller` must be refused as an internal error, not
+served anonymously. Do not add a configuration switch that changes the shipped
+policy: authentication and Origin policy arrive through their own roadmap items.
+
+### 10.3 Test injection convention
+
+Integration tests enable `repovec-mcpd`'s `test-support` feature and inject an
+admitting policy and a `FakeBackend` into the real `serve` function on an
+ephemeral loopback port. Requests use `reqwest`, not RMCP's client, so a shared
+client-and-server defect cannot cancel itself out. A chunked-body case writes
+HTTP/1.1 framing over a raw TCP connection because `reqwest` cannot send a
+chunked body without another dependency.
+
+Prefer a `TestServer`-style harness that reports its bound address through a
+readiness callback and shuts down through a oneshot channel. Assert observable
+status, media type, headers, and body; use `insta` snapshots for stable wire
+bodies and `rstest-bdd` for policy scenarios. Do not read the process
+environment or mutate the working directory in these tests.
+
 ## YAML lint
 
 `make lint` runs `make yamllint` and `make actionlint` as prerequisites.

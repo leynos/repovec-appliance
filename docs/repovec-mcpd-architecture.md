@@ -20,9 +20,14 @@ authentication, Origin policy, and a real backend are wired by items 4.1.2,
 
 _Table 1: Module responsibilities and permitted dependencies._
 
-`transport` and `composition` arrive with roadmap item 4.1.1's endpoint
-milestone. The dependency direction is one-way: `server` and `transport` depend
-on `application`; the application modules never depend on an adapter.
+The dependency direction is one-way: `server` and `transport` depend on
+`application`; the application modules never depend on an adapter.
+
+`transport` builds the router, wraps the RMCP service in the admission
+middleware, binds the listener, and exposes `Endpoint`, `ServeSettings`, and
+`serve`. `composition` runs the synchronous startup checks before building the
+runtime, then serves the closed shipping composition through `serve_closed`.
+Neither module offers a switch that opens admission.
 
 ## Ports
 

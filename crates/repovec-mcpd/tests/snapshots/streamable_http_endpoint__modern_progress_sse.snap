@@ -1,0 +1,7 @@
+---
+source: crates/repovec-mcpd/tests/streamable_http_endpoint.rs
+expression: body.trim_end()
+---
+data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"message":"halfway","progress":1.0,"progressToken":"progress-1","total":2.0}}
+
+data: {"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","content":[{"type":"text","text":"caller=alice;tool=echo"}],"isError":false}}

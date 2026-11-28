@@ -237,6 +237,14 @@ The `initialize` fallback means a client that names `2024-11-05` is answered as
 transport: the client receives a Streamable HTTP response for a version the
 server supports, exactly as the versioning specification permits.
 
+The endpoint milestone then mounted the verified service on Axum at loopback
+`127.0.0.1:8080`, with a 1 MiB POST body limit, admission in front of the
+service, and graceful shutdown that cancels open streams. The shipped
+composition supplies `ClosedAdmission`, so every `/mcp` method answers 503
+before a body is read, and there is no configuration that opens it. Loopback
+contract tests use `reqwest` rather than an RMCP client, and a raw TCP request
+covers chunked bodies.
+
 ## Known risks and limitations
 
 - **SDK conformance is verified for one pinned resolution.** RMCP 3.12.0 was

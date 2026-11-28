@@ -19,6 +19,8 @@
 //! and a real backend are wired by their owning roadmap items.
 
 pub mod application;
+pub mod composition;
 pub mod server;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod transport;

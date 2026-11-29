@@ -43,6 +43,10 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 filter = 'test(=installation_token_field_and_accessor_stay_private)'
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+[[profile.default.overrides]]
+filter = 'test(=callers_cannot_be_forged_outside_admission)'
+slow-timeout = { period = "120s", terminate-after = 5 }
+
 # Tests that start a child cargo or rustc: the trybuild suites above. They
 # contend for the package-cache lock and for build parallelism, so they run one
 # at a time, each bounded by its own allowance.

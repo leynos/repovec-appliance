@@ -393,6 +393,17 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   with `client` and `transport-streamable-http-client-reqwest`, which add
   `reqwest` 0.13 to the test graph. **Impact:** Those features are declared in
   `[dev-dependencies]` only; the shipped dependency set is unchanged.
+- **Observation:** A warm-up setup script moves a budget contract outside the
+  Rust gates. **Evidence:** The first hosted `lint` run on `9a9c6c2` failed
+  `test_the_profile_keeps_the_coverage_action_budgets`: the branch raised
+  `global-timeout` to 42 minutes for four warm-up scripts, but the contract
+  still asserted 35 minutes. `make lint` does not run
+  `make test-workflow-contracts`, so the local gate suite missed it.
+  **Impact:** The contract now derives the allowance sum from
+  `.config/nextest.toml`, requires the ceiling to exceed it and stay below the
+  45-minute `coverage` job, and names the mcpd driver's test for its exact-name
+  override. Run `make test-workflow-contracts` alongside the local gates for
+  nextest changes.
 
 ## Decision log
 
@@ -723,7 +734,8 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
 - V-9: `tests/compile_time.rs` compiles two fixtures under `trybuild`; they
   prove the private field and the crate-private constructor are unreachable
   from an external crate. The driver is registered in `.config/nextest.toml`
-  with the nested-build group and a warm-up script.
+  with the nested-build group, an exact-name slow-timeout override, and a
+  warm-up script.
 
 ### Seeded-fault evidence
 
@@ -1059,6 +1071,14 @@ Implementation evidence:
   JSON-RPC errors, the roadmap qualifies the 405 criterion and the pooling
   fallback, and the seeded-fault evidence above is recorded. Log:
   `/tmp/repovec-coderabbit-final-4-1-1.out`.
+- Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
+  rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
+  the warm-up allowance sum from the configuration, requires the 42-minute
+  ceiling to exceed it and stay below the coverage job's 45-minute ceiling, and
+  lists the mcpd driver's test alongside the core and daemon drivers.
+  `make test-workflow-contracts` passes with 370 cases. The coverage-ownership
+  and developers-guide budget paragraphs were updated to four scripts and 41
+  minutes of allowances.
 - Telemetry regression control (2026-11-29): the integration test captures the
   handler span through a real request. Restoring `tool = %request.name` on the
   span makes the captured handler line carry `tool=secret-client-tool` and the

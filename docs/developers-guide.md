@@ -1788,6 +1788,13 @@ port boundary; do not add a second tool model only to translate it back.
 requires a `Send` handler future. Keep the `Send` bound when changing the port;
 an `async fn` trait method alone is not enough.
 
+The production dependency is `rmcp` with a caret requirement of `3.11.0`,
+resolved to `3.12.0`, and only its `server` and
+`transport-streamable-http-server` features. `axum` provides the router and
+listener. RMCP's `client` and `transport-streamable-http-client-reqwest`
+features are dev-dependencies for the interoperability smoke and must not be
+added to the shipped dependency set.
+
 ### 10.2 Admission before the body
 
 Admission runs as Axum middleware in front of the RMCP service, so a denial is
@@ -1807,7 +1814,9 @@ admitting policy and a `FakeBackend` into the real `serve` function on an
 ephemeral loopback port. Requests use `reqwest`, not RMCP's client, so a shared
 client-and-server defect cannot cancel itself out. A chunked-body case writes
 HTTP/1.1 framing over a raw TCP connection because `reqwest` cannot send a
-chunked body without another dependency.
+chunked body without another dependency. `streamable_http_interop.rs` is the
+complementary smoke: RMCP's own client completes one call in each of its
+`Discover` and `Initialize` lifecycles.
 
 Prefer a `TestServer`-style harness that reports its bound address through a
 readiness callback and shuts down through a oneshot channel. Assert observable

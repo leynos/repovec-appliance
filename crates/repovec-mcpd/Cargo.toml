@@ -25,7 +25,7 @@ repovec-mcpd = { path = ".", features = ["test-support"] }
 # The interoperability smoke uses RMCP's own client; production enables
 # only the server features.
 rmcp = { version = "3.11.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
-insta = { workspace = true, features = ["json"] }
+insta = { workspace = true, features = ["json", "filters"] }
 pretty_assertions.workspace = true
 repovec-test-helpers = { path = "../repovec-test-helpers", features = ["snapshots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

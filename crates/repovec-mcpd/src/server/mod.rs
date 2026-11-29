@@ -96,6 +96,7 @@ impl<B: ToolBackend + 'static> ServerHandler for McpServerHandler<B> {
         Cow::Borrowed(SUPPORTED_PROTOCOL_VERSIONS)
     }
 
+    #[tracing::instrument(skip(self, _request, context), fields(protocol_version = ?context.protocol_version()))]
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -105,6 +106,7 @@ impl<B: ToolBackend + 'static> ServerHandler for McpServerHandler<B> {
         list_tools_for(&self.backend, &caller).await
     }
 
+    #[tracing::instrument(skip(self, request, context), fields(tool = %request.name))]
     async fn call_tool(
         &self,
         request: CallToolRequestParams,

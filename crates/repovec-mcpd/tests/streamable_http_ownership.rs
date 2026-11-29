@@ -136,6 +136,11 @@ async fn shutdown_ends_an_open_stream_and_stops_accepting_connections() {
         );
     }
 
+    assert!(
+        backend.cancelled_calls() >= 1,
+        "shutdown must cancel the backend call that owned the open stream"
+    );
+
     tokio::time::timeout(Duration::from_secs(5), task)
         .await
         .expect("the server stops after shutdown")

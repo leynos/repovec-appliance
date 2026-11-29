@@ -148,7 +148,10 @@ async fn server_discover_lists_the_supported_versions_and_tools() {
         json!({ "tools": {} }),
         "discover advertises tools only"
     );
-    insta::assert_json_snapshot!("server_discover", body);
+    insta::with_settings!(
+        { filters => vec![(r#""version": "[^"]+""#, r#""version": "[version]""#)] },
+        { insta::assert_json_snapshot!("server_discover", body); }
+    );
 }
 
 #[rstest]

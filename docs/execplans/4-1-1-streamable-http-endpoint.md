@@ -7,7 +7,7 @@ This ExecPlan is a living document. Its `Constraints`,
 proceeds.
 
 Status: APPROVED — design decisions accepted on 2026-11-26; implementation
-started on 2026-11-28.
+completed on 2026-11-29.
 
 ## Purpose / big picture
 
@@ -209,11 +209,11 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   the observable contract. The daemon now runs startup checks and then serves
   the closed endpoint.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
-  architecture, users guide, and developers guide describe the delivered
-  endpoint and its closed composition. All seven gates pass on the final
-  candidate: 927 nextest cases (4 skipped), 165 doctests, and the Markdown,
-  Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done; items 4.1.2,
-  4.1.3, 4.2, and 4.3 remain open.
+  architecture, users guide, developers guide, and migration notes describe the
+  delivered endpoint and its closed composition. All seven gates pass on the
+  final candidate: 919 nextest cases (4 skipped), 165 doctests, and the
+  Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
+  items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
 ## Surprises & discoveries
 
@@ -491,6 +491,12 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   scope and reuse rules to be documented before it spreads; keeping the record
   beside the implementation avoids a late documentation catch-up.
   **Date/author:** 2026-11-29, implementation agent.
+- **Decision:** Keep endpoint metrics out of 4.1.1 and add request-boundary
+  tracing spans instead. **Rationale:** No metrics exporter is installed, the
+  plan does not require endpoint metrics, and request ownership and admission
+  counts belong with item 4.1.2. The spans carry the method, path, protocol
+  version, and tool name, while denial and backend-failure events keep stable
+  categories. **Date/author:** 2026-11-29, implementation agent.
 - **Superseded (2026-11-26):** The first draft proposed pinning MCP
   2025-11-25, comparing a thin Axum adapter with the SDK, owning a GET stream
   per connection, rejecting `Last-Event-ID` as a documented replay gap, and
@@ -517,10 +523,10 @@ Implementation completed on 2026-11-29.
   composition supplies `ClosedAdmission`, so every `/mcp` method answers 503;
   there is no configuration that opens it. Startup checks still run before the
   serving runtime, and shutdown ends open streams and stops accepting.
-- **Evidence.** Seventeen `repovec-mcpd` unit tests, thirty-six integration
+- **Evidence.** Seventeen `repovec-mcpd` unit tests, twenty-eight integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 927 nextest cases and 165 doctests passing.
+  full workspace reports 919 nextest cases and 165 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -733,6 +739,12 @@ partitions and the behaviour of a third-party protocol implementation over a
 network boundary, and tests at that boundary are the appropriate evidence. Do
 not add proof files, a stub gate, or solver plumbing. The repository has no
 `tools/verus/` or `verus/` directory at this baseline.
+
+Property tests are not selected either. Every negotiation result is a finite
+partition of known versions, methods, media types, and header combinations, and
+the `rstest` tables exercise each row. A generated string can only be refused
+or fall back by the same rules, so a property test would restate the table
+without adding an input class.
 
 External axioms are limited to the MCP specification's normative contract; the
 documented RMCP, Axum, and Tokio APIs; and the operating system's loopback
@@ -1011,9 +1023,9 @@ Implementation evidence:
   `/tmp/repovec-coderabbit-ep-m2-4-1-1.out`.
 - EP-M4 (2026-11-29): final `make check-fmt`, `make typecheck`, `make lint`,
   `make test`, `make markdownlint`, `make nixie`, and `make spelling` all pass;
-  `make test` reports 927 nextest cases (4 skipped) and 165 doctests. Roadmap
-  item 4.1.1 is marked done only after these results. Logs:
-  `/tmp/repovec-*-4-1-1.out`.
+  `make test` reports 919 nextest cases (4 skipped) and 165 doctests after the
+  partition table replaced eight similar test functions. Roadmap item 4.1.1 is
+  marked done only after these results. Logs: `/tmp/repovec-*-4-1-1.out`.
 - Final review (2026-11-29):
   `coderabbit review --agent --committed --base-commit e8ed3100` completed over
   all 42 changed files with eight minor findings, all addressed: `is_cancelled`

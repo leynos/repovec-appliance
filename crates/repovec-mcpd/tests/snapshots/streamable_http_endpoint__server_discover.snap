@@ -9,7 +9,7 @@ expression: body
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
         "name": "repovec-mcpd",
-        "version": "0.1.0"
+        "version": "[version]"
       }
     },
     "cacheScope": "private",

@@ -65,6 +65,10 @@ where
 ///
 /// An admitted caller is inserted into the request extensions, where RMCP
 /// moves it into the protocol request context for the handler to read.
+#[tracing::instrument(
+    skip(admission, request, next),
+    fields(method = %request.method(), path = %request.uri().path())
+)]
 async fn admit<A: Admission>(
     State(admission): State<Arc<A>>,
     mut request: Request,

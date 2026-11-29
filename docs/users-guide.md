@@ -429,6 +429,10 @@ Model Context Protocol (MCP) Streamable HTTP endpoint on `127.0.0.1:8080`.
   roadmap items 4.1.2, 4.1.3, 4.2, and 4.3. There is no configuration that
   opens the endpoint.
 - SIGINT or SIGTERM stops accepting connections and ends open response streams.
+- Run the daemon with `RUST_LOG=repovec_mcpd=debug` to collect endpoint
+  diagnostics. The debug events report a dropped progress update and whether
+  request cancellation reached the backend, using bounded fields only; the
+  developers' guide lists their names and collection path.
 
 The listener is loopback-only, and the POST body limit is 1 MiB. Remote,
 authenticated corpus access is not available yet; do not expose the port.

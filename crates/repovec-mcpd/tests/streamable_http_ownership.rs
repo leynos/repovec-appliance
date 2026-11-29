@@ -26,6 +26,7 @@ use repovec_mcpd_test_support::{
     raw::sse_events,
     report_ready,
     requests::{LEGACY_VERSIONS, LegacyCall, ModernCall, legacy_call, modern_call},
+    wait_for_cancellation,
     wait_for_shutdown,
 };
 use reqwest::StatusCode;
@@ -42,17 +43,6 @@ async fn wait_for_call(backend: &FakeBackend) -> HarnessResult<()> {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     Err(HarnessError::Timeout("a backend call".to_owned()))
-}
-
-/// Waits until the fake backend has observed cancellation.
-async fn wait_for_cancellation(backend: &FakeBackend) -> HarnessResult<()> {
-    for _ in 0..500 {
-        if backend.cancelled_calls() >= 1 {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    Err(HarnessError::Timeout("backend cancellation".to_owned()))
 }
 
 /// A directly spawned serving task for the shutdown cases.

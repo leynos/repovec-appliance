@@ -20,5 +20,12 @@ pub mod requests;
 mod server;
 pub mod wire;
 
-pub use server::{HarnessError, HarnessResult, TestServer, content_type, has_session_header};
+pub use server::{
+    HarnessError,
+    HarnessResult,
+    TestServer,
+    content_type,
+    has_session_header,
+    wait_for_cancellation,
+};
 pub use wire::{at, report_ready, wait_for_shutdown};

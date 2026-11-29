@@ -14,7 +14,6 @@ use std::sync::Arc;
 use pretty_assertions::assert_eq;
 use repovec_mcpd::testing::{AcceptingAdmission, FakeBackend};
 use repovec_mcpd_test_support::{
-    HarnessError,
     HarnessResult,
     TestServer,
     at,
@@ -396,58 +395,15 @@ async fn the_host_allowlist_refuses_an_unlisted_host() -> HarnessResult<()> {
         "an unlisted Host is refused before the protocol service"
     );
 
-    let accepted = modern_call(server.client(), &server.url(), ModernCall::new(61, "echo"))
-        .header("Host", "127.0.0.1")
-        .send()
-        .await?;
-    assert_eq!(
-        accepted.status(),
-        StatusCode::OK,
-        "a loopback Host in the allowlist is accepted"
-    );
-    Ok(())
-}
-
-#[test]
-fn handler_telemetry_does_not_record_the_tool_name() -> HarnessResult<()> {
-    let (outcome, logs) = repovec_test_helpers::capture_logs(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("the test runtime builds");
-        runtime.block_on(async {
-            let server =
-                TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await?;
-            let response = modern_call(
-                server.client(),
-                &server.url(),
-                ModernCall::new(41, "secret-client-tool"),
-            )
+    for (id, host) in [(61, "127.0.0.1"), (62, "localhost"), (63, "[::1]")] {
+        let accepted = modern_call(server.client(), &server.url(), ModernCall::new(id, "echo"))
+            .header("Host", host)
             .send()
             .await?;
-            assert_eq!(
-                response.status(),
-                StatusCode::OK,
-                "the telemetry request succeeds"
-            );
-            server.stop().await
-        })
-    })
-    .map_err(HarnessError::Capture)?;
-    outcome?;
-
-    let handler_lines: Vec<&str> = logs
-        .lines()
-        .filter(|line| line.contains("call_tool"))
-        .collect();
-    assert!(
-        !handler_lines.is_empty(),
-        "the handler's request span was captured"
-    );
-    for line in handler_lines {
-        assert!(
-            !line.contains("secret-client-tool"),
-            "the handler span and event must not carry the tool name: {line}"
+        assert_eq!(
+            accepted.status(),
+            StatusCode::OK,
+            "the allowed Host {host} is accepted"
         );
     }
     Ok(())

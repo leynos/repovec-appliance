@@ -194,8 +194,16 @@ fn request_call_context(context: &RequestContext<RoleServer>) -> (JoinHandle<()>
         if sender.send(true).is_err() {
             tracing::debug!(
                 event = "mcp_cancellation_bridge_closed",
-                cancelled = false,
-                "cancellation receiver closed before the request ended"
+                cancelled = true,
+                delivered = false,
+                "the request context was already dropped when cancellation fired"
+            );
+        } else {
+            tracing::debug!(
+                event = "mcp_cancellation_propagated",
+                cancelled = true,
+                delivered = true,
+                "request cancellation reached the backend context"
             );
         }
     });

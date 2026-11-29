@@ -180,3 +180,19 @@ pub fn content_type(response: &reqwest::Response) -> &str {
 pub fn has_session_header(response: &reqwest::Response) -> bool {
     response.headers().contains_key("mcp-session-id")
 }
+
+/// Waits until the fake backend has observed cancellation.
+///
+/// # Errors
+///
+/// Returns [`HarnessError::Timeout`] when no cancellation is recorded within
+/// five seconds.
+pub async fn wait_for_cancellation(backend: &FakeBackend) -> HarnessResult<()> {
+    for _ in 0..500 {
+        if backend.cancelled_calls() >= 1 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Err(HarnessError::Timeout("backend cancellation".to_owned()))
+}

@@ -1827,6 +1827,27 @@ status, media type, headers, and body; use `insta` snapshots for stable wire
 bodies and `rstest-bdd` for policy scenarios. Do not read the process
 environment or mutate the working directory in these tests.
 
+### 10.4 Telemetry collection
+
+The binary installs `tracing_subscriber::fmt::init()`, which honours `RUST_LOG`
+through the workspace's `env-filter` feature. Run the daemon with
+`RUST_LOG=repovec_mcpd=debug` to collect the endpoint's operational events; the
+default `info` level omits them. The bounded events are:
+
+- `mcp_progress_dropped` with `has_token = false`, emitted when a backend
+  reports progress for a request that supplied no progress token;
+- `mcp_cancellation_propagated` with `cancelled = true` and
+  `delivered = true`, emitted when client cancellation reaches the request's
+  backend context; and
+- `mcp_cancellation_bridge_closed` with `cancelled = true` and
+  `delivered = false`, emitted when the request ended before cancellation fired.
+
+`endpoint_events_report_progress_and_cancellation` exercises the same events
+through `repovec_test_helpers::capture_logs`, which installs a TRACE-level
+formatting subscriber for the test's thread. Assert the event names and their
+bounded fields there; do not add tool names, request identifiers, parameterized
+paths, or raw error text to these events or to their span fields.
+
 ## YAML lint
 
 `make lint` runs `make yamllint` and `make actionlint` as prerequisites.

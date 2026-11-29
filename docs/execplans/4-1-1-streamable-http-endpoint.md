@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 932 nextest cases (4 skipped), 169 doctests, and the
+  final candidate: 934 nextest cases (4 skipped), 170 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -404,6 +404,15 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   45-minute `coverage` job, and names the mcpd driver's test for its exact-name
   override. Run `make test-workflow-contracts` alongside the local gates for
   nextest changes.
+- **Observation:** Cargo feature unification defeats a feature-gate fixture in
+  the crate's own test target. **Evidence:** `trybuild` copies a package's
+  dev-dependencies into its generated project, and the self-dependency that
+  enables `test-support` for `repovec-mcpd`'s tests also enables it there, so
+  `Caller::for_test` stayed visible. **Impact:** The negative check lives in
+  `tests/fixtures/no-test-support`, its own workspace with a plain path
+  dependency, and the driver runs `cargo check` over it. Removing both feature
+  gates makes the fixture compile and the check fail with "cargo check accepted
+  `Caller::for_test`".
 
 ## Decision log
 
@@ -548,7 +557,7 @@ Implementation completed on 2026-11-29.
 - **Evidence.** Twenty-one `repovec-mcpd` unit tests, thirty-six integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 932 nextest cases and 169 doctests passing.
+  full workspace reports 934 nextest cases and 170 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -733,7 +742,10 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
 
 - V-9: `tests/compile_time.rs` compiles two fixtures under `trybuild`; they
   prove the private field and the crate-private constructor are unreachable
-  from an external crate. The driver is registered in `.config/nextest.toml`
+  from an external crate. A third check runs `cargo check` over
+  `tests/fixtures/no-test-support`, which is its own workspace and depends on
+  `repovec-mcpd` without `test-support`; it proves `Caller::for_test` is
+  unavailable in that build. The driver is registered in `.config/nextest.toml`
   with the nested-build group, an exact-name slow-timeout override, and a
   warm-up script.
 
@@ -1056,11 +1068,11 @@ Implementation evidence:
   registered in `.config/nextest.toml`; five pre-merge coverage tests were
   added; the closed backend exposes a test-only call counter; cancellation and
   dropped-progress transitions log at debug; endpoint metrics are recorded as
-  roadmap item 4.1.2's responsibility. Final gates report 932 nextest cases (4
-  skipped) and 169 doctests.
+  roadmap item 4.1.2's responsibility. Final gates report 934 nextest cases (4
+  skipped) and 170 doctests.
 - EP-M4 (2026-11-29): final `make check-fmt`, `make typecheck`, `make lint`,
   `make test`, `make markdownlint`, `make nixie`, and `make spelling` all pass;
-  `make test` reports 932 nextest cases (4 skipped) and 169 doctests after the
+  `make test` reports 934 nextest cases (4 skipped) and 170 doctests after the
   partition table replaced eight similar test functions. Roadmap item 4.1.1 is
   marked done only after these results. Logs: `/tmp/repovec-*-4-1-1.out`.
 - Final review (2026-11-29):
@@ -1071,6 +1083,17 @@ Implementation evidence:
   JSON-RPC errors, the roadmap qualifies the 405 criterion and the pooling
   fallback, and the seeded-fault evidence above is recorded. Log:
   `/tmp/repovec-coderabbit-final-4-1-1.out`.
+- Pre-merge reconciliation (2026-11-29): CodeRabbit's focused reply asked for
+  the remaining allowlisted Host values, a proof that `Caller::for_test` is
+  unavailable without `test-support`, and telemetry exercised through the
+  collection path. `the_host_allowlist_refuses_an_unlisted_host` now accepts
+  `127.0.0.1`, `localhost`, and `[::1]`; the `no-test-support` fixture is its
+  own workspace and the compile-time driver checks it with `cargo check`
+  (seeded fault: removing both gates makes the fixture compile and the check
+  fail); `mcp_cancellation_propagated` reports successful cancellation and
+  `endpoint_events_report_progress_and_cancellation` asserts both event names
+  and bounded fields through `capture_logs`. The developers' guide records the
+  `RUST_LOG=repovec_mcpd=debug` collection path.
 - Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
   rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
   the warm-up allowance sum from the configuration, requires the 42-minute

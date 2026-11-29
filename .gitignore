@@ -24,3 +24,6 @@ tests/**/__pycache__/
 *.swp
 *.swo
 *~
+
+# Resolved offline by the feature-disabled compile fixture at test time.
+crates/repovec-mcpd/tests/fixtures/no-test-support/Cargo.lock

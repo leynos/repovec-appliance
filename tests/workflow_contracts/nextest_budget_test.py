@@ -45,11 +45,12 @@ import pytest
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / ".config" / "nextest.toml"
 
-#: The ``trybuild`` drivers the per-test overrides exist for.
+#: The compile-time drivers the per-test overrides exist for.
 COMPILE_TIME_TESTS = (
     "opaque_secrets_and_observer_bounds_fail_to_compile",
     "installation_token_field_and_accessor_stay_private",
     "callers_cannot_be_forged_outside_admission",
+    "for_test_is_unavailable_without_test_support",
 )
 
 #: Nextest's default: 60 s per period, terminated after three periods.

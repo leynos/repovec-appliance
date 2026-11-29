@@ -347,3 +347,38 @@ async fn call_tool_forwards_progress_updates() {
         "the handler must forward the backend's progress update"
     );
 }
+
+#[test]
+fn telemetry_does_not_record_the_tool_name() {
+    let (_outcome, logs) = repovec_test_helpers::capture_logs(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        runtime.block_on(async {
+            let backend = FakeBackend::new();
+            let (_sender, _sink, context) = test_context();
+            assert!(
+                call_tool_for(
+                    &backend,
+                    &Caller::for_test("alice"),
+                    CallToolRequestParams::new("secret-client-tool"),
+                    context,
+                )
+                .await
+                .is_ok(),
+                "the tool call succeeds"
+            );
+        });
+    })
+    .expect("the logs are captured");
+
+    assert!(
+        logs.contains("served a tool call"),
+        "the handler must emit its request event"
+    );
+    assert!(
+        !logs.contains("secret-client-tool"),
+        "client-supplied tool names must stay out of telemetry"
+    );
+}

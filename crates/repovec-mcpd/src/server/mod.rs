@@ -106,7 +106,7 @@ impl<B: ToolBackend + 'static> ServerHandler for McpServerHandler<B> {
         list_tools_for(&self.backend, &caller).await
     }
 
-    #[tracing::instrument(skip(self, request, context), fields(tool = %request.name))]
+    #[tracing::instrument(skip(self, request, context))]
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -152,10 +152,9 @@ async fn call_tool_for<B: ToolBackend>(
     request: CallToolRequestParams,
     context: CallContext,
 ) -> Result<CallToolResponse, McpError> {
-    let tool = request.name.clone();
     match backend.call(caller, request, context).await {
         Ok(result) => {
-            tracing::debug!(%tool, "served a tool call");
+            tracing::debug!("served a tool call");
             Ok(result.into())
         }
         Err(error) => tool_error(error),

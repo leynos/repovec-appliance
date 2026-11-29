@@ -194,6 +194,18 @@ fn method_cases() -> Vec<Case> {
                 supported: None,
             },
         },
+        Case {
+            name: "missing tool name header",
+            role: Role::Accepting,
+            target: Target::Post(
+                Post::json(MODERN_VERSION, &modern_call_body(6)).method("tools/call"),
+            ),
+            expect: Expect::Error {
+                status: StatusCode::BAD_REQUEST,
+                code: -32020,
+                supported: None,
+            },
+        },
     ]
 }
 
@@ -201,9 +213,15 @@ fn method_cases() -> Vec<Case> {
 fn media_cases() -> Vec<Case> {
     vec![
         Case {
-            name: "one-sided Accept",
+            name: "missing Accept",
             role: Role::Accepting,
             target: Target::Post(Post::json(MODERN_VERSION, &json!({})).without_accept()),
+            expect: Expect::Status(StatusCode::NOT_ACCEPTABLE),
+        },
+        Case {
+            name: "one-sided Accept",
+            role: Role::Accepting,
+            target: Target::Post(Post::json(MODERN_VERSION, &json!({})).accept("application/json")),
             expect: Expect::Status(StatusCode::NOT_ACCEPTABLE),
         },
         Case {

@@ -13,7 +13,7 @@ use common::{
     TestServer,
     content_type,
     raw::sse_events,
-    requests::{ModernCall, modern_call},
+    requests::{LEGACY_VERSIONS, LegacyCall, ModernCall, legacy_call, modern_call},
     wire::{at, report_ready, wait_for_shutdown},
 };
 use pretty_assertions::assert_eq;
@@ -22,6 +22,7 @@ use repovec_mcpd::{
     transport::{Endpoint, ServeSettings, serve},
 };
 use reqwest::StatusCode;
+use rstest::rstest;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -74,6 +75,58 @@ async fn concurrent_requests_with_equal_ids_receive_their_own_result() {
         at(&bob_body, "/result/content/0/text"),
         "caller=bob;tool=echo",
         "bob receives only his own result"
+    );
+}
+
+#[rstest]
+#[case::modern(true)]
+#[case::legacy(false)]
+#[tokio::test]
+async fn a_client_disconnect_cancels_the_backend_call(#[case] is_modern: bool) {
+    let backend = FakeBackend::new()
+        .with_progress()
+        .with_delay(Duration::from_secs(30));
+    let server = TestServer::start(backend.clone(), AcceptingAdmission::new("alice")).await;
+    let client = reqwest::Client::new();
+    let request = if is_modern {
+        modern_call(
+            &client,
+            &server.url(),
+            ModernCall::new(30, "echo").with_progress(),
+        )
+    } else {
+        legacy_call(
+            &client,
+            &server.url(),
+            LegacyCall::new(LEGACY_VERSIONS[0], 30).with_progress(),
+        )
+    };
+    let mut response = request.send().await.expect("the request is sent");
+    assert_eq!(
+        content_type(&response),
+        "text/event-stream",
+        "the progress-reporting call keeps an SSE stream open"
+    );
+    let first = tokio::time::timeout(Duration::from_secs(5), response.chunk())
+        .await
+        .expect("the first event arrives")
+        .expect("the response body is readable")
+        .expect("the response has a first chunk");
+    assert!(
+        !first.is_empty(),
+        "the first chunk carries the progress event"
+    );
+    drop(response);
+
+    for _ in 0..500 {
+        if backend.cancelled_calls() >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        backend.cancelled_calls() >= 1,
+        "a client disconnect must cancel the backend call in both eras"
     );
 }
 

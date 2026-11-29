@@ -6,13 +6,18 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{
     TestServer,
     content_type,
     has_session_header,
+    partition_support::{Post, send_post},
     raw::sse_events,
     requests::{
         LEGACY_VERSIONS,
+        LegacyCall,
+        MODERN_VERSION,
         ModernCall,
         discover,
         legacy_call,
@@ -24,6 +29,7 @@ use common::{
 use pretty_assertions::assert_eq;
 use repovec_mcpd::testing::{AcceptingAdmission, FakeBackend};
 use reqwest::StatusCode;
+use rmcp::model::{JsonObject, Tool};
 use rstest::rstest;
 use serde_json::{Value, json};
 
@@ -182,7 +188,7 @@ async fn a_legacy_client_initializes_and_calls_without_a_session(#[case] version
         "the server negotiates the requested legacy version"
     );
 
-    let call = legacy_call(server.client(), &server.url(), version, 11)
+    let call = legacy_call(server.client(), &server.url(), LegacyCall::new(version, 11))
         .send()
         .await
         .expect("the tool call is sent");
@@ -264,5 +270,83 @@ async fn received_session_and_replay_headers_change_nothing() {
         at(&body, "/id"),
         json!(4),
         "the response still answers the request"
+    );
+}
+
+#[tokio::test]
+async fn an_initialize_with_an_unavailable_version_falls_back() {
+    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
+    let response = legacy_initialize(server.client(), &server.url(), "2024-11-05", 7)
+        .send()
+        .await
+        .expect("the initialize request is sent");
+
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "initialize does not reject an unavailable version"
+    );
+    assert!(
+        !has_session_header(&response),
+        "the fallback still issues no session header"
+    );
+    let body: Value = response.json().await.expect("initialize returns JSON");
+    assert_eq!(
+        at(&body, "/result/protocolVersion"),
+        json!("2025-11-25"),
+        "RMCP falls back to the newest supported handshake version"
+    );
+}
+
+#[tokio::test]
+async fn a_modern_tools_list_returns_the_catalogue_and_cache_hints() {
+    let tool = Tool::new("echo", "Echo the caller", Arc::new(JsonObject::new()));
+    let server = TestServer::start(
+        FakeBackend::new().with_tools(vec![tool]),
+        AcceptingAdmission::new("alice"),
+    )
+    .await;
+    let response = send_post(
+        &server,
+        Post::json(
+            MODERN_VERSION,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/list",
+                "params": { "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
+                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                } }
+            }),
+        )
+        .method("tools/list"),
+    )
+    .await;
+
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a modern tools/list request succeeds"
+    );
+    assert_eq!(
+        content_type(&response),
+        "application/json",
+        "the catalogue is returned as JSON"
+    );
+    let body: Value = response.json().await.expect("the catalogue is JSON");
+    assert_eq!(
+        at(&body, "/result/tools/0/name"),
+        json!("echo"),
+        "the catalogue comes from the backend"
+    );
+    assert!(
+        body.pointer("/result/ttlMs").is_some(),
+        "a modern catalogue carries a cache TTL hint"
+    );
+    assert!(
+        body.pointer("/result/cacheScope").is_some(),
+        "a modern catalogue carries a cache scope hint"
     );
 }

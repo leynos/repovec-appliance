@@ -69,6 +69,36 @@ impl<'a> ModernCall<'a> {
     }
 }
 
+/// A legacy `tools/call` request description.
+#[derive(Clone, Copy, Debug)]
+pub struct LegacyCall<'a> {
+    /// The legacy protocol version.
+    pub version: &'a str,
+    /// The JSON-RPC request id.
+    pub id: u64,
+    /// Whether the request asks for progress.
+    pub progress: bool,
+}
+
+impl<'a> LegacyCall<'a> {
+    /// Creates a legacy call with no progress token.
+    #[must_use]
+    pub const fn new(version: &'a str, id: u64) -> Self {
+        Self {
+            version,
+            id,
+            progress: false,
+        }
+    }
+
+    /// Requests progress notifications.
+    #[must_use]
+    pub const fn with_progress(mut self) -> Self {
+        self.progress = true;
+        self
+    }
+}
+
 /// Builds a modern `tools/call` body.
 pub fn modern_call_body(call: ModernCall<'_>) -> Value {
     json!({
@@ -118,11 +148,20 @@ pub fn legacy_initialize(client: &Client, url: &str, version: &str, id: u64) -> 
 }
 
 /// Builds a legacy `tools/call` request.
-pub fn legacy_call(client: &Client, url: &str, version: &str, id: u64) -> RequestBuilder {
-    json_post(client, url, version).json(&json!({
+pub fn legacy_call(client: &Client, url: &str, call: LegacyCall<'_>) -> RequestBuilder {
+    let params = if call.progress {
+        json!({
+            "name": "echo",
+            "arguments": {},
+            "_meta": { "progressToken": "legacy-progress" }
+        })
+    } else {
+        json!({ "name": "echo", "arguments": {} })
+    };
+    json_post(client, url, call.version).json(&json!({
         "jsonrpc": "2.0",
-        "id": id,
+        "id": call.id,
         "method": "tools/call",
-        "params": { "name": "echo", "arguments": {} }
+        "params": params
     }))
 }

@@ -59,6 +59,12 @@ impl<'a> Post<'a> {
         self
     }
 
+    /// Sets the `Accept` header.
+    pub const fn accept(mut self, accept: &'a str) -> Self {
+        self.accept = Some(accept);
+        self
+    }
+
     /// Omits the `Accept` header.
     pub const fn without_accept(mut self) -> Self {
         self.accept = None;

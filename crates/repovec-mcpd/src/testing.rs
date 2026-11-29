@@ -357,6 +357,9 @@ impl ToolBackend for FakeBackend {
                 })
                 .await?;
         }
+        if let Some(barrier) = &self.barrier {
+            barrier.wait().await;
+        }
         if let Some(delay) = self.delay {
             let mut cancellation = context.cancellation().clone();
             tokio::select! {

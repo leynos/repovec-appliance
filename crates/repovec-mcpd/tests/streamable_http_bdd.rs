@@ -22,6 +22,7 @@ use common::{
     raw::sse_events,
     requests::{
         LEGACY_VERSIONS,
+        LegacyCall,
         ModernCall,
         discover,
         legacy_call,
@@ -225,7 +226,7 @@ async fn legacy_initialize_and_call(world: &mut McpWorld) {
     let version = required_option(LEGACY_VERSIONS.first(), "a legacy version exists");
     let initialize = legacy_initialize(world.client(), &url, version, 3);
     world.send(initialize).await;
-    let call = legacy_call(world.client(), &url, version, 4);
+    let call = legacy_call(world.client(), &url, LegacyCall::new(version, 4));
     world.send(call).await;
 }
 

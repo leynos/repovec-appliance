@@ -1145,8 +1145,10 @@ Implementation evidence:
   progress failures log `error_category = "progress_delivery"` without the RMCP
   text; `RequestHead` documents map order and keeps duplicates, with a
   duplicate test; the compile fixture is generated under `target/` and removed
-  on drop; and the probe test starts a live shell, records its pid, and proves
-  the readiness failure reaped it. Hosted CI run
+  on drop; and the probe test starts a live shell, proves its `/proc` entry is
+  observable while it is alive, then proves the readiness failure reaped it (a
+  no-op `ChildGuard` makes the test fail with "the cleanup guard left the child
+  running"). Hosted CI run
   <https://github.com/leynos/repovec-appliance/actions/runs/46296162977> passes
   build, check-fmt, coverage, docs-gate, lint, spelling, systemd-gate, and
   test; the local unit-test gate was terminated by compile-queue saturation in

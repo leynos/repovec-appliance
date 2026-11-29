@@ -63,8 +63,8 @@ fn stop_child(child: &mut Child) {
 struct Probe {
     /// The probe process, cleaned up even when readiness fails.
     child: ChildGuard,
-    /// The address the probe listens on.
-    address: SocketAddr,
+    /// The address the probe listens on, once it reports readiness.
+    address: Option<SocketAddr>,
     /// Standard-output lines as the probe writes them.
     output: mpsc::UnboundedReceiver<String>,
     /// Lines already received, with terminal escape sequences removed.
@@ -76,11 +76,13 @@ impl Probe {
     async fn start(mode: &str) -> HarnessResult<Self> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_repovec-mcpd-telemetry-probe"));
         command.arg(mode).env("RUST_LOG", "repovec_mcpd=debug");
-        Self::start_command(&mut command).await
+        let mut probe = Self::spawn(&mut command)?;
+        probe.await_ready().await?;
+        Ok(probe)
     }
 
-    /// Starts `command` with a piped standard output and a reaping guard.
-    async fn start_command(command: &mut Command) -> HarnessResult<Self> {
+    /// Spawns `command` with a piped standard output and a reaping guard.
+    fn spawn(command: &mut Command) -> HarnessResult<Self> {
         let mut child = ChildGuard(
             command
                 .stdout(Stdio::piped())
@@ -93,26 +95,36 @@ impl Probe {
                 HarnessError::MissingValue("the probe's standard output".to_owned())
             })?;
 
-        let (output_sender, mut output) = mpsc::unbounded_channel();
+        let (output_sender, output) = mpsc::unbounded_channel();
         thread::spawn(move || forward_lines(BufReader::new(stdout), &output_sender));
+        Ok(Self {
+            child,
+            address: None,
+            output,
+            logs: Vec::new(),
+        })
+    }
 
-        let line = tokio::time::timeout(Duration::from_secs(10), output.recv())
+    /// Waits for the readiness line and records the bound address.
+    async fn await_ready(&mut self) -> HarnessResult<()> {
+        let line = tokio::time::timeout(Duration::from_secs(10), self.output.recv())
             .await
             .map_err(|_| HarnessError::Timeout("the probe's readiness line".to_owned()))?
             .ok_or_else(|| HarnessError::NotReady)?;
         let address = line
             .parse()
             .map_err(|error| HarnessError::MissingValue(format!("the probe's address: {error}")))?;
-        Ok(Self {
-            child,
-            address,
-            output,
-            logs: Vec::new(),
-        })
+        self.address = Some(address);
+        Ok(())
     }
 
-    /// Returns the `/mcp` URL.
-    fn url(&self) -> String { format!("http://{}/mcp", self.address) }
+    /// Returns the `/mcp` URL once readiness has been observed.
+    fn url(&self) -> HarnessResult<String> {
+        let address = self
+            .address
+            .ok_or_else(|| HarnessError::MissingValue("the probe's address".to_owned()))?;
+        Ok(format!("http://{address}/mcp"))
+    }
 
     /// Waits until a collected line contains `needle`.
     async fn wait_for(&mut self, needle: &str) -> HarnessResult<()> {
@@ -177,13 +189,10 @@ fn strip_ansi(line: &str) -> String {
 #[tokio::test]
 async fn rust_log_exposes_a_dropped_progress_update() -> HarnessResult<()> {
     let mut probe = Probe::start("progress").await?;
-    let response = modern_call(
-        &reqwest::Client::new(),
-        &probe.url(),
-        ModernCall::new(1, "echo"),
-    )
-    .send()
-    .await?;
+    let url = probe.url()?;
+    let response = modern_call(&reqwest::Client::new(), &url, ModernCall::new(1, "echo"))
+        .send()
+        .await?;
     assert_eq!(
         response.status(),
         StatusCode::OK,
@@ -208,9 +217,10 @@ async fn rust_log_exposes_a_dropped_progress_update() -> HarnessResult<()> {
 #[tokio::test]
 async fn rust_log_exposes_cancellation_propagation() -> HarnessResult<()> {
     let mut probe = Probe::start("cancellation").await?;
+    let url = probe.url()?;
     let mut response = modern_call(
         &reqwest::Client::new(),
-        &probe.url(),
+        &url,
         ModernCall::new(2, "echo").with_progress(),
     )
     .send()
@@ -255,39 +265,72 @@ async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
     );
     let target = Dir::open_ambient_dir(repository_root().join("target"), ambient_authority())
         .map_err(HarnessError::Io)?;
-    let marker = format!("probe-child-{}.pid", std::process::id());
+    let prefix = format!("probe-child-{}", std::process::id());
+    let marker = format!("{prefix}.pid");
+    let go = format!("{prefix}.go");
     let marker_relative = Utf8Path::new(&marker);
-    if target.remove_file(marker_relative).is_err() {
-        // No marker from an earlier run.
+    let go_relative = Utf8Path::new(&go);
+    for name in [marker_relative, go_relative] {
+        if target.remove_file(name).is_err() {
+            // No stale file from an earlier run.
+        }
     }
     let marker_path = repository_root().join("target").join(&marker);
+    let go_path = repository_root().join("target").join(&go);
 
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
-        .arg("printf '%d' $$ > \"$1\"; printf 'not-an-address\\n'; exec sleep 30")
+        .arg(concat!(
+            "printf '%d' $$ > \"$1\"; ",
+            "while [ ! -e \"$2\" ]; do sleep 0.05; done; ",
+            "printf 'not-an-address\\n'; exec sleep 30"
+        ))
         .arg("sh")
-        .arg(&marker_path);
-    let result = Probe::start_command(&mut command).await;
-    assert!(
-        result.is_err(),
-        "a probe without a readiness line must fail to start"
-    );
+        .arg(&marker_path)
+        .arg(&go_path);
+    let mut probe = Probe::spawn(&mut command)?;
 
-    let pid = target
-        .read_to_string(marker_relative)
-        .map_err(HarnessError::Io)?;
+    let pid = wait_for_pid(&target, marker_relative).await?;
+    assert!(
+        Dir::open_ambient_dir(format!("/proc/{pid}"), ambient_authority()).is_ok(),
+        "the child is observable while it is alive"
+    );
+    target.write(go_relative, "").map_err(HarnessError::Io)?;
+    let result = probe.await_ready().await;
+    drop(probe);
     if target.remove_file(marker_relative).is_err() {
         // The marker was already removed.
     }
+    if target.remove_file(go_relative).is_err() {
+        // The go file was already removed.
+    }
     assert!(
-        !pid.trim().is_empty(),
-        "the probe recorded its pid before the invalid readiness line"
+        result.is_err(),
+        "the invalid readiness line must fail the start"
     );
-    let process = Dir::open_ambient_dir(format!("/proc/{}", pid.trim()), ambient_authority());
-    assert!(
-        process.is_err(),
-        "the readiness failure must kill and reap the live child; /proc/<pid> still opens"
-    );
-    Ok(())
+
+    match Dir::open_ambient_dir(format!("/proc/{pid}"), ambient_authority()) {
+        Ok(_) => Err(HarnessError::Serve(
+            "the cleanup guard left the child running".to_owned(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(HarnessError::Io(error)),
+    }
+}
+
+/// Waits for the child to publish its pid.
+async fn wait_for_pid(target: &Dir, marker: &Utf8Path) -> HarnessResult<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(pid) = target.read_to_string(marker)
+            && !pid.trim().is_empty()
+        {
+            return Ok(pid.trim().to_owned());
+        }
+        if Instant::now() >= deadline {
+            return Err(HarnessError::Timeout("the probe's pid".to_owned()));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

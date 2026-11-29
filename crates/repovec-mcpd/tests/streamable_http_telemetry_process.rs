@@ -40,10 +40,27 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+/// Kills and reaps a probe child when it goes out of scope.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) { stop_child(&mut self.0); }
+}
+
+/// Kills and reaps one child, ignoring an already-finished process.
+fn stop_child(child: &mut Child) {
+    if child.kill().is_err() {
+        // The probe already exited.
+    }
+    if child.wait().is_err() {
+        // The probe could not be reaped.
+    }
+}
+
 /// A running telemetry probe and its collected output.
 struct Probe {
-    /// The probe process.
-    child: Child,
+    /// The probe process, cleaned up even when readiness fails.
+    child: ChildGuard,
     /// The address the probe listens on.
     address: SocketAddr,
     /// Standard-output lines as the probe writes them.
@@ -55,17 +72,24 @@ struct Probe {
 impl Probe {
     /// Starts the probe in the given mode with `RUST_LOG` set for the child.
     async fn start(mode: &str) -> HarnessResult<Self> {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_repovec-mcpd-telemetry-probe"))
-            .arg(mode)
-            .env("RUST_LOG", "repovec_mcpd=debug")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| HarnessError::Serve(format!("the probe should start: {error}")))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| HarnessError::MissingValue("the probe's standard output".to_owned()))?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_repovec-mcpd-telemetry-probe"));
+        command.arg(mode).env("RUST_LOG", "repovec_mcpd=debug");
+        Self::start_command(&mut command).await
+    }
+
+    /// Starts `command` with a piped standard output and a reaping guard.
+    async fn start_command(command: &mut Command) -> HarnessResult<Self> {
+        let mut child = ChildGuard(
+            command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|error| HarnessError::Serve(format!("the probe should start: {error}")))?,
+        );
+        let stdout =
+            child.0.stdout.take().ok_or_else(|| {
+                HarnessError::MissingValue("the probe's standard output".to_owned())
+            })?;
 
         let (output_sender, mut output) = mpsc::unbounded_channel();
         thread::spawn(move || forward_lines(BufReader::new(stdout), &output_sender));
@@ -113,7 +137,7 @@ impl Probe {
 
     /// Stops the probe and returns its collected output.
     async fn finish(mut self) -> HarnessResult<String> {
-        self.stop();
+        stop_child(&mut self.child.0);
         while let Ok(Some(line)) =
             tokio::time::timeout(Duration::from_secs(2), self.output.recv()).await
         {
@@ -121,20 +145,6 @@ impl Probe {
         }
         Ok(self.logs.join("\n"))
     }
-
-    /// Kills the probe and waits for it to exit.
-    fn stop(&mut self) {
-        if self.child.kill().is_err() {
-            // The probe already exited.
-        }
-        if self.child.wait().is_err() {
-            // The probe could not be reaped.
-        }
-    }
-}
-
-impl Drop for Probe {
-    fn drop(&mut self) { self.stop(); }
 }
 
 /// Skips one CSI sequence after its `[` introducer.
@@ -226,4 +236,16 @@ async fn rust_log_exposes_cancellation_propagation() -> HarnessResult<()> {
         "the cancellation event records delivery:\n{logs}"
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn a_probe_without_an_address_is_reaped() {
+    let mut command = Command::new("/bin/echo");
+    command.arg("not-an-address");
+    let result = Probe::start_command(&mut command).await;
+
+    assert!(
+        result.is_err(),
+        "a probe without a readiness line must fail to start"
+    );
 }

@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 938 nextest cases (4 skipped), 165 doctests, and the
+  final candidate: 940 nextest cases (4 skipped), 165 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -564,7 +564,7 @@ Implementation completed on 2026-11-29.
 - **Evidence.** Twenty-one `repovec-mcpd` unit tests, thirty-six integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 938 nextest cases and 165 doctests passing.
+  full workspace reports 940 nextest cases and 165 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -782,8 +782,12 @@ the observed output, not predictions.
 | V-6        | Remove the admission route layer                                                                      | The BDD scenario `Keep the shipped daemon closed` failed at `streamable_http_bdd.rs:398`: status was 200, not 503                                                                                              |
 | V-7        | Set the default body limit to `usize::MAX`                                                            | `a_body_over_the_limit_is_refused_with_content_length` failed at `streamable_http_partitions.rs:229`: the body was not refused                                                                                 |
 | V-8        | Reverse `run_daemon` to run the server before startup; then drop the service cancellation on shutdown | `a_failed_startup_check_starts_no_runtime` failed at `composition/tests.rs:26`; `shutdown_ends_an_open_stream_and_stops_accepting_connections` failed at `streamable_http_ownership.rs:130` after five seconds |
+| V-9        | Remove both `#[cfg(any(test, feature = "test-support"))]` gates on `Caller`                           | `for_test_is_unavailable_without_test_support` failed: `cargo check accepted Caller::for_test without the test-support feature`; restoring the gates made it pass                                              |
 
-Caption: Seeded faults and the failing test output observed for each obligation.
+Caption: Seeded faults and the failing test output observed for each
+obligation. Line numbers refer to the tree at the time of each experiment; V-1
+and V-2's tests now live in `streamable_http_versions`, and V-7's in
+`streamable_http_limits`.
 
 Each obligation needs a plausible wrong implementation that its test rejects.
 For V-2, a server left in RMCP's default legacy session mode returns a session
@@ -1127,8 +1131,12 @@ Implementation evidence:
   snapshot moved to the versions binary; `server/tests.rs` became
   `server/tests/mod.rs` with the telemetry tests in `server/tests/telemetry.rs`
   to satisfy Whitaker's module limit. The closed BDD scenario retains the
-  observed backend-call counter. Final gates report 938 nextest cases (4
-  skipped) and 165 doctests.
+  observed backend-call counter. Follow-up:
+  `the_startup_handoff_reaches_the closed_composition` runs `run_daemon` around
+  `serve_closed` on an ephemeral listener, and `Probe`'s child guard reaps the
+  telemetry probe when readiness fails, covered by
+  `a_probe_without_an_address_is_reaped`. Final gates report 940 nextest cases
+  (4 skipped) and 165 doctests.
 - Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
   rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
   the warm-up allowance sum from the configuration, requires the 42-minute

@@ -16,7 +16,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{
-    composition::serve_closed,
+    composition::{run_daemon, serve_closed},
     testing::{AcceptingAdmission, FakeBackend},
     transport::{Endpoint, ServeError, ServeSettings, serve},
 };
@@ -184,6 +184,56 @@ async fn the_shipped_composition_refuses_every_mcp_method() -> HarnessResult<()>
         "the denial names the closed policy"
     );
     server.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_startup_handoff_reaches_the_closed_composition() -> HarnessResult<()> {
+    let (ready_sender, ready_receiver) = oneshot::channel();
+    let (shutdown_sender, shutdown_receiver) = oneshot::channel();
+    let handle = std::thread::spawn(move || {
+        run_daemon(
+            || Ok(()),
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| 1)?;
+                runtime
+                    .block_on(serve_closed(
+                        ServeSettings::ephemeral(),
+                        wait_for_shutdown(shutdown_receiver),
+                        move |address| report_ready(ready_sender, address),
+                    ))
+                    .map_err(|_| 1)
+            },
+        )
+    });
+
+    let address = tokio::time::timeout(Duration::from_secs(5), ready_receiver)
+        .await
+        .map_err(|_| HarnessError::NotReady)?
+        .map_err(|_| HarnessError::NotReady)?;
+    let response = modern_call(
+        &reqwest::Client::new(),
+        &format!("http://{address}/mcp"),
+        ModernCall::new(1, "echo"),
+    )
+    .send()
+    .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the startup handoff serves the closed composition"
+    );
+
+    shutdown_sender
+        .send(())
+        .map_err(|()| HarnessError::Serve("the serving thread ended before shutdown".to_owned()))?;
+    handle
+        .join()
+        .map_err(|_| HarnessError::Serve("the serving thread panicked".to_owned()))?
+        .map_err(|code| HarnessError::Serve(format!("the daemon exited with {code}")))?;
     Ok(())
 }
 

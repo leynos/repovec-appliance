@@ -15,6 +15,7 @@ use std::{
     io::{BufRead, BufReader},
     net::SocketAddr,
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -42,21 +43,50 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+/// The probe child, shared so a second guard can reap it independently.
+type SharedChild = Arc<Mutex<Option<Child>>>;
+
 /// Kills and reaps a probe child when it goes out of scope.
-struct ChildGuard(Child);
+struct ChildGuard(SharedChild);
 
 impl Drop for ChildGuard {
-    fn drop(&mut self) { stop_child(&mut self.0); }
+    fn drop(&mut self) { reap(&self.0); }
 }
 
-/// Kills and reaps one child, ignoring an already-finished process.
-fn stop_child(child: &mut Child) {
+/// An independent guard that does not depend on [`ChildGuard`].
+///
+/// It reaps the child if a test assertion unwinds or if the primary guard is
+/// disabled, so a regression test cannot leak the process it started.
+struct IndependentReaper(SharedChild);
+
+impl Drop for IndependentReaper {
+    fn drop(&mut self) { reap(&self.0); }
+}
+
+/// Takes and reaps the shared child, ignoring an already-finished process.
+fn reap(shared: &SharedChild) {
+    let mut slot = match shared.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let Some(mut child) = slot.take() else {
+        return;
+    };
     if child.kill().is_err() {
         // The probe already exited.
     }
     if child.wait().is_err() {
         // The probe could not be reaped.
     }
+}
+
+/// Reports whether the primary guard has taken and reaped the child.
+fn guard_reaped(shared: &SharedChild) -> bool {
+    let child = match shared.lock() {
+        Ok(child) => child,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    child.is_none()
 }
 
 /// A running telemetry probe and its collected output.
@@ -83,17 +113,16 @@ impl Probe {
 
     /// Spawns `command` with a piped standard output and a reaping guard.
     fn spawn(command: &mut Command) -> HarnessResult<Self> {
-        let mut child = ChildGuard(
-            command
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| HarnessError::Serve(format!("the probe should start: {error}")))?,
-        );
-        let stdout =
-            child.0.stdout.take().ok_or_else(|| {
-                HarnessError::MissingValue("the probe's standard output".to_owned())
-            })?;
+        let mut process = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| HarnessError::Serve(format!("the probe should start: {error}")))?;
+        let stdout = process
+            .stdout
+            .take()
+            .ok_or_else(|| HarnessError::MissingValue("the probe's standard output".to_owned()))?;
+        let child = ChildGuard(Arc::new(Mutex::new(Some(process))));
 
         let (output_sender, output) = mpsc::unbounded_channel();
         thread::spawn(move || forward_lines(BufReader::new(stdout), &output_sender));
@@ -151,7 +180,7 @@ impl Probe {
 
     /// Stops the probe and returns its collected output.
     async fn finish(mut self) -> HarnessResult<String> {
-        stop_child(&mut self.child.0);
+        reap(&self.child.0);
         while let Ok(Some(line)) =
             tokio::time::timeout(Duration::from_secs(2), self.output.recv()).await
         {
@@ -257,6 +286,26 @@ fn repository_root() -> Utf8PathBuf {
         .join("..")
 }
 
+/// Removes the coordination files on drop, whether the test passes or fails.
+struct FixtureFiles {
+    /// The repository target directory.
+    dir: Dir,
+    /// The pid marker's name.
+    marker: String,
+    /// The go file's name.
+    go: String,
+}
+
+impl Drop for FixtureFiles {
+    fn drop(&mut self) {
+        for name in [&self.marker, &self.go] {
+            if self.dir.remove_file(Utf8Path::new(name)).is_err() {
+                // The file was already removed.
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
     assert!(
@@ -268,15 +317,18 @@ async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
     let prefix = format!("probe-child-{}", std::process::id());
     let marker = format!("{prefix}.pid");
     let go = format!("{prefix}.go");
-    let marker_relative = Utf8Path::new(&marker);
-    let go_relative = Utf8Path::new(&go);
-    for name in [marker_relative, go_relative] {
+    for name in [Utf8Path::new(&marker), Utf8Path::new(&go)] {
         if target.remove_file(name).is_err() {
             // No stale file from an earlier run.
         }
     }
-    let marker_path = repository_root().join("target").join(&marker);
-    let go_path = repository_root().join("target").join(&go);
+    let files = FixtureFiles {
+        dir: target,
+        marker,
+        go,
+    };
+    let marker_path = repository_root().join("target").join(&files.marker);
+    let go_path = repository_root().join("target").join(&files.go);
 
     let mut command = Command::new("/bin/sh");
     command
@@ -290,24 +342,27 @@ async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
         .arg(&marker_path)
         .arg(&go_path);
     let mut probe = Probe::spawn(&mut command)?;
+    let shared = probe.child.0.clone();
+    let _independent = IndependentReaper(shared.clone());
 
-    let pid = wait_for_pid(&target, marker_relative).await?;
+    let pid = wait_for_pid(&files.dir, Utf8Path::new(&files.marker)).await?;
     assert!(
         Dir::open_ambient_dir(format!("/proc/{pid}"), ambient_authority()).is_ok(),
         "the child is observable while it is alive"
     );
-    target.write(go_relative, "").map_err(HarnessError::Io)?;
+    files
+        .dir
+        .write(Utf8Path::new(&files.go), "")
+        .map_err(HarnessError::Io)?;
     let result = probe.await_ready().await;
     drop(probe);
-    if target.remove_file(marker_relative).is_err() {
-        // The marker was already removed.
-    }
-    if target.remove_file(go_relative).is_err() {
-        // The go file was already removed.
-    }
     assert!(
         result.is_err(),
         "the invalid readiness line must fail the start"
+    );
+    assert!(
+        guard_reaped(&shared),
+        "ChildGuard did not take and reap the child"
     );
 
     match Dir::open_ambient_dir(format!("/proc/{pid}"), ambient_authority()) {

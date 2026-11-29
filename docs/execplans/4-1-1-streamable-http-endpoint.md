@@ -1146,9 +1146,11 @@ Implementation evidence:
   text; `RequestHead` documents map order and keeps duplicates, with a
   duplicate test; the compile fixture is generated under `target/` and removed
   on drop; and the probe test starts a live shell, proves its `/proc` entry is
-  observable while it is alive, then proves the readiness failure reaped it (a
-  no-op `ChildGuard` makes the test fail with "the cleanup guard left the child
-  running"). Hosted CI run
+  observable while it is alive, then proves the readiness failure reaped it. An
+  independent reaper shares the child and stops it even if the primary guard is
+  disabled or an assertion unwinds; a no-op `ChildGuard` makes the test fail
+  with "ChildGuard did not take and reap the child" while the independent
+  reaper still stops the process. Hosted CI run
   <https://github.com/leynos/repovec-appliance/actions/runs/46296162977> passes
   build, check-fmt, coverage, docs-gate, lint, spelling, systemd-gate, and
   test; the local unit-test gate was terminated by compile-queue saturation in

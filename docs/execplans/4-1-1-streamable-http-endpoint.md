@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 940 nextest cases (4 skipped), 165 doctests, and the
+  final candidate: 943 nextest cases (4 skipped), 165 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -561,10 +561,10 @@ Implementation completed on 2026-11-29.
   composition supplies `ClosedAdmission`, so every `/mcp` method answers 503;
   there is no configuration that opens it. Startup checks still run before the
   serving runtime, and shutdown ends open streams and stops accepting.
-- **Evidence.** Twenty-one `repovec-mcpd` unit tests, thirty-six integration
+- **Evidence.** Twenty-five `repovec-mcpd` unit tests, forty-four integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 940 nextest cases and 165 doctests passing.
+  full workspace reports 943 nextest cases and 165 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -1135,8 +1135,8 @@ Implementation evidence:
   `the_startup_handoff_reaches_the closed_composition` runs `run_daemon` around
   `serve_closed` on an ephemeral listener, and `Probe`'s child guard reaps the
   telemetry probe when readiness fails, covered by
-  `a_probe_without_an_address_is_reaped`. Final gates report 940 nextest cases
-  (4 skipped) and 165 doctests.
+  `a_live_probe_is_reaped_when_readiness_fails`. Final gates report 943 nextest
+  cases (4 skipped) and 165 doctests.
 - Verification round 4 (2026-11-29): the whole-plan assessment asked for
   bounded request telemetry, a stable progress-failure category, corrected
   header-order semantics, a source-tree-free compile fixture, and a stronger
@@ -1146,8 +1146,11 @@ Implementation evidence:
   text; `RequestHead` documents map order and keeps duplicates, with a
   duplicate test; the compile fixture is generated under `target/` and removed
   on drop; and the probe test starts a live shell, records its pid, and proves
-  the readiness failure reaped it. Final gates report 943 nextest cases (4
-  skipped) and 165 doctests.
+  the readiness failure reaped it. Hosted CI run
+  <https://github.com/leynos/repovec-appliance/actions/runs/46296162977> passes
+  build, check-fmt, coverage, docs-gate, lint, spelling, systemd-gate, and
+  test; the local unit-test gate was terminated by compile-queue saturation in
+  its setup scripts, and its affected cases pass individually.
 - Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
   rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
   the warm-up allowance sum from the configuration, requires the 42-minute

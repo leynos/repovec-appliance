@@ -5,11 +5,26 @@
 //! exercised for both a delivered cancellation and a request context that was
 //! already dropped.
 
-use rmcp::{model::CallToolRequestParams, service::ServiceError};
+use std::sync::Arc;
+
+use rmcp::{
+    model::{CallToolRequestParams, NumberOrString, ProgressNotificationParam, ProgressToken},
+    service::ServiceError,
+};
 use tokio::sync::watch;
 
-use super::{call_tool_for, forward_cancellation, log_progress_failure, test_context};
-use crate::{application::Caller, testing::FakeBackend};
+use super::{
+    NotifyFuture,
+    PeerProgressSink,
+    ProgressNotifier,
+    call_tool_for,
+    forward_cancellation,
+    test_context,
+};
+use crate::{
+    application::{BackendError, Caller, ProgressSink, ProgressUpdate},
+    testing::FakeBackend,
+};
 
 #[test]
 fn telemetry_does_not_record_the_tool_name() {
@@ -103,14 +118,45 @@ fn a_closed_receiver_records_undelivered_cancellation() {
     );
 }
 
-#[test]
-fn a_progress_failure_logs_only_its_category() {
-    let error = ServiceError::Cancelled {
-        reason: Some("secret-client-data".to_owned()),
-    };
-    let (_outcome, logs) = repovec_test_helpers::capture_logs(|| log_progress_failure(&error))
-        .expect("the logs are captured");
+/// A notifier whose delivery always fails with sensitive error text.
+struct FailingNotifier;
 
+impl ProgressNotifier for FailingNotifier {
+    fn notify(&self, _notification: ProgressNotificationParam) -> NotifyFuture<'_> {
+        Box::pin(async {
+            Err(ServiceError::Cancelled {
+                reason: Some("secret-client-data".to_owned()),
+            })
+        })
+    }
+}
+
+#[test]
+fn a_progress_failure_returns_internal_and_hides_the_error_text() {
+    let sink = PeerProgressSink {
+        notifier: Arc::new(FailingNotifier),
+        token: Some(ProgressToken(NumberOrString::String("progress-1".into()))),
+    };
+    let (outcome, logs) = repovec_test_helpers::capture_logs(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        runtime.block_on(async {
+            sink.report(ProgressUpdate {
+                completed: 1,
+                total: None,
+                message: None,
+            })
+            .await
+        })
+    })
+    .expect("the logs are captured");
+
+    assert!(
+        matches!(outcome, Err(BackendError::Internal)),
+        "a delivery failure becomes an internal backend error"
+    );
     assert!(
         logs.contains("progress_delivery"),
         "the failure event records its stable category:\n{logs}"

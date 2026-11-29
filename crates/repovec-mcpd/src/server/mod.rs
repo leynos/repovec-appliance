@@ -8,7 +8,7 @@
 //! placed on the HTTP request, so a request that bypasses admission is refused
 //! rather than served without an owner.
 
-use std::{borrow::Cow, future::Future, sync::Arc};
+use std::{borrow::Cow, future::Future, pin::Pin, sync::Arc};
 
 use axum::http::request::Parts;
 use rmcp::{
@@ -191,7 +191,9 @@ fn request_call_context(context: &RequestContext<RoleServer>) -> (JoinHandle<()>
     let token = context.ct.clone();
     let bridge = tokio::spawn(forward_cancellation(token.cancelled_owned(), sender));
     let progress = Arc::new(PeerProgressSink {
-        peer: context.peer.clone(),
+        notifier: Arc::new(PeerNotifier {
+            peer: context.peer.clone(),
+        }),
         token: context.meta.get_progress_token(),
     });
     let call_context = CallContext::new(Cancellation::new(receiver), progress);
@@ -236,10 +238,34 @@ where
     }
 }
 
-/// Forwards application progress updates through the RMCP peer.
-struct PeerProgressSink {
+/// The future a progress notifier returns.
+type NotifyFuture<'a> = Pin<Box<dyn Future<Output = Result<(), ServiceError>> + Send + 'a>>;
+
+/// Sends one progress notification to the connected peer.
+///
+/// The seam lets the sink's failure branch be exercised without constructing
+/// an RMCP peer whose channel has closed.
+trait ProgressNotifier: Send + Sync {
+    /// Sends one notification.
+    fn notify(&self, notification: ProgressNotificationParam) -> NotifyFuture<'_>;
+}
+
+/// Sends progress notifications through the RMCP peer.
+struct PeerNotifier {
     /// The peer connected to this request's client.
     peer: Peer<RoleServer>,
+}
+
+impl ProgressNotifier for PeerNotifier {
+    fn notify(&self, notification: ProgressNotificationParam) -> NotifyFuture<'_> {
+        Box::pin(self.peer.notify_progress(notification))
+    }
+}
+
+/// Forwards application progress updates through the RMCP peer.
+struct PeerProgressSink {
+    /// The peer notifier for this request.
+    notifier: Arc<dyn ProgressNotifier>,
     /// The progress token the request supplied, if any.
     token: Option<ProgressToken>,
 }
@@ -267,13 +293,10 @@ impl ProgressSink for PeerProgressSink {
             if let Some(message) = note {
                 notification = notification.with_message(message);
             }
-            self.peer
-                .notify_progress(notification)
-                .await
-                .map_err(|error| {
-                    log_progress_failure(&error);
-                    BackendError::Internal
-                })
+            self.notifier.notify(notification).await.map_err(|error| {
+                log_progress_failure(&error);
+                BackendError::Internal
+            })
         })
     }
 }

@@ -249,6 +249,10 @@ fn repository_root() -> Utf8PathBuf {
 
 #[tokio::test]
 async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
+    assert!(
+        Dir::open_ambient_dir("/proc/self", ambient_authority()).is_ok(),
+        "the test requires process inspection through /proc"
+    );
     let target = Dir::open_ambient_dir(repository_root().join("target"), ambient_authority())
         .map_err(HarnessError::Io)?;
     let marker = format!("probe-child-{}.pid", std::process::id());
@@ -257,11 +261,13 @@ async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
         // No marker from an earlier run.
     }
     let marker_path = repository_root().join("target").join(&marker);
-    let script =
-        format!("printf '%d' $$ > {marker_path}; printf 'not-an-address\\n'; exec sleep 30");
 
     let mut command = Command::new("/bin/sh");
-    command.arg("-c").arg(script);
+    command
+        .arg("-c")
+        .arg("printf '%d' $$ > \"$1\"; printf 'not-an-address\\n'; exec sleep 30")
+        .arg("sh")
+        .arg(&marker_path);
     let result = Probe::start_command(&mut command).await;
     assert!(
         result.is_err(),
@@ -271,6 +277,9 @@ async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
     let pid = target
         .read_to_string(marker_relative)
         .map_err(HarnessError::Io)?;
+    if target.remove_file(marker_relative).is_err() {
+        // The marker was already removed.
+    }
     assert!(
         !pid.trim().is_empty(),
         "the probe recorded its pid before the invalid readiness line"
@@ -278,10 +287,7 @@ async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
     let process = Dir::open_ambient_dir(format!("/proc/{}", pid.trim()), ambient_authority());
     assert!(
         process.is_err(),
-        "the readiness failure must kill and reap the live child"
+        "the readiness failure must kill and reap the live child; /proc/<pid> still opens"
     );
-    if target.remove_file(marker_relative).is_err() {
-        // The marker was already removed.
-    }
     Ok(())
 }

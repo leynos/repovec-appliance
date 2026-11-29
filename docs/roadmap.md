@@ -366,8 +366,10 @@ and remains compatible with clients of earlier protocol revisions.
     SSE modes.
   - Answer `server/discover`, and serve clients of earlier Streamable HTTP
     revisions through `initialize` without protocol sessions.
-  - Success criteria: GET and DELETE receive a 405 response, and no response
-    carries an `Mcp-Session-Id` header.
+  - Success criteria: once a request is admitted, GET and DELETE receive a
+    405 response, and no response carries an `Mcp-Session-Id` header. The
+    shipped composition answers every `/mcp` method with 503 until admission
+    policies and the backend are wired.
 - [ ] 4.1.2. Implement request ownership, admission, and cancellation
   - Admit each request independently, and bound concurrent requests, request
     body size, and request lifetime.
@@ -399,7 +401,9 @@ each call against the caller's corpus scope.
     See repovec-appliance-technical-design.md, "Bridging to grepai MCP
     tools".
   - Own a bounded pool of subprocesses partitioned by security context, with
-    limits on pool size, idle lifetime, and start-up time.
+    limits on pool size, idle lifetime, and start-up time, or use one
+    subprocess per request as the documented fallback if the spike rejects
+    pooling.
 - [ ] 4.2.2. Implement protocol-aware tool proxying with corpus authorization
   - Offer an allowlisted tool catalogue derived from grepai's own, covering
     `grepai_search`, trace tools, `grepai_index_status`, and RPG graph tools.

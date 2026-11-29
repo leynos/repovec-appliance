@@ -35,6 +35,10 @@ async fn a_dropped_sender_ends_cancellation_waits() {
     let mut cancellation = Cancellation::new(receiver);
     drop(sender);
 
+    assert!(
+        cancellation.is_cancelled(),
+        "a dropped sender counts as cancellation"
+    );
     tokio::time::timeout(Duration::from_secs(1), cancellation.cancelled())
         .await
         .expect("a closed cancellation channel ends the wait");
@@ -45,10 +49,16 @@ async fn a_false_notification_does_not_end_the_cancellation_wait() {
     let (sender, receiver) = watch::channel(false);
     let mut cancellation = Cancellation::new(receiver);
     let waiter = tokio::spawn(async move { cancellation.cancelled().await });
+    tokio::task::yield_now().await;
+    assert!(
+        !waiter.is_finished(),
+        "the waiter is still waiting for a cancellation signal"
+    );
 
     sender
         .send(false)
         .expect("the cancellation receiver is alive");
+    tokio::task::yield_now().await;
     assert!(
         !waiter.is_finished(),
         "a false notification must not release a waiting backend"

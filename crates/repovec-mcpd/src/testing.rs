@@ -14,6 +14,7 @@ use std::{
 };
 
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, Tool};
+use tokio::sync::Barrier;
 
 use crate::application::{
     Admission,
@@ -219,6 +220,8 @@ pub struct FakeBackend {
     progress: bool,
     /// How long a call waits before returning.
     delay: Option<Duration>,
+    /// A barrier every call waits at, when set.
+    barrier: Option<Arc<Barrier>>,
     /// Calls the fake received, in order.
     calls: Arc<Mutex<Vec<RecordedCall>>>,
     /// Callers whose catalogue was requested, in order.
@@ -235,6 +238,7 @@ impl Default for FakeBackend {
             catalogue_error: None,
             progress: false,
             delay: None,
+            barrier: None,
             calls: Arc::default(),
             catalogue_callers: Arc::default(),
             cancelled_calls: Arc::default(),
@@ -282,6 +286,16 @@ impl FakeBackend {
     #[must_use]
     pub const fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = Some(delay);
+        self
+    }
+
+    /// Makes every call wait at a barrier with the given party count.
+    ///
+    /// A concurrency test uses this to prove that two calls overlap before
+    /// either returns, without relying on a sleep.
+    #[must_use]
+    pub fn with_barrier(mut self, parties: usize) -> Self {
+        self.barrier = Some(Arc::new(Barrier::new(parties)));
         self
     }
 

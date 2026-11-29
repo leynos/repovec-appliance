@@ -27,8 +27,11 @@ use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn concurrent_requests_with_equal_ids_receive_their_own_result() {
-    let server =
-        TestServer::start(FakeBackend::new(), HeaderAdmission::new("x-test-principal")).await;
+    let server = TestServer::start(
+        FakeBackend::new().with_barrier(2),
+        HeaderAdmission::new("x-test-principal"),
+    )
+    .await;
 
     let alice_request = modern_call(server.client(), &server.url(), ModernCall::new(7, "echo"))
         .header("X-Test-Principal", "alice")
@@ -36,7 +39,11 @@ async fn concurrent_requests_with_equal_ids_receive_their_own_result() {
     let bob_request = modern_call(server.client(), &server.url(), ModernCall::new(7, "echo"))
         .header("X-Test-Principal", "bob")
         .send();
-    let (alice_result, bob_result) = tokio::join!(alice_request, bob_request);
+    let (alice_result, bob_result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(alice_request, bob_request)
+    })
+    .await
+    .expect("both calls reach the backend before either returns");
     let alice_response = alice_result.expect("alice's request is sent");
     let bob_response = bob_result.expect("bob's request is sent");
 

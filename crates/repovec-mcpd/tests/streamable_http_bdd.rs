@@ -295,11 +295,31 @@ fn sse_result(world: &McpWorld) {
         "a progress notification switches to SSE"
     );
     let events = sse_events(&response.text);
+    assert_eq!(
+        events.len(),
+        2,
+        "the stream carries one notification and one final result"
+    );
+    let notification = required_option(events.first(), "the stream has a first event");
+    assert_eq!(
+        at(notification, "/method"),
+        json!("notifications/progress"),
+        "the first event is a progress notification"
+    );
     let final_event = required_option(events.last(), "the stream has a final event");
     assert_eq!(
         at(final_event, "/id"),
         json!(1),
         "the final event answers the request"
+    );
+    assert!(
+        final_event.pointer("/error").is_none(),
+        "the final event is a result, not an error"
+    );
+    assert_eq!(
+        at(final_event, "/result/content/0/text"),
+        json!("caller=bdd-caller;tool=echo"),
+        "the final event carries the admitted caller's result"
     );
 }
 
@@ -331,7 +351,9 @@ fn legacy_without_session(world: &McpWorld) {
         2,
         "the scenario observes initialize and the tool call"
     );
-    for response in &world.responses {
+    let initialize = required_option(world.responses.first(), "initialize was observed");
+    let call = required_option(world.responses.get(1), "the tool call was observed");
+    for response in [initialize, call] {
         assert_eq!(
             response.status,
             StatusCode::OK,
@@ -341,7 +363,24 @@ fn legacy_without_session(world: &McpWorld) {
             !response.has_session,
             "neither legacy response carries a session header"
         );
+        let json = required_option(response.json.as_ref(), "the body is JSON");
+        assert!(
+            json.pointer("/error").is_none(),
+            "neither legacy response is a JSON-RPC error"
+        );
     }
+    let initialize_json = required_option(initialize.json.as_ref(), "initialize returns JSON");
+    assert_eq!(
+        at(initialize_json, "/result/protocolVersion"),
+        json!("2025-11-25"),
+        "initialize negotiates the requested legacy revision"
+    );
+    let call_json = required_option(call.json.as_ref(), "the tool call returns JSON");
+    assert_eq!(
+        at(call_json, "/result/content/0/text"),
+        json!("caller=bdd-caller;tool=echo"),
+        "the tool call reaches the admitted backend"
+    );
 }
 
 #[then("the response status is 405")]

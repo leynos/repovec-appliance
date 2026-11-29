@@ -36,8 +36,14 @@ impl Cancellation {
     pub const fn new(receiver: watch::Receiver<bool>) -> Self { Self { receiver } }
 
     /// Reports whether cancellation has already been signalled.
+    ///
+    /// A closed channel counts as cancelled: the request that owned the
+    /// signal has ended. This keeps [`Self::is_cancelled`] consistent with
+    /// [`Self::cancelled`], which also resolves when the sender is dropped.
     #[must_use]
-    pub fn is_cancelled(&self) -> bool { *self.receiver.borrow() }
+    pub fn is_cancelled(&self) -> bool {
+        *self.receiver.borrow() || self.receiver.has_changed().is_err()
+    }
 
     /// Resolves once cancellation is signalled or the sender is gone.
     ///

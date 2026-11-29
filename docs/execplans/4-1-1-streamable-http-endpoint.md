@@ -702,6 +702,25 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
   `streamable_http_ownership` proves shutdown ends an open SSE stream and stops
   accepting connections.
 
+### Seeded-fault evidence
+
+Each experiment changed one production behaviour or test fake, ran the owning
+test, and restored the file before the next experiment. The failures below are
+the observed output, not predictions.
+
+| Obligation | Seeded fault                                                                                          | Observed failure                                                                                                                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| V-1        | Advertise `2024-11-05` in `SUPPORTED_PROTOCOL_VERSIONS`                                               | `server_discover_lists_the_supported_versions_and_tools` failed at `streamable_http_endpoint.rs:141`: discover versions differed from the contract                                                             |
+| V-2        | Set RMCP `legacy_session_mode(true)`                                                                  | All three legacy cases failed at `streamable_http_endpoint.rs:166`: `initialize` did not succeed, and the legacy session path engaged                                                                          |
+| V-3        | Drop progress updates in `PeerProgressSink::report`                                                   | `a_progress_notification_switches_the_response_to_sse` failed at `streamable_http_endpoint.rs:87`: the response used JSON instead of SSE                                                                       |
+| V-4        | Make `FakeResult::CallerMarker` ignore the caller                                                     | `concurrent_requests_with_equal_ids_receive_their_own_result` failed at `streamable_http_ownership.rs:68`: alice did not receive her own marker                                                                |
+| V-5        | Remove the admission route layer                                                                      | `the_shipped_composition_answers_before_the_body_arrives` failed at `common/wire.rs:16`: the denial deadline elapsed because the server waited for the body                                                    |
+| V-6        | Remove the admission route layer                                                                      | The BDD scenario `Keep the shipped daemon closed` failed at `streamable_http_bdd.rs:398`: status was 200, not 503                                                                                              |
+| V-7        | Set the default body limit to `usize::MAX`                                                            | `a_body_over_the_limit_is_refused_with_content_length` failed at `streamable_http_partitions.rs:229`: the body was not refused                                                                                 |
+| V-8        | Reverse `run_daemon` to run the server before startup; then drop the service cancellation on shutdown | `a_failed_startup_check_starts_no_runtime` failed at `composition/tests.rs:26`; `shutdown_ends_an_open_stream_and_stops_accepting_connections` failed at `streamable_http_ownership.rs:130` after five seconds |
+
+Caption: Seeded faults and the failing test output observed for each obligation.
+
 Each obligation needs a plausible wrong implementation that its test rejects.
 For V-2, a server left in RMCP's default legacy session mode returns a session
 header. For V-5, a composition that consults the admission policy after the
@@ -995,6 +1014,14 @@ Implementation evidence:
   `make test` reports 927 nextest cases (4 skipped) and 165 doctests. Roadmap
   item 4.1.1 is marked done only after these results. Logs:
   `/tmp/repovec-*-4-1-1.out`.
+- Final review (2026-11-29):
+  `coderabbit review --agent --committed --base-commit e8ed3100` completed over
+  all 42 changed files with eight minor findings, all addressed: `is_cancelled`
+  now agrees with `cancelled` on a closed channel, the cancellation and
+  ownership tests coordinate deterministically, the BDD assertions reject
+  JSON-RPC errors, the roadmap qualifies the 405 criterion and the pooling
+  fallback, and the seeded-fault evidence above is recorded. Log:
+  `/tmp/repovec-coderabbit-final-4-1-1.out`.
 - EP-M3 review (2026-11-29):
   `coderabbit review --agent --committed --base-commit f888c85` completed over
   all 24 changed files with five minor findings, all fixed: the route is exact

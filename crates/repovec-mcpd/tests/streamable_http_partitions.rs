@@ -1,8 +1,9 @@
 //! Negotiation, media-type, body-bound, and admission partition tests.
 //!
-//! The cases table in the `ExecPlan` names each partition. These tests pin the
-//! ones a client can reach over the socket, including the rows EP-M1 added for
-//! behaviour the specification leaves to the implementation.
+//! The cases table in the `ExecPlan` names each partition. Most rows share one
+//! table here, so the status contract is stated once and each row differs only
+//! in its request and expected outcome. The chunked-body and denial cases keep
+//! their own tests because they observe more than a status.
 
 mod common;
 
@@ -10,6 +11,7 @@ use common::{
     TestServer,
     content_type,
     has_session_header,
+    partition_support::{Post, modern_call_body, oversized_body, send_post},
     raw::{post_chunked, raw_status},
     requests::{MODERN_VERSION, ModernCall, modern_call},
     wire::at,
@@ -23,214 +25,286 @@ use reqwest::StatusCode;
 use rstest::rstest;
 use serde_json::{Value, json};
 
-/// A body larger than the 1 MiB limit.
-fn oversized_body() -> Vec<u8> { vec![b'a'; 1_200_000] }
+/// How a table case admits its request.
+enum Role {
+    /// A policy that admits every request.
+    Accepting,
+    /// A policy that refuses every request with the given denial.
+    Denial(Denial),
+}
 
-#[tokio::test]
-async fn an_unsupported_version_is_refused_with_the_supported_list() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", "2099-01-01")
-        .header("Mcp-Method", "tools/list")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list",
-            "params": { "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2099-01-01",
-                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
-                "io.modelcontextprotocol/clientCapabilities": {}
-            } }
-        }))
-        .send()
-        .await
-        .expect("the request is sent");
+/// The request a table case sends.
+enum Target {
+    /// A prepared POST.
+    Post(Post<'static>),
+    /// A GET to the given path.
+    Get(&'static str),
+}
 
+/// What a table case expects after its request.
+enum Expect {
+    /// Only the HTTP status matters.
+    Status(StatusCode),
+    /// A JSON-RPC error with an optional supported-version list.
+    Error {
+        /// The expected HTTP status for the error response.
+        status: StatusCode,
+        /// The expected JSON-RPC error code.
+        code: i64,
+        /// The expected supported versions, when the case checks them.
+        supported: Option<Value>,
+    },
+    /// A plain-text body with the given content.
+    Body(&'static str),
+}
+
+/// One row of the partition status contract.
+struct Case {
+    /// The case name used in assertion diagnostics.
+    name: &'static str,
+    /// The admission policy.
+    role: Role,
+    /// The request.
+    target: Target,
+    /// The expected outcome.
+    expect: Expect,
+}
+
+/// Returns the HTTP status a case expects.
+const fn expected_status(expect: &Expect) -> StatusCode {
+    match expect {
+        Expect::Status(status) | Expect::Error { status, .. } => *status,
+        Expect::Body(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+/// Asserts the JSON-RPC error shape a case expects.
+fn assert_error(body: &Value, code: i64, supported: Option<&Value>, name: &str) {
     assert_eq!(
-        response.status(),
-        StatusCode::BAD_REQUEST,
-        "an unsupported version is a client error"
+        at(body, "/error/code"),
+        json!(code),
+        "the case '{name}' produces its stated JSON-RPC error"
     );
-    let body: Value = response.json().await.expect("the error is JSON");
-    assert_eq!(
-        at(&body, "/error/code"),
-        json!(-32022),
-        "the error identifies an unsupported protocol version"
-    );
-    assert_eq!(
-        at(&body, "/error/data/supported"),
-        json!(["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]),
-        "the error lists every supported version"
-    );
+    if let Some(expected) = supported {
+        assert_eq!(
+            at(body, "/error/data/supported"),
+            *expected,
+            "the case '{name}' lists every supported version"
+        );
+    }
+}
+
+/// Returns the version-negotiation rows.
+fn version_cases() -> Vec<Case> {
+    let supported = json!(["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]);
+    vec![
+        Case {
+            name: "unsupported version",
+            role: Role::Accepting,
+            target: Target::Post(
+                Post::json(
+                    "2099-01-01",
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/list",
+                        "params": { "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2099-01-01",
+                            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                            "io.modelcontextprotocol/clientCapabilities": {}
+                        } }
+                    }),
+                )
+                .method("tools/list"),
+            ),
+            expect: Expect::Error {
+                status: StatusCode::BAD_REQUEST,
+                code: -32022,
+                supported: Some(supported),
+            },
+        },
+        Case {
+            name: "header and metadata mismatch",
+            role: Role::Accepting,
+            target: Target::Post(
+                Post::json(
+                    MODERN_VERSION,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "echo",
+                            "arguments": {},
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+                                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                                "io.modelcontextprotocol/clientCapabilities": {}
+                            }
+                        }
+                    }),
+                )
+                .method("tools/call")
+                .name("echo"),
+            ),
+            expect: Expect::Error {
+                status: StatusCode::BAD_REQUEST,
+                code: -32020,
+                supported: None,
+            },
+        },
+    ]
+}
+
+/// Returns the method-dispatch rows.
+fn method_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "unimplemented method",
+            role: Role::Accepting,
+            target: Target::Post(
+                Post::json(
+                    MODERN_VERSION,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/nope",
+                        "params": { "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
+                            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                            "io.modelcontextprotocol/clientCapabilities": {}
+                        } }
+                    }),
+                )
+                .method("tools/nope"),
+            ),
+            expect: Expect::Error {
+                status: StatusCode::NOT_FOUND,
+                code: -32601,
+                supported: None,
+            },
+        },
+        Case {
+            name: "missing standard header",
+            role: Role::Accepting,
+            target: Target::Post(Post::json(MODERN_VERSION, &modern_call_body(4))),
+            expect: Expect::Error {
+                status: StatusCode::BAD_REQUEST,
+                code: -32020,
+                supported: None,
+            },
+        },
+    ]
+}
+
+/// Returns the media-type rows.
+fn media_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "one-sided Accept",
+            role: Role::Accepting,
+            target: Target::Post(Post::json(MODERN_VERSION, &json!({})).without_accept()),
+            expect: Expect::Status(StatusCode::NOT_ACCEPTABLE),
+        },
+        Case {
+            name: "non-JSON content type",
+            role: Role::Accepting,
+            target: Target::Post(Post::json(MODERN_VERSION, &json!({})).content_type("text/plain")),
+            expect: Expect::Status(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        },
+    ]
+}
+
+/// Returns the body-bound and routing rows.
+fn bound_and_route_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "body over the limit",
+            role: Role::Accepting,
+            target: Target::Post(Post::bytes(MODERN_VERSION, oversized_body())),
+            expect: Expect::Status(StatusCode::PAYLOAD_TOO_LARGE),
+        },
+        Case {
+            name: "subpath",
+            role: Role::Accepting,
+            target: Target::Get("/mcp/missing"),
+            expect: Expect::Status(StatusCode::NOT_FOUND),
+        },
+        Case {
+            name: "unknown path",
+            role: Role::Accepting,
+            target: Target::Get("/other"),
+            expect: Expect::Status(StatusCode::NOT_FOUND),
+        },
+    ]
+}
+
+/// Returns the closed-admission row.
+fn admission_cases() -> Vec<Case> {
+    vec![Case {
+        name: "closed admission with an oversized body",
+        role: Role::Denial(Denial::Unavailable),
+        target: Target::Post(Post::bytes(MODERN_VERSION, oversized_body())),
+        expect: Expect::Body("unavailable"),
+    }]
+}
+
+/// Builds every table row.
+fn cases() -> Vec<Case> {
+    let mut all = version_cases();
+    all.extend(method_cases());
+    all.extend(media_cases());
+    all.extend(bound_and_route_cases());
+    all.extend(admission_cases());
+    all
 }
 
 #[tokio::test]
-async fn a_header_and_meta_version_mismatch_is_refused() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", MODERN_VERSION)
-        .header("Mcp-Method", "tools/call")
-        .header("Mcp-Name", "echo")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "echo",
-                "arguments": {},
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2025-11-25",
-                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }
+async fn the_partition_status_contract_holds() {
+    for case in cases() {
+        let server = match case.role {
+            Role::Accepting => {
+                TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await
             }
-        }))
-        .send()
-        .await
-        .expect("the request is sent");
+            Role::Denial(denial) => {
+                TestServer::start(FakeBackend::new(), DenyingAdmission::new(denial)).await
+            }
+        };
+        let response = match case.target {
+            Target::Post(post) => send_post(&server, post).await,
+            Target::Get(path) => server
+                .client()
+                .get(format!("http://{}{path}", server.address()))
+                .send()
+                .await
+                .expect("the GET request is sent"),
+        };
+        let expected = expected_status(&case.expect);
 
-    assert_eq!(
-        response.status(),
-        StatusCode::BAD_REQUEST,
-        "a header and body version mismatch is a client error"
-    );
-    let body: Value = response.json().await.expect("the error is JSON");
-    assert_eq!(
-        at(&body, "/error/code"),
-        json!(-32020),
-        "the error identifies a header mismatch"
-    );
-}
-
-#[tokio::test]
-async fn an_unimplemented_method_returns_method_not_found() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", MODERN_VERSION)
-        .header("Mcp-Method", "tools/nope")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/nope",
-            "params": { "_meta": {
-                "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
-                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
-                "io.modelcontextprotocol/clientCapabilities": {}
-            } }
-        }))
-        .send()
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::NOT_FOUND,
-        "an unimplemented method is reported as not found"
-    );
-    let body: Value = response.json().await.expect("the error is JSON");
-    assert_eq!(
-        at(&body, "/error/code"),
-        json!(-32601),
-        "the JSON-RPC error identifies an unknown method"
-    );
-}
-
-#[tokio::test]
-async fn a_modern_request_without_standard_headers_is_refused() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let mut request = modern_call(server.client(), &server.url(), ModernCall::new(4, "echo"))
-        .build()
-        .expect("the request builds");
-    request.headers_mut().remove("mcp-method");
-    let response = server
-        .client()
-        .execute(request)
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::BAD_REQUEST,
-        "a modern request must carry the SEP-2243 method header"
-    );
-    let body: Value = response.json().await.expect("the error is JSON");
-    assert_eq!(
-        at(&body, "/error/code"),
-        json!(-32020),
-        "a missing standard header is a header mismatch"
-    );
-}
-
-#[tokio::test]
-async fn a_post_without_both_accepted_media_types_is_refused() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "application/json")
-        .header("MCP-Protocol-Version", MODERN_VERSION)
-        .body("{}")
-        .send()
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::NOT_ACCEPTABLE,
-        "the client must accept both response modes"
-    );
-}
-
-#[tokio::test]
-async fn a_non_json_content_type_is_refused() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "text/plain")
-        .header("Accept", "application/json, text/event-stream")
-        .body("{}")
-        .send()
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        "the endpoint accepts JSON request bodies only"
-    );
-}
-
-#[tokio::test]
-async fn a_body_over_the_limit_is_refused_with_content_length() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .body(oversized_body())
-        .send()
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "a body over the limit is refused before parsing"
-    );
+        assert_eq!(
+            response.status(),
+            expected,
+            "the case '{}' must produce its stated status",
+            case.name
+        );
+        match case.expect {
+            Expect::Status(_) => {}
+            Expect::Error {
+                code, supported, ..
+            } => {
+                let body: Value = response.json().await.expect("the error is JSON");
+                assert_error(&body, code, supported.as_ref(), case.name);
+            }
+            Expect::Body(text) => {
+                assert_eq!(
+                    response.text().await.expect("the body is read"),
+                    text,
+                    "the case '{}' produces its stated body",
+                    case.name
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -243,40 +317,6 @@ async fn a_chunked_body_over_the_limit_is_refused() {
         raw_status(&response),
         413,
         "the body limit applies to chunked encoding too"
-    );
-}
-
-#[tokio::test]
-async fn a_subpath_is_not_an_mcp_route() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .get(format!("http://{}/mcp/missing", server.address()))
-        .send()
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::NOT_FOUND,
-        "only the exact /mcp path is a route"
-    );
-}
-
-#[tokio::test]
-async fn an_unknown_path_returns_not_found() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
-    let response = server
-        .client()
-        .get(format!("http://{}/other", server.address()))
-        .send()
-        .await
-        .expect("the request is sent");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::NOT_FOUND,
-        "no second MCP route exists"
     );
 }
 
@@ -318,15 +358,7 @@ async fn a_denial_returns_its_status_before_the_protocol(
 #[tokio::test]
 async fn closed_admission_refuses_an_oversized_body_before_reading_it() {
     let server = TestServer::start(FakeBackend::new(), DenyingAdmission::unavailable()).await;
-    let response = server
-        .client()
-        .post(server.url())
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .body(oversized_body())
-        .send()
-        .await
-        .expect("the request is sent");
+    let response = send_post(&server, Post::bytes(MODERN_VERSION, oversized_body())).await;
 
     assert_eq!(
         response.status(),

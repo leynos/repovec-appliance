@@ -135,6 +135,12 @@ impl McpWorld {
         }
     }
 
+    /// Sends a prepared request and records its response.
+    async fn send(&mut self, request: reqwest::RequestBuilder) {
+        let response = required(request.send().await, "the request is sent");
+        self.observe(response).await;
+    }
+
     /// Sends a request and records its response.
     async fn observe(&mut self, response: reqwest::Response) {
         let status = response.status();
@@ -191,84 +197,53 @@ async fn closed_daemon(world: &mut McpWorld) { world.closed = Some(ClosedServer:
 #[when("a modern client posts a tool call")]
 async fn modern_tool_call(world: &mut McpWorld) {
     let url = world.url();
-    let response = required(
-        modern_call(world.client(), &url, ModernCall::new(1, "echo"))
-            .send()
-            .await,
-        "the request is sent",
-    );
-    world.observe(response).await;
+    let request = modern_call(world.client(), &url, ModernCall::new(1, "echo"));
+    world.send(request).await;
 }
 
 #[when("a modern client posts a tool call with a progress token")]
 async fn modern_progress_call(world: &mut McpWorld) {
     let url = world.url();
-    let response = required(
-        modern_call(
-            world.client(),
-            &url,
-            ModernCall::new(1, "echo").with_progress(),
-        )
-        .send()
-        .await,
-        "the request is sent",
+    let request = modern_call(
+        world.client(),
+        &url,
+        ModernCall::new(1, "echo").with_progress(),
     );
-    world.observe(response).await;
+    world.send(request).await;
 }
 
 #[when("a modern client posts server/discover")]
 async fn modern_discover(world: &mut McpWorld) {
     let url = world.url();
-    let response = required(
-        discover(world.client(), &url, 2).send().await,
-        "the request is sent",
-    );
-    world.observe(response).await;
+    let request = discover(world.client(), &url, 2);
+    world.send(request).await;
 }
 
 #[when("a legacy client initializes and then posts a tool call")]
 async fn legacy_initialize_and_call(world: &mut McpWorld) {
     let url = world.url();
     let version = required_option(LEGACY_VERSIONS.first(), "a legacy version exists");
-    let initialize = required(
-        legacy_initialize(world.client(), &url, version, 3)
-            .send()
-            .await,
-        "initialize is sent",
-    );
-    world.observe(initialize).await;
-    let call = required(
-        legacy_call(world.client(), &url, version, 4).send().await,
-        "the tool call is sent",
-    );
-    world.observe(call).await;
+    let initialize = legacy_initialize(world.client(), &url, version, 3);
+    world.send(initialize).await;
+    let call = legacy_call(world.client(), &url, version, 4);
+    world.send(call).await;
 }
 
 #[when("a client sends GET to the MCP endpoint")]
 async fn get_endpoint(world: &mut McpWorld) {
     let url = world.url();
-    let response = required(
-        world
-            .client()
-            .get(url)
-            .header("Accept", "text/event-stream")
-            .send()
-            .await,
-        "the GET request is sent",
-    );
-    world.observe(response).await;
+    let request = world
+        .client()
+        .get(url)
+        .header("Accept", "text/event-stream");
+    world.send(request).await;
 }
 
 #[when("a client posts a tool call")]
 async fn closed_tool_call(world: &mut McpWorld) {
     let url = world.url();
-    let response = required(
-        modern_call(world.client(), &url, ModernCall::new(5, "echo"))
-            .send()
-            .await,
-        "the request is sent",
-    );
-    world.observe(response).await;
+    let request = modern_call(world.client(), &url, ModernCall::new(5, "echo"));
+    world.send(request).await;
 }
 
 #[then("the response is one JSON result with status 200")]

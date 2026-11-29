@@ -14,6 +14,7 @@
     reason = "shared test harness; each integration-test binary uses a subset"
 )]
 
+pub mod partition_support;
 pub mod raw;
 pub mod requests;
 pub mod wire;

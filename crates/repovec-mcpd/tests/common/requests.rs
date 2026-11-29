@@ -9,6 +9,15 @@ pub const MODERN_VERSION: &str = "2026-07-28";
 /// The legacy Streamable HTTP revisions the tests exercise, newest first.
 pub const LEGACY_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
+/// Starts a JSON POST with the headers every MCP request shares.
+fn json_post(client: &Client, url: &str, version: &str) -> RequestBuilder {
+    client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", version)
+}
+
 /// Builds the `_meta` object a modern request carries.
 pub fn modern_meta(progress: bool) -> Value {
     let mut meta = Map::new();
@@ -76,11 +85,7 @@ pub fn modern_call_body(call: ModernCall<'_>) -> Value {
 
 /// Builds a modern `tools/call` request.
 pub fn modern_call(client: &Client, url: &str, call: ModernCall<'_>) -> RequestBuilder {
-    client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", MODERN_VERSION)
+    json_post(client, url, MODERN_VERSION)
         .header("Mcp-Method", "tools/call")
         .header("Mcp-Name", call.tool)
         .json(&modern_call_body(call))
@@ -88,11 +93,7 @@ pub fn modern_call(client: &Client, url: &str, call: ModernCall<'_>) -> RequestB
 
 /// Builds a modern `server/discover` request.
 pub fn discover(client: &Client, url: &str, id: u64) -> RequestBuilder {
-    client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", MODERN_VERSION)
+    json_post(client, url, MODERN_VERSION)
         .header("Mcp-Method", "server/discover")
         .json(&json!({
             "jsonrpc": "2.0",
@@ -104,34 +105,24 @@ pub fn discover(client: &Client, url: &str, id: u64) -> RequestBuilder {
 
 /// Builds a legacy `initialize` request.
 pub fn legacy_initialize(client: &Client, url: &str, version: &str, id: u64) -> RequestBuilder {
-    client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", version)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": version,
-                "capabilities": {},
-                "clientInfo": { "name": "repovec-test", "version": "0.1.0" }
-            }
-        }))
+    json_post(client, url, version).json(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": { "name": "repovec-test", "version": "0.1.0" }
+        }
+    }))
 }
 
 /// Builds a legacy `tools/call` request.
 pub fn legacy_call(client: &Client, url: &str, version: &str, id: u64) -> RequestBuilder {
-    client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", version)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": { "name": "echo", "arguments": {} }
-        }))
+    json_post(client, url, version).json(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": "echo", "arguments": {} }
+    }))
 }

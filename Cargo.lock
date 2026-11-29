@@ -2545,6 +2545,8 @@ name = "repovec-mcpd"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "camino",
+ "cap-std 4.0.3",
  "insta",
  "pretty_assertions",
  "repovec-core",

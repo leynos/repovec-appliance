@@ -413,6 +413,13 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   dependency, and the driver runs `cargo check` over it. Removing both feature
   gates makes the fixture compile and the check fail with "cargo check accepted
   `Caller::for_test`".
+- **Observation:** An isolated fixture workspace re-resolves dependencies and
+  can select a yanked version. **Evidence:** Hosted `test` and `coverage` on
+  `e90bc54` failed because the fixture's fresh offline resolution chose
+  `chacha20 0.10.1`, which the registry index now marks yanked, although the
+  workspace lock still pins it. **Impact:** `seed_fixture_lock` copies the
+  workspace `Cargo.lock` into the fixture before the check, so the offline
+  resolution uses the versions the surrounding build fetched.
 
 ## Decision log
 
@@ -1093,7 +1100,11 @@ Implementation evidence:
   fail); `mcp_cancellation_propagated` reports successful cancellation and
   `endpoint_events_report_progress_and_cancellation` asserts both event names
   and bounded fields through `capture_logs`. The developers' guide records the
-  `RUST_LOG=repovec_mcpd=debug` collection path.
+  `RUST_LOG=repovec_mcpd=debug` collection path. The first hosted run of this
+  round failed in `test` and `coverage` because the fixture's fresh offline
+  resolution selected the yanked `chacha20 0.10.1`; `seed_fixture_lock` now
+  copies the workspace lock through `cap_std` handles before the check, and
+  both lanes pass locally with the seeded lock.
 - Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
   rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
   the warm-up allowance sum from the configuration, requires the 42-minute

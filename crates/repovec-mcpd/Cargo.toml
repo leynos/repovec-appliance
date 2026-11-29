@@ -20,6 +20,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+camino.workspace = true
+cap-std.workspace = true
 # Enable the crate's own test fakes for its test targets only.
 repovec-mcpd = { path = ".", features = ["test-support"] }
 repovec-mcpd-test-support = { path = "../repovec-mcpd-test-support" }

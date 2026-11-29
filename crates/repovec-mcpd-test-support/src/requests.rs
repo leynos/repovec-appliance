@@ -1,4 +1,7 @@
 //! Request builders shared by the endpoint tests.
+//!
+//! Every builder is infallible; the caller sends the request and handles the
+//! transport error.
 
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Map, Value, json};
@@ -19,6 +22,7 @@ fn json_post(client: &Client, url: &str, version: &str) -> RequestBuilder {
 }
 
 /// Builds the `_meta` object a modern request carries.
+#[must_use]
 pub fn modern_meta(progress: bool) -> Value {
     let mut meta = Map::new();
     meta.insert(
@@ -100,6 +104,7 @@ impl<'a> LegacyCall<'a> {
 }
 
 /// Builds a modern `tools/call` body.
+#[must_use]
 pub fn modern_call_body(call: ModernCall<'_>) -> Value {
     json!({
         "jsonrpc": "2.0",

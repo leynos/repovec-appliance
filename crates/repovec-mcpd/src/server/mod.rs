@@ -192,7 +192,11 @@ fn request_call_context(context: &RequestContext<RoleServer>) -> (JoinHandle<()>
     let bridge = tokio::spawn(async move {
         token.cancelled().await;
         if sender.send(true).is_err() {
-            tracing::trace!("cancellation receiver closed before the request ended");
+            tracing::debug!(
+                event = "mcp_cancellation_bridge_closed",
+                cancelled = false,
+                "cancellation receiver closed before the request ended"
+            );
         }
     });
     let progress = Arc::new(PeerProgressSink {
@@ -215,7 +219,11 @@ impl ProgressSink for PeerProgressSink {
     fn report(&self, update: ProgressUpdate) -> ProgressFuture<'_> {
         Box::pin(async move {
             let Some(token) = self.token.clone() else {
-                tracing::trace!("dropped a progress update: the request supplied no token");
+                tracing::debug!(
+                    event = "mcp_progress_dropped",
+                    has_token = false,
+                    "the request supplied no progress token"
+                );
                 return Ok(());
             };
             let ProgressUpdate {

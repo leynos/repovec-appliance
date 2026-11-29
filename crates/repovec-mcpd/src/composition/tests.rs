@@ -4,7 +4,8 @@ use std::cell::Cell;
 
 use pretty_assertions::assert_eq;
 
-use super::run_daemon;
+use super::{run_daemon, serving_exit_status};
+use crate::transport::ServeError;
 
 #[test]
 fn a_failed_startup_check_starts_no_runtime() {
@@ -49,5 +50,16 @@ fn a_successful_startup_runs_the_runtime() {
     assert!(
         runtime_started.get(),
         "a successful startup check must run the serving runtime"
+    );
+}
+
+#[test]
+fn a_serve_failure_maps_to_exit_one() {
+    let error = ServeError::Bind(std::io::Error::other("port in use"));
+
+    assert_eq!(
+        serving_exit_status(Err(error)),
+        Err(1),
+        "a serving failure becomes the process failure status"
     );
 }

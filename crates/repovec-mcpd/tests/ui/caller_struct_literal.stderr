@@ -1,0 +1,7 @@
+error[E0451]: field `subject` of struct `Caller` is private
+ --> tests/ui/caller_struct_literal.rs:5:9
+  |
+4 |     let _caller = repovec_mcpd::application::Caller {
+  |                   --------------------------------- in this type
+5 |         subject: "alice".to_owned(),
+  |         ^^^^^^^ private field

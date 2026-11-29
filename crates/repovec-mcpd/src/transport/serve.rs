@@ -214,3 +214,38 @@ where
         .await
         .map_err(ServeError::Serve)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for this module.
+
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::ServeSettings;
+
+    #[test]
+    fn appliance_defaults_match_the_contract() {
+        let settings = ServeSettings::appliance_defaults();
+        let hosts: Vec<&str> = settings
+            .allowed_hosts()
+            .iter()
+            .map(String::as_str)
+            .collect();
+
+        assert_eq!(
+            settings.bind_address(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
+            "the appliance binds loopback port 8080"
+        );
+        assert_eq!(
+            settings.max_request_body_bytes(),
+            1024 * 1024,
+            "the appliance limits a POST body to 1 MiB"
+        );
+        assert_eq!(
+            hosts,
+            ["127.0.0.1", "localhost", "::1"],
+            "the appliance accepts the three loopback authorities"
+        );
+    }
+}

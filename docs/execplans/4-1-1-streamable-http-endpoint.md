@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 925 nextest cases (4 skipped), 165 doctests, and the
+  final candidate: 932 nextest cases (4 skipped), 169 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -466,6 +466,14 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   `StreamableHttpService` is generic over its handler, and the workspace has no
   `async-trait` requirement; generics keep the port's future-returning methods
   without another dependency. **Date/author:** 2026-11-28, implementation agent.
+- **Decision:** Extract the loopback harness into the test-only
+  `repovec-mcpd-test-support` crate. **Rationale:** The harness is shared by
+  six integration-test binaries with different subsets of helpers. A normal
+  library keeps unused helpers visible instead of hiding them behind a
+  module-wide `dead_code` expectation, and its fallible helpers return
+  `HarnessError` so a test propagates a setup failure instead of the harness
+  panicking. The crate is `publish = false` and exists only for tests.
+  **Date/author:** 2026-11-29, implementation agent.
 - **Decision:** Use `route_service` for `/mcp`, not `nest_service`.
   **Rationale:** Only the exact path is the MCP route; a nested service would
   answer subpaths that the status contract sends to 404. **Date/author:**
@@ -492,10 +500,12 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   beside the implementation avoids a late documentation catch-up.
   **Date/author:** 2026-11-29, implementation agent.
 - **Decision:** Keep endpoint metrics out of 4.1.1 and add request-boundary
-  tracing spans instead. **Rationale:** No metrics exporter is installed, the
-  plan does not require endpoint metrics, and request ownership and admission
-  counts belong with item 4.1.2. The spans carry the method, path, and protocol
-  version; they do not carry client-supplied tool names, and denial and
+  tracing spans instead. **Rationale:** No metrics exporter is installed, and
+  roadmap item 4.1.2 now explicitly owns endpoint admission-denial,
+  backend-failure, and request-outcome metrics with bounded labels. The spans
+  carry the method, path, and protocol version; they do not carry
+  client-supplied tool names. Cancellation and dropped-progress transitions log
+  at debug with stable event names and bounded fields, and denial and
   backend-failure events keep stable categories. **Date/author:** 2026-11-29,
   implementation agent.
 - **Superseded (2026-11-26):** The first draft proposed pinning MCP
@@ -524,10 +534,10 @@ Implementation completed on 2026-11-29.
   composition supplies `ClosedAdmission`, so every `/mcp` method answers 503;
   there is no configuration that opens it. Startup checks still run before the
   serving runtime, and shutdown ends open streams and stops accepting.
-- **Evidence.** Eighteen `repovec-mcpd` unit tests, thirty-three integration
+- **Evidence.** Twenty-one `repovec-mcpd` unit tests, thirty-six integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 925 nextest cases and 165 doctests passing.
+  full workspace reports 932 nextest cases and 169 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -681,6 +691,7 @@ EP-M1 and added to this table before EP-M2 begins.
 | V-6 Contract examples    | The observable endpoint supports the scenarios listed under "Plan of work".                                                                                                                  | `rstest-bdd` scenarios backed by a real loopback server                                   |
 | V-7 Body bound           | A body over the limit is refused with 413 whether it arrives with `Content-Length` or chunked.                                                                                               | Loopback tests with both encodings                                                        |
 | V-8 Startup and shutdown | Startup checks run before the runtime starts; a failed check starts no listener. Shutdown stops accepting and ends open streams.                                                             | Composition-function tests with injected startup checks and an ephemeral listener         |
+| V-9 Caller boundary      | An external crate cannot forge a `Caller` with a struct literal or reach the crate-private constructor; the test-only constructor stays behind `test-support`.                               | `trybuild` compile-fail fixtures with matching stderr files                               |
 
 Caption: Verification obligations and their executable evidence.
 
@@ -708,6 +719,11 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
 - V-8: `composition::tests` proves a failed startup check starts no runtime;
   `streamable_http_ownership` proves shutdown ends an open SSE stream and stops
   accepting connections.
+
+- V-9: `tests/compile_time.rs` compiles two fixtures under `trybuild`; they
+  prove the private field and the crate-private constructor are unreachable
+  from an external crate. The driver is registered in `.config/nextest.toml`
+  with the nested-build group and a warm-up script.
 
 ### Seeded-fault evidence
 
@@ -768,9 +784,9 @@ checks and an ephemeral listener.
 
 The structure has three parts:
 
-- an application layer that owns the `ToolBackend` and `Admission` ports and a
-  small RMCP server handler that advertises tools only and delegates to the
-  backend port;
+- an application layer that owns the `ToolBackend` and `Admission` ports;
+- a small RMCP server handler in `src/server/` that advertises tools only and
+  delegates to the backend port;
 - an inbound adapter that builds RMCP's Streamable HTTP service with legacy
   session mode disabled, sets the body limit, places the admission layer in
   front of it, and mounts both at `/mcp` on an Axum router; and
@@ -1022,9 +1038,17 @@ Implementation evidence:
   `Cancellation::cancelled` rechecks the value after every notification, and
   the stale Outcomes/Context/contents wording was corrected. Log:
   `/tmp/repovec-coderabbit-ep-m2-4-1-1.out`.
+- Review round 2 (2026-11-29): the loopback harness moved to the test-only
+  `repovec-mcpd-test-support` crate with fallible `HarnessError` helpers; a
+  trybuild `compile_time` driver pins the `Caller` privacy boundary and is
+  registered in `.config/nextest.toml`; five pre-merge coverage tests were
+  added; the closed backend exposes a test-only call counter; cancellation and
+  dropped-progress transitions log at debug; endpoint metrics are recorded as
+  roadmap item 4.1.2's responsibility. Final gates report 932 nextest cases (4
+  skipped) and 169 doctests.
 - EP-M4 (2026-11-29): final `make check-fmt`, `make typecheck`, `make lint`,
   `make test`, `make markdownlint`, `make nixie`, and `make spelling` all pass;
-  `make test` reports 925 nextest cases (4 skipped) and 165 doctests after the
+  `make test` reports 932 nextest cases (4 skipped) and 169 doctests after the
   partition table replaced eight similar test functions. Roadmap item 4.1.1 is
   marked done only after these results. Logs: `/tmp/repovec-*-4-1-1.out`.
 - Final review (2026-11-29):
@@ -1064,10 +1088,11 @@ that evidence.
 
 ## Interfaces and dependencies
 
-Create `crates/repovec-mcpd/src/application/` for the ports and server handler,
-and `src/transport/` for the Axum and RMCP wiring. Use these conceptual
-signatures, refining the async spelling and the RMCP type names to the verified
-release without changing their contracts:
+Create `crates/repovec-mcpd/src/application/` for the ports,
+`crates/repovec-mcpd/src/server/` for the RMCP handler, and `src/transport/`
+for the Axum and RMCP wiring. Use these conceptual signatures, refining the
+async spelling and the RMCP type names to the verified release without changing
+their contracts:
 
 ```rust,ignore
 /// Supplies the tool catalogue and executes tool calls for one caller.

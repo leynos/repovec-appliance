@@ -5,21 +5,25 @@
 //! in its request and expected outcome. The chunked-body and denial cases keep
 //! their own tests because they observe more than a status.
 
-mod common;
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "test bodies and behavioural steps assert inside fallible functions"
+)]
 
-use common::{
+use pretty_assertions::assert_eq;
+use repovec_mcpd::{
+    application::Denial,
+    testing::{AcceptingAdmission, DenyingAdmission, FakeBackend},
+};
+use repovec_mcpd_test_support::{
+    HarnessResult,
     TestServer,
+    at,
     content_type,
     has_session_header,
     partition_support::{Post, modern_call_body, oversized_body, send_post},
     raw::{post_chunked, raw_status},
     requests::{MODERN_VERSION, ModernCall, modern_call},
-    wire::at,
-};
-use pretty_assertions::assert_eq;
-use repovec_mcpd::{
-    application::Denial,
-    testing::{AcceptingAdmission, DenyingAdmission, FakeBackend},
 };
 use reqwest::StatusCode;
 use rstest::rstest;
@@ -79,19 +83,25 @@ const fn expected_status(expect: &Expect) -> StatusCode {
 }
 
 /// Asserts the JSON-RPC error shape a case expects.
-fn assert_error(body: &Value, code: i64, supported: Option<&Value>, name: &str) {
+fn assert_error(
+    body: &Value,
+    code: i64,
+    supported: Option<&Value>,
+    name: &str,
+) -> HarnessResult<()> {
     assert_eq!(
-        at(body, "/error/code"),
+        at(body, "/error/code")?,
         json!(code),
         "the case '{name}' produces its stated JSON-RPC error"
     );
     if let Some(expected) = supported {
         assert_eq!(
-            at(body, "/error/data/supported"),
+            at(body, "/error/data/supported")?,
             *expected,
             "the case '{name}' lists every supported version"
         );
     }
+    Ok(())
 }
 
 /// Returns the version-negotiation rows.
@@ -278,24 +288,25 @@ fn cases() -> Vec<Case> {
 }
 
 #[tokio::test]
-async fn the_partition_status_contract_holds() {
+async fn the_partition_status_contract_holds() -> HarnessResult<()> {
     for case in cases() {
         let server = match case.role {
             Role::Accepting => {
-                TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await
+                TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await?
             }
             Role::Denial(denial) => {
-                TestServer::start(FakeBackend::new(), DenyingAdmission::new(denial)).await
+                TestServer::start(FakeBackend::new(), DenyingAdmission::new(denial)).await?
             }
         };
         let response = match case.target {
-            Target::Post(post) => send_post(&server, post).await,
-            Target::Get(path) => server
-                .client()
-                .get(format!("http://{}{path}", server.address()))
-                .send()
-                .await
-                .expect("the GET request is sent"),
+            Target::Post(post) => send_post(&server, post).await?,
+            Target::Get(path) => {
+                server
+                    .client()
+                    .get(format!("http://{}{path}", server.address()))
+                    .send()
+                    .await?
+            }
         };
         let expected = expected_status(&case.expect);
 
@@ -310,12 +321,12 @@ async fn the_partition_status_contract_holds() {
             Expect::Error {
                 code, supported, ..
             } => {
-                let body: Value = response.json().await.expect("the error is JSON");
-                assert_error(&body, code, supported.as_ref(), case.name);
+                let body: Value = response.json().await?;
+                assert_error(&body, code, supported.as_ref(), case.name)?;
             }
             Expect::Body(text) => {
                 assert_eq!(
-                    response.text().await.expect("the body is read"),
+                    response.text().await?,
                     text,
                     "the case '{}' produces its stated body",
                     case.name
@@ -323,19 +334,21 @@ async fn the_partition_status_contract_holds() {
             }
         }
     }
+    Ok(())
 }
 
 #[tokio::test]
-async fn a_chunked_body_over_the_limit_is_refused() {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
+async fn a_chunked_body_over_the_limit_is_refused() -> HarnessResult<()> {
+    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await?;
 
-    let response = post_chunked(server.address(), &oversized_body()).await;
+    let response = post_chunked(server.address(), &oversized_body()).await?;
 
     assert_eq!(
-        raw_status(&response),
+        raw_status(&response)?,
         413,
         "the body limit applies to chunked encoding too"
     );
+    Ok(())
 }
 
 #[rstest]
@@ -346,12 +359,11 @@ async fn a_chunked_body_over_the_limit_is_refused() {
 async fn a_denial_returns_its_status_before_the_protocol(
     #[case] denial: Denial,
     #[case] expected: StatusCode,
-) {
-    let server = TestServer::start(FakeBackend::new(), DenyingAdmission::new(denial)).await;
+) -> HarnessResult<()> {
+    let server = TestServer::start(FakeBackend::new(), DenyingAdmission::new(denial)).await?;
     let response = modern_call(server.client(), &server.url(), ModernCall::new(5, "echo"))
         .send()
-        .await
-        .expect("the request is sent");
+        .await?;
 
     assert_eq!(
         response.status(),
@@ -363,7 +375,7 @@ async fn a_denial_returns_its_status_before_the_protocol(
         "a denial must not carry a session header"
     );
     assert_eq!(
-        response.text().await.expect("the denial body is read"),
+        response.text().await?,
         denial.category(),
         "the denial body names the category"
     );
@@ -371,12 +383,13 @@ async fn a_denial_returns_its_status_before_the_protocol(
         server.backend().calls().is_empty(),
         "a denied request must not reach the backend"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn closed_admission_refuses_an_oversized_body_before_reading_it() {
-    let server = TestServer::start(FakeBackend::new(), DenyingAdmission::unavailable()).await;
-    let response = send_post(&server, Post::bytes(MODERN_VERSION, oversized_body())).await;
+async fn closed_admission_refuses_an_oversized_body_before_reading_it() -> HarnessResult<()> {
+    let server = TestServer::start(FakeBackend::new(), DenyingAdmission::unavailable()).await?;
+    let response = send_post(&server, Post::bytes(MODERN_VERSION, oversized_body())).await?;
 
     assert_eq!(
         response.status(),
@@ -387,4 +400,5 @@ async fn closed_admission_refuses_an_oversized_body_before_reading_it() {
         content_type(&response).is_empty() || content_type(&response) == "text/plain",
         "the denial response is not an MCP payload"
     );
+    Ok(())
 }

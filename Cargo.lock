@@ -2549,6 +2549,7 @@ dependencies = [
  "pretty_assertions",
  "repovec-core",
  "repovec-mcpd",
+ "repovec-mcpd-test-support",
  "repovec-test-helpers",
  "reqwest 0.12.28",
  "rmcp",
@@ -2560,6 +2561,18 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "trybuild",
+]
+
+[[package]]
+name = "repovec-mcpd-test-support"
+version = "0.1.0"
+dependencies = [
+ "repovec-mcpd",
+ "reqwest 0.12.28",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

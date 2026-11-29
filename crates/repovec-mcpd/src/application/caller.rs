@@ -68,3 +68,24 @@ impl fmt::Debug for Caller {
         formatter.debug_struct("Caller").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for this module.
+
+    use super::Caller;
+
+    #[test]
+    fn debug_redacts_the_subject() {
+        let debug = format!("{:?}", Caller::for_test("alice"));
+
+        assert!(
+            !debug.contains("alice"),
+            "the debug representation must not expose the caller subject"
+        );
+        assert!(
+            debug.contains("Caller"),
+            "the debug representation still names the type"
+        );
+    }
+}

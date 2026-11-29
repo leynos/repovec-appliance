@@ -4,11 +4,9 @@
 //! on a shared defect. These two tests add the complementary check: a current
 //! RMCP client completes a tool call through each of its lifecycles.
 
-mod common;
-
-use common::TestServer;
 use pretty_assertions::assert_eq;
 use repovec_mcpd::testing::{AcceptingAdmission, FakeBackend};
+use repovec_mcpd_test_support::TestServer;
 use rmcp::{
     ClientHandler,
     ClientLifecycleMode,
@@ -36,13 +34,14 @@ fn first_text(result: &CallToolResult) -> &str {
 }
 
 /// Starts a server for the interoperability smoke.
-async fn start() -> TestServer {
+async fn start() -> repovec_mcpd_test_support::HarnessResult<TestServer> {
     TestServer::start(FakeBackend::new(), AcceptingAdmission::new("rmcp-client")).await
 }
 
 #[tokio::test]
-async fn rmcp_discover_client_completes_a_tool_call() {
-    let server = start().await;
+async fn rmcp_discover_client_completes_a_tool_call() -> repovec_mcpd_test_support::HarnessResult<()>
+{
+    let server = start().await?;
     let client = NoopClient
         .serve_with_lifecycle(
             StreamableHttpClientTransport::from_config(
@@ -65,11 +64,13 @@ async fn rmcp_discover_client_completes_a_tool_call() {
         "the modern client reaches the admitted backend"
     );
     client.cancel().await.expect("the client cancels");
+    Ok(())
 }
 
 #[tokio::test]
-async fn rmcp_initialize_client_completes_a_tool_call() {
-    let server = start().await;
+async fn rmcp_initialize_client_completes_a_tool_call()
+-> repovec_mcpd_test_support::HarnessResult<()> {
+    let server = start().await?;
     let client = NoopClient
         .serve_with_lifecycle(
             StreamableHttpClientTransport::from_config(
@@ -90,4 +91,5 @@ async fn rmcp_initialize_client_completes_a_tool_call() {
         "the legacy client reaches the admitted backend without a session"
     );
     client.cancel().await.expect("the client cancels");
+    Ok(())
 }

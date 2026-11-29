@@ -369,9 +369,11 @@ The protocol is stateless. repovec-mcpd issues no `Mcp-Session-Id`, opens no
 standalone GET stream, and offers no stream replay; once a request is admitted,
 GET and DELETE on the endpoint return `405 Method Not Allowed`. Closing a
 response stream cancels the request it belongs to. Each request is admitted,
-owned, bounded, and cancelled independently. The shipped composition's closed
-admission policy answers 503 to every method, including GET and DELETE, until
-the later admission policies and the backend are wired.
+owned, limited to a 1 MiB POST body, and cancelled independently. Request
+deadlines and concurrency limits are not part of `ServeSettings`; roadmap item
+4.1.2 owns them. The shipped composition's closed admission policy answers 503
+to every method, including GET and DELETE, until the later admission policies
+and the backend are wired.
 
 Clients that speak an earlier Streamable HTTP revision (2025-03-26 to
 2025-11-25) are answered through `initialize` on the same endpoint and served

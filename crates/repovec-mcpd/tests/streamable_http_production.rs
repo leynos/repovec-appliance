@@ -4,27 +4,40 @@
 //! reads a body. Sending an oversized body distinguishes a pre-body gate from
 //! an implementation that admits first and lets RMCP return 413.
 
-mod common;
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "test bodies and behavioural steps assert inside fallible functions"
+)]
 
-use std::{net::SocketAddr, time::Duration};
-
-use common::{
-    content_type,
-    has_session_header,
-    raw::{post_pending_body, raw_status},
-    requests::{ModernCall, modern_call},
-    wire::{report_ready, required, wait_for_shutdown},
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
+
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{
-    composition::serve_closed,
-    transport::{ServeError, ServeSettings},
+    application::ClosedAdmission,
+    composition::ClosedBackend,
+    testing::{AcceptingAdmission, FakeBackend},
+    transport::{Endpoint, ServeError, ServeSettings, serve},
+};
+use repovec_mcpd_test_support::{
+    HarnessError,
+    HarnessResult,
+    content_type,
+    has_session_header,
+    partition_support::oversized_body,
+    raw::{post_pending_body, raw_status},
+    report_ready,
+    requests::{ModernCall, modern_call},
+    wait_for_shutdown,
 };
 use reqwest::StatusCode;
 use tokio::{sync::oneshot, task::JoinHandle};
-
-/// A body larger than the 1 MiB limit.
-fn oversized_body() -> Vec<u8> { vec![b'a'; 1_200_000] }
 
 /// The closed production endpoint for one test.
 struct ClosedServer {
@@ -34,24 +47,29 @@ struct ClosedServer {
     shutdown: Option<oneshot::Sender<()>>,
     /// The serving task.
     task: Option<JoinHandle<Result<(), ServeError>>>,
+    /// Counts attempted calls on the closed backend.
+    calls: Arc<AtomicUsize>,
 }
 
 impl ClosedServer {
     /// Starts the shipped composition on an ephemeral port.
-    async fn start() -> Self {
+    async fn start() -> HarnessResult<Self> {
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (shutdown_sender, shutdown_receiver) = oneshot::channel();
-        let task = tokio::spawn(serve_closed(
+        let calls = Arc::new(AtomicUsize::new(0));
+        let task = tokio::spawn(serve(
+            Endpoint::new(ClosedBackend::observed(calls.clone()), ClosedAdmission),
             ServeSettings::ephemeral(),
             wait_for_shutdown(shutdown_receiver),
             move |address| report_ready(ready_sender, address),
         ));
-        let address = required(ready_receiver.await, "the closed server is ready");
-        Self {
+        let address = ready_receiver.await.map_err(|_| HarnessError::NotReady)?;
+        Ok(Self {
             address,
             shutdown: Some(shutdown_sender),
             task: Some(task),
-        }
+            calls,
+        })
     }
 
     /// Returns the `/mcp` URL.
@@ -59,20 +77,24 @@ impl ClosedServer {
 
     /// Stops the server and waits for its task.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when the serving task fails or does not stop within five
-    /// seconds.
-    async fn stop(mut self) {
+    /// Returns [`HarnessError::Serve`] when the serving task failed or
+    /// panicked, and [`HarnessError::StopTimeout`] when it did not stop within
+    /// five seconds.
+    async fn stop(mut self) -> HarnessResult<()> {
         self.request_shutdown();
-        let Some(task) = self.task.take() else {
-            return;
+        let Some(mut task) = self.task.take() else {
+            return Ok(());
         };
-        match tokio::time::timeout(Duration::from_secs(5), task).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(error))) => panic!("the closed server failed: {error}"),
-            Ok(Err(join_error)) => panic!("the closed server task failed: {join_error}"),
-            Err(elapsed) => panic!("the closed server did not stop within five seconds: {elapsed}"),
+        match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(error))) => Err(HarnessError::Serve(error.to_string())),
+            Ok(Err(join_error)) => Err(HarnessError::Serve(join_error.to_string())),
+            Err(_) => {
+                task.abort();
+                Err(HarnessError::StopTimeout)
+            }
         }
     }
 
@@ -91,41 +113,53 @@ impl Drop for ClosedServer {
 }
 
 #[tokio::test]
-async fn the_shipped_composition_refuses_an_oversized_body_before_reading_it() {
-    let server = ClosedServer::start().await;
+async fn the_shipped_composition_refuses_an_oversized_body_before_reading_it() -> HarnessResult<()>
+{
+    let server = ClosedServer::start().await?;
     let response = reqwest::Client::new()
         .post(server.url())
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream")
         .body(oversized_body())
         .send()
-        .await
-        .expect("the oversized request is sent");
+        .await?;
 
     assert_eq!(
         response.status(),
         StatusCode::SERVICE_UNAVAILABLE,
         "the production gate runs before the body bound"
     );
-    server.stop().await;
+    assert_eq!(
+        server.calls.load(Ordering::Relaxed),
+        0,
+        "the closed backend must not be called"
+    );
+    server.stop().await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn the_shipped_composition_answers_before_the_body_arrives() {
-    let server = ClosedServer::start().await;
-    let response = post_pending_body(server.address, 1_200_000).await;
+async fn the_shipped_composition_answers_before_the_body_arrives() -> HarnessResult<()> {
+    let server = ClosedServer::start().await?;
+    let response = post_pending_body(server.address, 1_200_000).await?;
 
     assert_eq!(
-        raw_status(&response),
+        raw_status(&response)?,
         503,
         "the denial must arrive without waiting for the declared body"
     );
-    server.stop().await;
+    assert_eq!(
+        server.calls.load(Ordering::Relaxed),
+        0,
+        "the closed backend must not be called"
+    );
+    server.stop().await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn the_shipped_composition_refuses_every_mcp_method() {
-    let server = ClosedServer::start().await;
+async fn the_shipped_composition_refuses_every_mcp_method() -> HarnessResult<()> {
+    let server = ClosedServer::start().await?;
     let client = reqwest::Client::new();
     let url = server.url();
 
@@ -133,19 +167,14 @@ async fn the_shipped_composition_refuses_every_mcp_method() {
         .get(&url)
         .header("Accept", "text/event-stream")
         .send()
-        .await
-        .expect("the GET request is sent");
+        .await?;
     assert_eq!(
         get.status(),
         StatusCode::SERVICE_UNAVAILABLE,
         "closed admission takes precedence over RMCP's 405"
     );
 
-    let delete = client
-        .delete(&url)
-        .send()
-        .await
-        .expect("the DELETE request is sent");
+    let delete = client.delete(&url).send().await?;
     assert_eq!(
         delete.status(),
         StatusCode::SERVICE_UNAVAILABLE,
@@ -154,8 +183,7 @@ async fn the_shipped_composition_refuses_every_mcp_method() {
 
     let call = modern_call(&client, &url, ModernCall::new(1, "echo"))
         .send()
-        .await
-        .expect("the tool call is sent");
+        .await?;
     assert_eq!(
         call.status(),
         StatusCode::SERVICE_UNAVAILABLE,
@@ -171,21 +199,46 @@ async fn the_shipped_composition_refuses_every_mcp_method() {
         "the denial is not an MCP payload"
     );
     assert_eq!(
-        call.text().await.expect("the denial body is read"),
+        call.text().await?,
         "unavailable",
         "the denial names the closed policy"
     );
-    server.stop().await;
+    assert_eq!(
+        server.calls.load(Ordering::Relaxed),
+        0,
+        "the closed backend must not be called"
+    );
+    server.stop().await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn the_shipped_composition_has_no_second_route() {
-    let server = ClosedServer::start().await;
+async fn a_bind_failure_is_reported() -> HarnessResult<()> {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = occupied.local_addr()?;
+
+    let result = serve(
+        Endpoint::new(FakeBackend::new(), AcceptingAdmission::new("alice")),
+        ServeSettings::ephemeral().with_bind_address(address),
+        async {},
+        |_address| {},
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(ServeError::Bind(_))),
+        "an occupied port is reported as a bind failure"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_shipped_composition_has_no_second_route() -> HarnessResult<()> {
+    let server = ClosedServer::start().await?;
     let response = reqwest::Client::new()
         .get(format!("http://{}/other", server.address))
         .send()
-        .await
-        .expect("the unknown-path request is sent");
+        .await?;
 
     assert_eq!(
         response.status(),
@@ -196,12 +249,12 @@ async fn the_shipped_composition_has_no_second_route() {
     let subpath = reqwest::Client::new()
         .get(format!("http://{}/mcp/missing", server.address))
         .send()
-        .await
-        .expect("the subpath request is sent");
+        .await?;
     assert_eq!(
         subpath.status(),
         StatusCode::NOT_FOUND,
         "a subpath is not the MCP route"
     );
-    server.stop().await;
+    server.stop().await?;
+    Ok(())
 }

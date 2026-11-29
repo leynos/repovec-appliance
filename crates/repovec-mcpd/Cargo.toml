@@ -22,6 +22,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 # Enable the crate's own test fakes for its test targets only.
 repovec-mcpd = { path = ".", features = ["test-support"] }
+repovec-mcpd-test-support = { path = "../repovec-mcpd-test-support" }
 # The interoperability smoke uses RMCP's own client; production enables
 # only the server features.
 rmcp = { version = "3.11.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
@@ -34,6 +35,7 @@ rstest-bdd.workspace = true
 rstest-bdd-macros = { workspace = true, features = ["strict-compile-time-validation"] }
 serde_json.workspace = true
 tokio.workspace = true
+trybuild.workspace = true
 
 [lints]
 workspace = true

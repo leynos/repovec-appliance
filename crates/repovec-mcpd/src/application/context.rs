@@ -59,7 +59,11 @@ impl Cancellation {
             // loop rechecks the value rather than treating a wake-up as
             // cancellation.
             if self.receiver.changed().await.is_err() {
-                tracing::trace!("cancellation sender closed before signalling");
+                tracing::debug!(
+                    event = "mcp_cancellation_sender_closed",
+                    cancelled = true,
+                    "cancellation sender closed before signalling"
+                );
                 return;
             }
         }

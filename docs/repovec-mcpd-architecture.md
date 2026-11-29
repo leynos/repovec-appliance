@@ -71,10 +71,13 @@ caller. Both methods receive the `Caller`; `call` also receives the request's
 ### `Caller`
 
 `Caller` is opaque: it can be constructed only by admission. Test fakes use
-`Caller::for_test`, which exists only with the `test-support` feature. Every
-backend call receives the caller, so item 4.2.2 can authorize tool arguments
-instead of trusting them. Item 4.3 will extend it with the authorized corpus
-scope without changing the port.
+`Caller::for_test`, which exists only with the `test-support` feature. A
+trybuild compile-fail contract proves that an external crate cannot build one
+with a struct literal or call the crate-private `admitted` constructor; the
+feature gate keeps `for_test` out of a default production build. Every backend
+call receives the caller, so item 4.2.2 can authorize tool arguments instead of
+trusting them. Item 4.3 will extend it with the authorized corpus scope without
+changing the port.
 
 ### `CallContext`
 

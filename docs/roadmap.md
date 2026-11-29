@@ -377,6 +377,8 @@ and remains compatible with clients of earlier protocol revisions.
     that asked for it.
   - Cancel the backend work of a request when its response stream closes or
     the server shuts down.
+  - Emit endpoint admission-denial, backend-failure, and request-outcome
+    metrics with bounded labels, and exercise the collection path.
   - Success criteria: a request over the concurrency limit is refused without
     reaching a backend, and a closed stream releases its capacity.
 - [ ] 4.1.3. Implement origin validation

@@ -9,7 +9,14 @@
 //! that opens the endpoint. Authentication, Origin policy, and the grepai
 //! backend arrive with their own roadmap items.
 
-use std::{future::Future, net::SocketAddr};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use crate::{
     application::{BackendError, Caller, ClosedAdmission, ToolBackend},
@@ -74,7 +81,7 @@ where
     R: FnOnce(SocketAddr),
 {
     serve(
-        Endpoint::new(ClosedBackend, ClosedAdmission),
+        Endpoint::new(ClosedBackend::default(), ClosedAdmission),
         settings,
         shutdown,
         ready,
@@ -99,21 +106,27 @@ pub fn serve_production() -> Result<(), i32> {
             1
         })?;
     runtime.block_on(async {
-        serve_closed(
-            ServeSettings::appliance_defaults(),
-            shutdown_signal(),
-            |address| {
-                tracing::info!(
-                    %address,
-                    "repovec-mcpd is serving the closed MCP composition"
-                );
-            },
+        serving_exit_status(
+            serve_closed(
+                ServeSettings::appliance_defaults(),
+                shutdown_signal(),
+                |address| {
+                    tracing::info!(
+                        %address,
+                        "repovec-mcpd is serving the closed MCP composition"
+                    );
+                },
+            )
+            .await,
         )
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "MCP endpoint failed");
-            1
-        })
+    })
+}
+
+/// Maps a serving failure to the process exit status.
+fn serving_exit_status(result: Result<(), ServeError>) -> Result<(), i32> {
+    result.map_err(|error| {
+        tracing::error!(%error, "MCP endpoint failed");
+        1
     })
 }
 
@@ -157,14 +170,32 @@ async fn terminate() { std::future::pending::<()>().await; }
 /// The closed admission policy prevents the handler from being reached. This
 /// backend is the second line of defence, so a future composition mistake
 /// still cannot fabricate a result.
-#[derive(Clone, Copy, Debug, Default)]
-struct ClosedBackend;
+#[derive(Clone, Debug, Default)]
+pub struct ClosedBackend {
+    /// Counts attempted calls when a test observes the closed composition.
+    calls: Option<Arc<AtomicUsize>>,
+}
+
+impl ClosedBackend {
+    /// Builds a backend whose attempted calls increment the given counter.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub const fn observed(calls: Arc<AtomicUsize>) -> Self { Self { calls: Some(calls) } }
+
+    /// Records one attempted call, when a counter is attached.
+    fn record_attempt(&self) {
+        if let Some(calls) = &self.calls {
+            calls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
 
 impl ToolBackend for ClosedBackend {
     fn catalogue(
         &self,
         _caller: &Caller,
     ) -> impl Future<Output = Result<Vec<rmcp::model::Tool>, BackendError>> + Send {
+        self.record_attempt();
         std::future::ready(Err(BackendError::Unavailable))
     }
 
@@ -174,6 +205,7 @@ impl ToolBackend for ClosedBackend {
         _call: rmcp::model::CallToolRequestParams,
         _context: crate::application::CallContext,
     ) -> impl Future<Output = Result<rmcp::model::CallToolResult, BackendError>> + Send {
+        self.record_attempt();
         std::future::ready(Err(BackendError::Unavailable))
     }
 }

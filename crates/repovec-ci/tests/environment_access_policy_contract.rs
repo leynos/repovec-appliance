@@ -58,7 +58,7 @@ const REQUIRED_ENVIRONMENT_METHODS: [(&str, &str); 7] = [
 ];
 
 /// Workspace member manifests, keyed by the path the workspace declares.
-const MEMBER_MANIFESTS: [(&str, &str); 7] = [
+const MEMBER_MANIFESTS: [(&str, &str); 8] = [
     (
         "crates/repovec-ci",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")),
@@ -75,6 +75,13 @@ const MEMBER_MANIFESTS: [(&str, &str); 7] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../repovec-mcpd/Cargo.toml"
+        )),
+    ),
+    (
+        "crates/repovec-mcpd-test-support",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../repovec-mcpd-test-support/Cargo.toml"
         )),
     ),
     (

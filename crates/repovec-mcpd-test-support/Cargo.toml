@@ -1,0 +1,17 @@
+[package]
+name = "repovec-mcpd-test-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+repovec-mcpd = { path = "../repovec-mcpd", features = ["test-support"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
+
+[lints]
+workspace = true

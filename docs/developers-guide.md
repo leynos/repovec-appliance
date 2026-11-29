@@ -1809,14 +1809,16 @@ policy: authentication and Origin policy arrive through their own roadmap items.
 
 ### 10.3 Test injection convention
 
-Integration tests enable `repovec-mcpd`'s `test-support` feature and inject an
-admitting policy and a `FakeBackend` into the real `serve` function on an
-ephemeral loopback port. Requests use `reqwest`, not RMCP's client, so a shared
-client-and-server defect cannot cancel itself out. A chunked-body case writes
-HTTP/1.1 framing over a raw TCP connection because `reqwest` cannot send a
-chunked body without another dependency. `streamable_http_interop.rs` is the
-complementary smoke: RMCP's own client completes one call in each of its
-`Discover` and `Initialize` lifecycles.
+Integration tests use the test-only `repovec-mcpd-test-support` crate. It
+enables `repovec-mcpd`'s `test-support` feature and injects an admitting policy
+and a `FakeBackend` into the real `serve` function on an ephemeral loopback
+port. Its fallible helpers return `HarnessError`, so a test propagates a setup
+or wire failure with `?` instead of the harness panicking. Requests use
+`reqwest`, not RMCP's client, so a shared client-and-server defect cannot
+cancel itself out. A chunked-body case writes HTTP/1.1 framing over a raw TCP
+connection because `reqwest` cannot send a chunked body without another
+dependency. `streamable_http_interop.rs` is the complementary smoke: RMCP's own
+client completes one call in each of its `Discover` and `Initialize` lifecycles.
 
 Prefer a `TestServer`-style harness that reports its bound address through a
 readiness callback and shuts down through a oneshot channel. Assert observable

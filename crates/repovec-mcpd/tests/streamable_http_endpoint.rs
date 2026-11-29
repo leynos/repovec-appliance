@@ -350,3 +350,47 @@ async fn a_modern_tools_list_returns_the_catalogue_and_cache_hints() {
         "a modern catalogue carries a cache scope hint"
     );
 }
+
+#[test]
+fn handler_telemetry_does_not_record_the_tool_name() {
+    let (_outcome, logs) = repovec_test_helpers::capture_logs(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        runtime.block_on(async {
+            let server =
+                TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
+            let response = modern_call(
+                server.client(),
+                &server.url(),
+                ModernCall::new(41, "secret-client-tool"),
+            )
+            .send()
+            .await
+            .expect("the request is sent");
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "the telemetry request succeeds"
+            );
+            server.stop().await;
+        });
+    })
+    .expect("the logs are captured");
+
+    let handler_lines: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("call_tool"))
+        .collect();
+    assert!(
+        !handler_lines.is_empty(),
+        "the handler's request span was captured"
+    );
+    for line in handler_lines {
+        assert!(
+            !line.contains("secret-client-tool"),
+            "the handler span and event must not carry the tool name: {line}"
+        );
+    }
+}

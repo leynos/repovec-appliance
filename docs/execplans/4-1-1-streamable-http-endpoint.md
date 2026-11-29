@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 924 nextest cases (4 skipped), 165 doctests, and the
+  final candidate: 925 nextest cases (4 skipped), 165 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -494,9 +494,10 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - **Decision:** Keep endpoint metrics out of 4.1.1 and add request-boundary
   tracing spans instead. **Rationale:** No metrics exporter is installed, the
   plan does not require endpoint metrics, and request ownership and admission
-  counts belong with item 4.1.2. The spans carry the method, path, protocol
-  version, and tool name, while denial and backend-failure events keep stable
-  categories. **Date/author:** 2026-11-29, implementation agent.
+  counts belong with item 4.1.2. The spans carry the method, path, and protocol
+  version; they do not carry client-supplied tool names, and denial and
+  backend-failure events keep stable categories. **Date/author:** 2026-11-29,
+  implementation agent.
 - **Superseded (2026-11-26):** The first draft proposed pinning MCP
   2025-11-25, comparing a thin Axum adapter with the SDK, owning a GET stream
   per connection, rejecting `Last-Event-ID` as a documented replay gap, and
@@ -523,10 +524,10 @@ Implementation completed on 2026-11-29.
   composition supplies `ClosedAdmission`, so every `/mcp` method answers 503;
   there is no configuration that opens it. Startup checks still run before the
   serving runtime, and shutdown ends open streams and stops accepting.
-- **Evidence.** Eighteen `repovec-mcpd` unit tests, thirty-two integration
+- **Evidence.** Eighteen `repovec-mcpd` unit tests, thirty-three integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 924 nextest cases and 165 doctests passing.
+  full workspace reports 925 nextest cases and 165 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -1023,7 +1024,7 @@ Implementation evidence:
   `/tmp/repovec-coderabbit-ep-m2-4-1-1.out`.
 - EP-M4 (2026-11-29): final `make check-fmt`, `make typecheck`, `make lint`,
   `make test`, `make markdownlint`, `make nixie`, and `make spelling` all pass;
-  `make test` reports 924 nextest cases (4 skipped) and 165 doctests after the
+  `make test` reports 925 nextest cases (4 skipped) and 165 doctests after the
   partition table replaced eight similar test functions. Roadmap item 4.1.1 is
   marked done only after these results. Logs: `/tmp/repovec-*-4-1-1.out`.
 - Final review (2026-11-29):
@@ -1034,6 +1035,11 @@ Implementation evidence:
   JSON-RPC errors, the roadmap qualifies the 405 criterion and the pooling
   fallback, and the seeded-fault evidence above is recorded. Log:
   `/tmp/repovec-coderabbit-final-4-1-1.out`.
+- Telemetry regression control (2026-11-29): the integration test captures the
+  handler span through a real request. Restoring `tool = %request.name` on the
+  span makes the captured handler line carry `tool=secret-client-tool` and the
+  test fails; the delivered span has no such field. The unit test also captures
+  the debug event.
 - EP-M3 review (2026-11-29):
   `coderabbit review --agent --committed --base-commit f888c85` completed over
   all 24 changed files with five minor findings, all fixed: the route is exact

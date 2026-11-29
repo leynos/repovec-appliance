@@ -31,7 +31,7 @@ use rmcp::{
         ServerCapabilities,
         ServerConfig,
     },
-    service::RequestContext,
+    service::{RequestContext, ServiceError},
 };
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -198,6 +198,17 @@ fn request_call_context(context: &RequestContext<RoleServer>) -> (JoinHandle<()>
     (bridge, call_context)
 }
 
+/// Logs a progress-delivery failure without its transport error text.
+///
+/// RMCP's transport error can carry arbitrary text, so only the stable
+/// category is recorded.
+fn log_progress_failure(_error: &ServiceError) {
+    tracing::warn!(
+        error_category = "progress_delivery",
+        "failed to deliver a progress notification"
+    );
+}
+
 /// Forwards a request's cancellation to the application context.
 ///
 /// Both outcomes are logged at debug: a delivered cancellation and one whose
@@ -260,7 +271,7 @@ impl ProgressSink for PeerProgressSink {
                 .notify_progress(notification)
                 .await
                 .map_err(|error| {
-                    tracing::warn!(%error, "failed to deliver a progress notification");
+                    log_progress_failure(&error);
                     BackendError::Internal
                 })
         })

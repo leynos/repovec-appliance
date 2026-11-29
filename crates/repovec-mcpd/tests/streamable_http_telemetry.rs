@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
-use repovec_mcpd::testing::{AcceptingAdmission, FakeBackend};
+use repovec_mcpd::testing::{AcceptingAdmission, DenyingAdmission, FakeBackend};
 use repovec_mcpd_test_support::{
     HarnessError,
     HarnessResult,
@@ -24,7 +24,7 @@ use repovec_mcpd_test_support::{
     requests::{ModernCall, modern_call},
     wait_for_cancellation,
 };
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 #[test]
@@ -153,5 +153,41 @@ fn endpoint_events_report_progress_and_cancellation() -> HarnessResult<()> {
             "the captured events should contain {expected}; logs were:\n{logs}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn admission_telemetry_bounds_a_custom_method() -> HarnessResult<()> {
+    let (outcome, logs) = repovec_test_helpers::capture_logs(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        runtime.block_on(async {
+            let server =
+                TestServer::start(FakeBackend::new(), DenyingAdmission::unavailable()).await?;
+            let method = Method::from_bytes(b"X-Secret-Method").map_err(|error| {
+                HarnessError::MissingValue(format!("the custom method: {error}"))
+            })?;
+            let response = server.client().request(method, server.url()).send().await?;
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the custom method is denied before the protocol service"
+            );
+            server.stop().await
+        })
+    })
+    .map_err(HarnessError::Capture)?;
+    outcome?;
+
+    assert!(
+        logs.contains("method=\"OTHER\""),
+        "the admission span records the bounded method class:\n{logs}"
+    );
+    assert!(
+        !logs.contains("X-Secret-Method"),
+        "the client-supplied method must not reach telemetry:\n{logs}"
+    );
     Ok(())
 }

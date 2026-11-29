@@ -1840,7 +1840,14 @@ default `info` level omits them. The bounded events are:
   `delivered = true`, emitted when client cancellation reaches the request's
   backend context; and
 - `mcp_cancellation_bridge_closed` with `cancelled = true` and
-  `delivered = false`, emitted when the request ended before cancellation fired.
+  `delivered = false`, emitted when the request ended before cancellation
+  fired; and
+- `mcp_admission_denied` with the denial status and category.
+
+The admission span and event map the client's method to a fixed class (`GET`,
+`POST`, `DELETE`, or `OTHER`) and the path to `/mcp` or `other`; the raw method
+token never enters telemetry. A failed progress delivery logs
+`error_category = "progress_delivery"` without RMCP's transport error text.
 
 `endpoint_events_report_progress_and_cancellation` exercises the progress and
 propagated events through `repovec_test_helpers::capture_logs`, which installs

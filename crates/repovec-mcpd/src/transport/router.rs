@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::{Request, State},
+    http::Method,
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -61,13 +62,35 @@ where
     (router, cancel)
 }
 
+/// Maps an HTTP method to the bounded class recorded in telemetry.
+///
+/// The method is client-supplied, so the raw token never reaches a span or an
+/// event. Admission still receives the original method through [`RequestHead`].
+fn method_class(method: &Method) -> &'static str {
+    if method == Method::GET {
+        "GET"
+    } else if method == Method::POST {
+        "POST"
+    } else if method == Method::DELETE {
+        "DELETE"
+    } else {
+        "OTHER"
+    }
+}
+
+/// Maps a request path to the bounded class recorded in telemetry.
+fn path_class(path: &str) -> &'static str { if path == "/mcp" { "/mcp" } else { "other" } }
+
 /// Admission middleware: refuses a request before its body is read.
 ///
 /// An admitted caller is inserted into the request extensions, where RMCP
 /// moves it into the protocol request context for the handler to read.
 #[tracing::instrument(
     skip(admission, request, next),
-    fields(method = %request.method(), path = %request.uri().path())
+    fields(
+        method = method_class(request.method()),
+        path = path_class(request.uri().path())
+    )
 )]
 async fn admit<A: Admission>(
     State(admission): State<Arc<A>>,
@@ -78,8 +101,8 @@ async fn admit<A: Admission>(
     match admission.admit(&head) {
         Ok(caller) => {
             tracing::debug!(
-                method = head.method(),
-                path = head.path(),
+                method = method_class(request.method()),
+                path = path_class(request.uri().path()),
                 "admitted an MCP request"
             );
             request.extensions_mut().insert(caller);

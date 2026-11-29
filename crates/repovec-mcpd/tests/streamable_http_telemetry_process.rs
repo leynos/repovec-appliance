@@ -28,6 +28,8 @@ fn forward_lines(reader: impl BufRead, sender: &mpsc::UnboundedSender<String>) {
     }
 }
 
+use camino::{Utf8Path, Utf8PathBuf};
+use cap_std::{ambient_authority, fs_utf8::Dir};
 use pretty_assertions::assert_eq;
 use repovec_mcpd_test_support::{
     HarnessError,
@@ -238,14 +240,48 @@ async fn rust_log_exposes_cancellation_propagation() -> HarnessResult<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_probe_without_an_address_is_reaped() {
-    let mut command = Command::new("/bin/echo");
-    command.arg("not-an-address");
-    let result = Probe::start_command(&mut command).await;
+/// Returns the repository root.
+fn repository_root() -> Utf8PathBuf {
+    Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
 
+#[tokio::test]
+async fn a_live_probe_is_reaped_when_readiness_fails() -> HarnessResult<()> {
+    let target = Dir::open_ambient_dir(repository_root().join("target"), ambient_authority())
+        .map_err(HarnessError::Io)?;
+    let marker = format!("probe-child-{}.pid", std::process::id());
+    let marker_relative = Utf8Path::new(&marker);
+    if target.remove_file(marker_relative).is_err() {
+        // No marker from an earlier run.
+    }
+    let marker_path = repository_root().join("target").join(&marker);
+    let script =
+        format!("printf '%d' $$ > {marker_path}; printf 'not-an-address\\n'; exec sleep 30");
+
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(script);
+    let result = Probe::start_command(&mut command).await;
     assert!(
         result.is_err(),
         "a probe without a readiness line must fail to start"
     );
+
+    let pid = target
+        .read_to_string(marker_relative)
+        .map_err(HarnessError::Io)?;
+    assert!(
+        !pid.trim().is_empty(),
+        "the probe recorded its pid before the invalid readiness line"
+    );
+    let process = Dir::open_ambient_dir(format!("/proc/{}", pid.trim()), ambient_authority());
+    assert!(
+        process.is_err(),
+        "the readiness failure must kill and reap the live child"
+    );
+    if target.remove_file(marker_relative).is_err() {
+        // The marker was already removed.
+    }
+    Ok(())
 }

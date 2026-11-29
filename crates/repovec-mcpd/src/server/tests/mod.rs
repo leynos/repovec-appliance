@@ -29,6 +29,7 @@ use super::{
     call_tool_for,
     forward_cancellation,
     list_tools_for,
+    log_progress_failure,
 };
 use crate::{
     application::{

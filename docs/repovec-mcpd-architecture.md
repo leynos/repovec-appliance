@@ -97,7 +97,11 @@ so a backend can move it into concurrent work.
 
 `RequestHead` is an application-owned view of the method, path, and headers. It
 omits non-UTF-8 header values; a policy that must distinguish those extends the
-type deliberately rather than reading HTTP types directly.
+type deliberately rather than reading HTTP types directly. Headers follow the
+transport's iteration order, not a wire-order guarantee, and duplicate names
+are retained rather than collapsed. Admission spans and events record only a
+fixed method class (`GET`, `POST`, `DELETE`, or `OTHER`) and the `/mcp` path
+class, never the client's raw method token.
 
 ## Test fakes and injection
 

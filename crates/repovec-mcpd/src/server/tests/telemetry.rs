@@ -5,10 +5,10 @@
 //! exercised for both a delivered cancellation and a request context that was
 //! already dropped.
 
-use rmcp::model::CallToolRequestParams;
+use rmcp::{model::CallToolRequestParams, service::ServiceError};
 use tokio::sync::watch;
 
-use super::{call_tool_for, forward_cancellation, test_context};
+use super::{call_tool_for, forward_cancellation, log_progress_failure, test_context};
 use crate::{application::Caller, testing::FakeBackend};
 
 #[test]
@@ -100,5 +100,23 @@ fn a_closed_receiver_records_undelivered_cancellation() {
     assert!(
         logs.contains("cancelled=true"),
         "the event still records that cancellation fired"
+    );
+}
+
+#[test]
+fn a_progress_failure_logs_only_its_category() {
+    let error = ServiceError::Cancelled {
+        reason: Some("secret-client-data".to_owned()),
+    };
+    let (_outcome, logs) = repovec_test_helpers::capture_logs(|| log_progress_failure(&error))
+        .expect("the logs are captured");
+
+    assert!(
+        logs.contains("progress_delivery"),
+        "the failure event records its stable category:\n{logs}"
+    );
+    assert!(
+        !logs.contains("secret-client-data"),
+        "the transport error text must not reach telemetry:\n{logs}"
     );
 }

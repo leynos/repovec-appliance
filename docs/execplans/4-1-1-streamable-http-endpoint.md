@@ -408,16 +408,16 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   the crate's own test target. **Evidence:** `trybuild` copies a package's
   dev-dependencies into its generated project, and the self-dependency that
   enables `test-support` for `repovec-mcpd`'s tests also enables it there, so
-  `Caller::for_test` stayed visible. **Impact:** The negative check lives in
-  `tests/fixtures/no-test-support`, its own workspace with a plain path
-  dependency, and the driver runs `cargo check` over it. Removing both feature
-  gates makes the fixture compile and the check fail with "cargo check accepted
+  `Caller::for_test` stayed visible. **Impact:** The negative check generates
+  its own workspace under `target/` with a plain path dependency, and the
+  driver runs `cargo check` over it. Removing both feature gates makes the
+  fixture compile and the check fail with "cargo check accepted
   `Caller::for_test`".
 - **Observation:** An isolated fixture workspace re-resolves dependencies and
   can select a yanked version. **Evidence:** Hosted `test` and `coverage` on
   `e90bc54` failed because the fixture's fresh offline resolution chose
   `chacha20 0.10.1`, which the registry index now marks yanked, although the
-  workspace lock still pins it. **Impact:** `seed_fixture_lock` copies the
+  workspace lock still pins it. **Impact:** The fixture creation copies the
   workspace `Cargo.lock` into the fixture before the check, so the offline
   resolution uses the versions the surrounding build fetched.
 
@@ -753,12 +753,12 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
 
 - V-9: `tests/compile_time.rs` compiles two fixtures under `trybuild`; they
   prove the private field and the crate-private constructor are unreachable
-  from an external crate. A third check runs `cargo check` over
-  `tests/fixtures/no-test-support`, which is its own workspace and depends on
-  `repovec-mcpd` without `test-support`; it proves `Caller::for_test` is
-  unavailable in that build. The driver is registered in `.config/nextest.toml`
-  with the nested-build group, an exact-name slow-timeout override, and a
-  warm-up script.
+  from an external crate. A third check generates a temporary workspace under
+  `target/`, depends on `repovec-mcpd` without `test-support`, and runs
+  `cargo check` over it; it proves `Caller::for_test` is unavailable in that
+  build. The generated workspace is removed on drop. The driver is registered in
+  `.config/nextest.toml` with the nested-build group, an exact-name
+  slow-timeout override, and a warm-up script.
 - Telemetry: `server::tests` captures `mcp_cancellation_propagated` and
   `mcp_cancellation_bridge_closed` through `capture_logs`; the endpoint
   telemetry tests assert `mcp_progress_dropped` and the propagated event
@@ -1116,7 +1116,7 @@ Implementation evidence:
   and bounded fields through `capture_logs`. The developers' guide records the
   `RUST_LOG=repovec_mcpd=debug` collection path. The first hosted run of this
   round failed in `test` and `coverage` because the fixture's fresh offline
-  resolution selected the yanked `chacha20 0.10.1`; `seed_fixture_lock` now
+  resolution selected the yanked `chacha20 0.10.1`; the fixture creation now
   copies the workspace lock through `cap_std` handles before the check, and
   both lanes pass locally with the seeded lock.
 - Verification round 3 (2026-11-29): the reconciliation reply asked for the
@@ -1137,6 +1137,17 @@ Implementation evidence:
   telemetry probe when readiness fails, covered by
   `a_probe_without_an_address_is_reaped`. Final gates report 940 nextest cases
   (4 skipped) and 165 doctests.
+- Verification round 4 (2026-11-29): the whole-plan assessment asked for
+  bounded request telemetry, a stable progress-failure category, corrected
+  header-order semantics, a source-tree-free compile fixture, and a stronger
+  probe-cleanup test. Admission spans and events now record `GET`/`POST`/
+  `DELETE`/`OTHER` and `/mcp`/`other`, with a custom-method capture test;
+  progress failures log `error_category = "progress_delivery"` without the RMCP
+  text; `RequestHead` documents map order and keeps duplicates, with a
+  duplicate test; the compile fixture is generated under `target/` and removed
+  on drop; and the probe test starts a live shell, records its pid, and proves
+  the readiness failure reaped it. Final gates report 943 nextest cases (4
+  skipped) and 165 doctests.
 - Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
   rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
   the warm-up allowance sum from the configuration, requires the 42-minute

@@ -357,7 +357,7 @@ Objective: `repovec-mcpd` implements the stateless MCP Streamable HTTP
 transport, handling request admission, origin validation, and authentication,
 and remains compatible with clients of earlier protocol revisions.
 
-- [ ] 4.1.1. Implement Streamable HTTP endpoint
+- [x] 4.1.1. Implement Streamable HTTP endpoint
   - Implement a single HTTP endpoint accepting POST as defined by the MCP
     2026-07-28 transport specification, using the official Rust SDK (RMCP).
     See repovec-appliance-technical-design.md, "MCP transport and security

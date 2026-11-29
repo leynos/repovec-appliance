@@ -208,7 +208,12 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   production 503 gate; six `rstest-bdd` scenarios and three wire snapshots pin
   the observable contract. The daemon now runs startup checks and then serves
   the closed endpoint.
-- [ ] EP-M4: documentation, roadmap, and acceptance evidence.
+- [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
+  architecture, users guide, and developers guide describe the delivered
+  endpoint and its closed composition. All seven gates pass on the final
+  candidate: 927 nextest cases (4 skipped), 165 doctests, and the Markdown,
+  Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done; items 4.1.2,
+  4.1.3, 4.2, and 4.3 remain open.
 
 ## Surprises & discoveries
 
@@ -499,26 +504,43 @@ any implementation. The lesson recorded so far is that the first draft accepted
 the roadmap's mechanisms as requirements and designed carefully around them;
 the review asked which capabilities those mechanisms served and found none.
 
-Implementation is in progress. EP-M1 verified RMCP over a real socket, and
-EP-M2 delivered the application ports and the tools-only server handler. As of
-2026-11-29 there is no HTTP endpoint, no listener, and no composition root
-change: `main.rs` still validates startup and exits, and the shipped
-composition remains closed. The endpoint, the loopback contract tests, and the
-users-guide update belong to EP-M3 and EP-M4. At completion, record the
-delivered endpoint behaviour, all accepted deviations, gate results, and any
-remaining limitation here.
+Implementation completed on 2026-11-29.
+
+- **Delivered transport.** `repovec-mcpd` serves one exact `/mcp` route on
+  loopback `127.0.0.1:8080` with RMCP's stateless Streamable HTTP service. POST
+  is answered with one JSON object or a request-scoped SSE stream;
+  `server/discover` reports the supported versions and tools capability;
+  earlier clients complete `initialize` for 2025-03-26, 2025-06-18, and
+  2025-11-25 without a session. GET and DELETE return 405 once a request is
+  admitted, and no response carries `Mcp-Session-Id`.
+- **Delivered gate.** Admission runs before any body is read. The shipped
+  composition supplies `ClosedAdmission`, so every `/mcp` method answers 503;
+  there is no configuration that opens it. Startup checks still run before the
+  serving runtime, and shutdown ends open streams and stops accepting.
+- **Evidence.** Seventeen `repovec-mcpd` unit tests, thirty-six integration
+  tests across the contract, partition, ownership, production, and interop
+  files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
+  full workspace reports 927 nextest cases and 165 doctests passing.
+- **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
+  0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
+  naming it falls back to 2025-11-25. Request limits, cancellation propagation,
+  Origin policy, the grepai bridge, and tokens remain with their own roadmap
+  items. No Verus milestone was selected.
+- **Remaining limitations.** The endpoint is unauthenticated, loopback-only,
+  and closed to real MCP work. HTTPS deployment and remote corpus access are
+  not part of this item. The pinned resolution is `rmcp` 3.12.0; a later 3.x
+  resolution must be rechecked against the contract tests.
 
 ## Context and orientation
 
-`crates/repovec-mcpd` is the daemon binary. Its current `main.rs` initializes
-tracing, calls synchronous startup validation in `repovec-core`, and exits. The
-implementation retains these startup checks, then creates one persistent async
-runtime and a loopback listener at `127.0.0.1:8080`; it must not create a
-nested runtime. The listener returns 503 while backend or security policies are
-absent. EP-M2 added the `rmcp`, `axum`, and `tokio` dependencies and the
-application ports; the listener, router, and composition root arrive with
-EP-M3, so `main.rs` still starts up and exits. `Cargo.toml` holds workspace
-dependency versions.
+`crates/repovec-mcpd` is the daemon binary. Its `main.rs` initializes tracing,
+runs synchronous startup validation in `repovec-core`, and only then builds one
+persistent async runtime and serves a loopback listener at `127.0.0.1:8080`; it
+does not create a nested runtime. The listener returns 503 while backend or
+security policies are absent. The crate declares `rmcp`, `axum`, and `tokio`
+for the ports, protocol handler, and transport. `Cargo.toml` holds workspace
+dependency versions, and RMCP's client features are dev-dependencies only for
+the interoperability smoke.
 
 The terms used below:
 
@@ -968,6 +990,11 @@ Implementation evidence:
   `Cancellation::cancelled` rechecks the value after every notification, and
   the stale Outcomes/Context/contents wording was corrected. Log:
   `/tmp/repovec-coderabbit-ep-m2-4-1-1.out`.
+- EP-M4 (2026-11-29): final `make check-fmt`, `make typecheck`, `make lint`,
+  `make test`, `make markdownlint`, `make nixie`, and `make spelling` all pass;
+  `make test` reports 927 nextest cases (4 skipped) and 165 doctests. Roadmap
+  item 4.1.1 is marked done only after these results. Logs:
+  `/tmp/repovec-*-4-1-1.out`.
 - EP-M3 review (2026-11-29):
   `coderabbit review --agent --committed --base-commit f888c85` completed over
   all 24 changed files with five minor findings, all fixed: the route is exact

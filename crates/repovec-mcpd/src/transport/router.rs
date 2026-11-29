@@ -29,9 +29,9 @@ pub(super) type CancelService = Box<dyn Fn() + Send + Sync>;
 
 /// Builds the MCP router and a handle that cancels its open streams.
 ///
-/// The router has one `/mcp` route. Admission runs as a route layer, so it
-/// sees every method that reaches `/mcp` before RMCP does. Unknown paths fall
-/// through to the router's 404.
+/// The router has one exact `/mcp` route. Admission runs as a route layer, so
+/// it sees every method that reaches `/mcp` before RMCP does. Subpaths and
+/// every other path fall through to the router's 404.
 pub(super) fn build_router<B, A>(
     backend: B,
     admission: Arc<A>,
@@ -56,7 +56,7 @@ where
             config,
         );
     let router = Router::new()
-        .nest_service("/mcp", service)
+        .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(admission, admit::<A>));
     (router, cancel)
 }

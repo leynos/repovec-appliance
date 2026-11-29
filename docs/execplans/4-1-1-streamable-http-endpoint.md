@@ -378,6 +378,16 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   limit. **Evidence:** Clippy's `too_many_arguments` rejected five parameters.
   **Impact:** The backend and admission policy are grouped in `Endpoint`, which
   also makes the injected services explicit.
+- **Observation:** `nest_service` is not an exact route. **Evidence:** Axum's
+  nested service also matches `/mcp/` and `/mcp/{*rest}`, so a subpath reached
+  admission and left the status contract's 404 claim untrue. **Impact:** The
+  router uses `route_service("/mcp", ...)`, and open and closed compositions
+  both test `/mcp/missing` as 404.
+- **Observation:** The interoperability smoke needs RMCP's client features,
+  which production does not. **Evidence:** The two lifecycle tests compile only
+  with `client` and `transport-streamable-http-client-reqwest`, which add
+  `reqwest` 0.13 to the test graph. **Impact:** Those features are declared in
+  `[dev-dependencies]` only; the shipped dependency set is unchanged.
 
 ## Decision log
 
@@ -451,6 +461,15 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
   `StreamableHttpService` is generic over its handler, and the workspace has no
   `async-trait` requirement; generics keep the port's future-returning methods
   without another dependency. **Date/author:** 2026-11-28, implementation agent.
+- **Decision:** Use `route_service` for `/mcp`, not `nest_service`.
+  **Rationale:** Only the exact path is the MCP route; a nested service would
+  answer subpaths that the status contract sends to 404. **Date/author:**
+  2026-11-29, implementation agent.
+- **Decision:** Enable RMCP's client transport only in the crate's dev
+  dependencies for the interoperability smoke. **Rationale:** The plan requires
+  an RMCP client in both lifecycles, but shipping the client, its reqwest
+  backend, and its TLS surface is unnecessary for the server. **Date/author:**
+  2026-11-29, implementation agent.
 - **Decision:** Group the endpoint's backend and admission policy in an
   `Endpoint` value passed to `serve`. **Rationale:** The serving function has
   to accept both injected services and lifecycle controls; grouping the two
@@ -642,14 +661,18 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
   call, `server/discover`, three legacy versions with no session header, and
   405 for GET and DELETE. `streamable_http_partitions` covers unsupported
   versions, header/`_meta` mismatch, unknown methods, missing standard headers,
-  media types, the body bound in both encodings, and the denial statuses.
+  media types, the body bound in both encodings, subpaths, and the denial
+  statuses. `streamable_http_interop` adds an RMCP client in its `Discover` and
+  `Initialize` lifecycles; each completes one tool call.
 - V-3: `insta` snapshots pin the modern JSON result, the SSE event sequence,
   and the discover result.
 - V-4: `streamable_http_ownership` sends two concurrent requests with id 7 as
   different principals and asserts each response carries its own marker.
 - V-5: `streamable_http_production` starts the shipped `serve_closed`
   composition and observes 503 for an oversized POST, GET, DELETE, and a tool
-  call, while an unknown path stays 404.
+  call, while an unknown path and a `/mcp` subpath stay 404. One case declares
+  an oversized `Content-Length` and withholds the body, proving the denial
+  arrives before the body does.
 - V-6: the six `streamable_http_bdd` scenarios execute the feature file.
 - V-7: the same partitions file sends a `Content-Length` body and a raw
   chunked body over 1 MiB and observes 413 for both.
@@ -945,6 +968,13 @@ Implementation evidence:
   `Cancellation::cancelled` rechecks the value after every notification, and
   the stale Outcomes/Context/contents wording was corrected. Log:
   `/tmp/repovec-coderabbit-ep-m2-4-1-1.out`.
+- EP-M3 review (2026-11-29):
+  `coderabbit review --agent --committed --base-commit f888c85` completed over
+  all 24 changed files with five minor findings, all fixed: the route is exact
+  (`route_service`, so `/mcp/missing` is 404), the production gate has a
+  with-held-body case, the users guide distinguishes shipped 503 from admitted
+  405, the RMCP client interoperability smoke now exists, and stop helpers
+  propagate task failures. Log: `/tmp/repovec-coderabbit-ep-m3-4-1-1.out`.
 
 Planning validation (2026-10-20): `make fmt`, `make check-fmt`,
 `make markdownlint` (including spelling), `make nixie`, and `git diff --check`

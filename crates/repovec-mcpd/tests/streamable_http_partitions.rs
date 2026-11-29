@@ -7,15 +7,12 @@
 mod common;
 
 use common::{
-    MODERN_VERSION,
-    ModernCall,
     TestServer,
-    at,
     content_type,
     has_session_header,
-    modern_call,
-    post_chunked,
-    raw_status,
+    raw::{post_chunked, raw_status},
+    requests::{MODERN_VERSION, ModernCall, modern_call},
+    wire::at,
 };
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{
@@ -246,6 +243,23 @@ async fn a_chunked_body_over_the_limit_is_refused() {
         raw_status(&response),
         413,
         "the body limit applies to chunked encoding too"
+    );
+}
+
+#[tokio::test]
+async fn a_subpath_is_not_an_mcp_route() {
+    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await;
+    let response = server
+        .client()
+        .get(format!("http://{}/mcp/missing", server.address()))
+        .send()
+        .await
+        .expect("the request is sent");
+
+    assert_eq!(
+        response.status(),
+        StatusCode::NOT_FOUND,
+        "only the exact /mcp path is a route"
     );
 }
 

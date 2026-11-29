@@ -16,17 +16,19 @@
 mod common;
 
 use common::{
-    ModernCall,
     TestServer,
-    at,
     content_type,
     has_session_header,
-    modern_call,
-    report_ready,
-    required,
-    required_option,
-    sse_events,
-    wait_for_shutdown,
+    raw::sse_events,
+    requests::{
+        LEGACY_VERSIONS,
+        ModernCall,
+        discover,
+        legacy_call,
+        legacy_initialize,
+        modern_call,
+    },
+    wire::{at, report_ready, required, required_option, wait_for_shutdown},
 };
 use repovec_mcpd::{
     composition::serve_closed,
@@ -218,7 +220,7 @@ async fn modern_progress_call(world: &mut McpWorld) {
 async fn modern_discover(world: &mut McpWorld) {
     let url = world.url();
     let response = required(
-        common::discover(world.client(), &url, 2).send().await,
+        discover(world.client(), &url, 2).send().await,
         "the request is sent",
     );
     world.observe(response).await;
@@ -227,18 +229,16 @@ async fn modern_discover(world: &mut McpWorld) {
 #[when("a legacy client initializes and then posts a tool call")]
 async fn legacy_initialize_and_call(world: &mut McpWorld) {
     let url = world.url();
-    let version = required_option(common::LEGACY_VERSIONS.first(), "a legacy version exists");
+    let version = required_option(LEGACY_VERSIONS.first(), "a legacy version exists");
     let initialize = required(
-        common::legacy_initialize(world.client(), &url, version, 3)
+        legacy_initialize(world.client(), &url, version, 3)
             .send()
             .await,
         "initialize is sent",
     );
     world.observe(initialize).await;
     let call = required(
-        common::legacy_call(world.client(), &url, version, 4)
-            .send()
-            .await,
+        legacy_call(world.client(), &url, version, 4).send().await,
         "the tool call is sent",
     );
     world.observe(call).await;

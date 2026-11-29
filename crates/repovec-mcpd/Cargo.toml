@@ -22,6 +22,9 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 # Enable the crate's own test fakes for its test targets only.
 repovec-mcpd = { path = ".", features = ["test-support"] }
+# The interoperability smoke uses RMCP's own client; production enables
+# only the server features.
+rmcp = { version = "3.11.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 insta = { workspace = true, features = ["json"] }
 pretty_assertions.workspace = true
 repovec-test-helpers = { path = "../repovec-test-helpers", features = ["snapshots"] }

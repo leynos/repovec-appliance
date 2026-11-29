@@ -9,13 +9,11 @@ mod common;
 use std::{net::SocketAddr, time::Duration};
 
 use common::{
-    ModernCall,
     content_type,
     has_session_header,
-    modern_call,
-    report_ready,
-    required,
-    wait_for_shutdown,
+    raw::{post_pending_body, raw_status},
+    requests::{ModernCall, modern_call},
+    wire::{report_ready, required, wait_for_shutdown},
 };
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{
@@ -60,14 +58,21 @@ impl ClosedServer {
     fn url(&self) -> String { format!("http://{}/mcp", self.address) }
 
     /// Stops the server and waits for its task.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the serving task fails or does not stop within five
+    /// seconds.
     async fn stop(mut self) {
         self.request_shutdown();
-        if let Some(task) = self.task.take()
-            && tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .is_err()
-        {
-            // The server did not stop within the test's budget.
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        match tokio::time::timeout(Duration::from_secs(5), task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => panic!("the closed server failed: {error}"),
+            Ok(Err(join_error)) => panic!("the closed server task failed: {join_error}"),
+            Err(elapsed) => panic!("the closed server did not stop within five seconds: {elapsed}"),
         }
     }
 
@@ -101,6 +106,19 @@ async fn the_shipped_composition_refuses_an_oversized_body_before_reading_it() {
         response.status(),
         StatusCode::SERVICE_UNAVAILABLE,
         "the production gate runs before the body bound"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_shipped_composition_answers_before_the_body_arrives() {
+    let server = ClosedServer::start().await;
+    let response = post_pending_body(server.address, 1_200_000).await;
+
+    assert_eq!(
+        raw_status(&response),
+        503,
+        "the denial must arrive without waiting for the declared body"
     );
     server.stop().await;
 }
@@ -173,6 +191,17 @@ async fn the_shipped_composition_has_no_second_route() {
         response.status(),
         StatusCode::NOT_FOUND,
         "the closed composition still has no second route"
+    );
+
+    let subpath = reqwest::Client::new()
+        .get(format!("http://{}/mcp/missing", server.address))
+        .send()
+        .await
+        .expect("the subpath request is sent");
+    assert_eq!(
+        subpath.status(),
+        StatusCode::NOT_FOUND,
+        "a subpath is not the MCP route"
     );
     server.stop().await;
 }

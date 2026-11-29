@@ -10,14 +10,11 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    ModernCall,
     TestServer,
-    at,
     content_type,
-    modern_call,
-    report_ready,
-    sse_events,
-    wait_for_shutdown,
+    raw::sse_events,
+    requests::{ModernCall, modern_call},
+    wire::{at, report_ready, wait_for_shutdown},
 };
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{

@@ -419,14 +419,15 @@ Model Context Protocol (MCP) Streamable HTTP endpoint on `127.0.0.1:8080`.
 - POST `/mcp` is the only accepted method. A request is answered with one JSON
   object, or with a request-scoped Server-Sent Events (SSE) stream when the
   backend reports progress.
-- The endpoint serves MCP 2026-07-28 and the earlier Streamable HTTP revisions
-  2025-03-26, 2025-06-18, and 2025-11-25. Earlier clients complete
-  `initialize`; neither era receives an `Mcp-Session-Id`.
-- GET and DELETE return 405. There is no standalone stream, protocol session,
-  or stream replay.
-- The daemon refuses every MCP request with 503 until authentication, Origin
-  policy, and a real backend are wired by roadmap items 4.1.2, 4.1.3, 4.2, and
-  4.3. There is no configuration that opens the endpoint.
+- Once a request is admitted, the endpoint serves MCP 2026-07-28 and the
+  earlier Streamable HTTP revisions 2025-03-26, 2025-06-18, and 2025-11-25.
+  Earlier clients complete `initialize`; neither era receives an
+  `Mcp-Session-Id`, and GET and DELETE return 405. There is no standalone
+  stream, protocol session, or stream replay.
+- The shipped daemon refuses every MCP request, including GET and DELETE, with
+  503 until authentication, Origin policy, and a real backend are wired by
+  roadmap items 4.1.2, 4.1.3, 4.2, and 4.3. There is no configuration that
+  opens the endpoint.
 - SIGINT or SIGTERM stops accepting connections and ends open response streams.
 
 The listener is loopback-only, and the POST body limit is 1 MiB. Remote,

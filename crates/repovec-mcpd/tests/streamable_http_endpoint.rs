@@ -7,17 +7,19 @@
 mod common;
 
 use common::{
-    LEGACY_VERSIONS,
-    ModernCall,
     TestServer,
-    at,
     content_type,
-    discover,
     has_session_header,
-    legacy_call,
-    legacy_initialize,
-    modern_call,
-    sse_events,
+    raw::sse_events,
+    requests::{
+        LEGACY_VERSIONS,
+        ModernCall,
+        discover,
+        legacy_call,
+        legacy_initialize,
+        modern_call,
+    },
+    wire::at,
 };
 use pretty_assertions::assert_eq;
 use repovec_mcpd::testing::{AcceptingAdmission, FakeBackend};

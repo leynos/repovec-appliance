@@ -1842,9 +1842,14 @@ default `info` level omits them. The bounded events are:
 - `mcp_cancellation_bridge_closed` with `cancelled = true` and
   `delivered = false`, emitted when the request ended before cancellation fired.
 
-`endpoint_events_report_progress_and_cancellation` exercises the same events
-through `repovec_test_helpers::capture_logs`, which installs a TRACE-level
-formatting subscriber for the test's thread. Assert the event names and their
+`endpoint_events_report_progress_and_cancellation` exercises the progress and
+propagated events through `repovec_test_helpers::capture_logs`, which installs
+a TRACE-level formatting subscriber for the test's thread; `server::tests`
+covers both cancellation outcomes, including the closed bridge, directly. The
+test-only `repovec-mcpd-telemetry-probe` binary (built only with
+`test-support`) installs the production subscriber, and
+`streamable_http_telemetry_process` runs it with `RUST_LOG=repovec_mcpd=debug`
+to prove an operator's collection path. Assert the event names and their
 bounded fields there; do not add tool names, request identifiers, parameterized
 paths, or raw error text to these events or to their span fields.
 

@@ -8,7 +8,7 @@
 //! placed on the HTTP request, so a request that bypasses admission is refused
 //! rather than served without an owner.
 
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, future::Future, sync::Arc};
 
 use axum::http::request::Parts;
 use rmcp::{
@@ -189,30 +189,40 @@ fn protocol_error(error: &BackendError) -> McpError {
 fn request_call_context(context: &RequestContext<RoleServer>) -> (JoinHandle<()>, CallContext) {
     let (sender, receiver) = watch::channel(false);
     let token = context.ct.clone();
-    let bridge = tokio::spawn(async move {
-        token.cancelled().await;
-        if sender.send(true).is_err() {
-            tracing::debug!(
-                event = "mcp_cancellation_bridge_closed",
-                cancelled = true,
-                delivered = false,
-                "the request context was already dropped when cancellation fired"
-            );
-        } else {
-            tracing::debug!(
-                event = "mcp_cancellation_propagated",
-                cancelled = true,
-                delivered = true,
-                "request cancellation reached the backend context"
-            );
-        }
-    });
+    let bridge = tokio::spawn(forward_cancellation(token.cancelled_owned(), sender));
     let progress = Arc::new(PeerProgressSink {
         peer: context.peer.clone(),
         token: context.meta.get_progress_token(),
     });
     let call_context = CallContext::new(Cancellation::new(receiver), progress);
     (bridge, call_context)
+}
+
+/// Forwards a request's cancellation to the application context.
+///
+/// Both outcomes are logged at debug: a delivered cancellation and one whose
+/// request had already ended. The distinction tells an operator whether the
+/// backend could observe the cancellation.
+async fn forward_cancellation<F>(cancelled: F, sender: watch::Sender<bool>)
+where
+    F: Future<Output = ()>,
+{
+    cancelled.await;
+    if sender.send(true).is_err() {
+        tracing::debug!(
+            event = "mcp_cancellation_bridge_closed",
+            cancelled = true,
+            delivered = false,
+            "the request context was already dropped when cancellation fired"
+        );
+    } else {
+        tracing::debug!(
+            event = "mcp_cancellation_propagated",
+            cancelled = true,
+            delivered = true,
+            "request cancellation reached the backend context"
+        );
+    }
 }
 
 /// Forwards application progress updates through the RMCP peer.

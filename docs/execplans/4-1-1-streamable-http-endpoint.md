@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 934 nextest cases (4 skipped), 170 doctests, and the
+  final candidate: 938 nextest cases (4 skipped), 165 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -564,7 +564,7 @@ Implementation completed on 2026-11-29.
 - **Evidence.** Twenty-one `repovec-mcpd` unit tests, thirty-six integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 934 nextest cases and 170 doctests passing.
+  full workspace reports 938 nextest cases and 165 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -708,29 +708,31 @@ upstream and to record in ADR 0003, not a row to edit quietly. Behaviour the
 specification leaves open, such as a missing `Accept` header, is observed in
 EP-M1 and added to this table before EP-M2 begins.
 
-| Obligation               | What must hold                                                                                                                                                                               | Evidence                                                                                  |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| V-1 Negotiation          | Every era, version, and method partition in the table above produces its stated result. No partition is left to an untested default.                                                         | `rstest` cases over a loopback socket with a non-RMCP client                              |
-| V-2 No session artefacts | No response in any era carries `Mcp-Session-Id`. GET and DELETE never open a stream. A legacy client completes `initialize` and a tool call with no session.                                 | Loopback tests; an RMCP client in its `Initialize` lifecycle as an interoperability smoke |
-| V-3 Wire representation  | JSON mode is one complete JSON object carrying the request's ID. SSE mode is valid event framing, each data payload a JSON-RPC message, ending with the one final response for that request. | Loopback tests; `insta` snapshots of normalized JSON and SSE bodies                       |
-| V-4 Response ownership   | Two concurrent requests with equal JSON-RPC IDs each receive the result of their own call.                                                                                                   | One loopback test with a fake backend that returns a caller-specific marker               |
-| V-5 Production gate      | The shipped composition answers 503 to every method without reading a body or calling a backend, and has no configuration that opens it.                                                     | Loopback test against the production composition function; a recording fake backend       |
-| V-6 Contract examples    | The observable endpoint supports the scenarios listed under "Plan of work".                                                                                                                  | `rstest-bdd` scenarios backed by a real loopback server                                   |
-| V-7 Body bound           | A body over the limit is refused with 413 whether it arrives with `Content-Length` or chunked.                                                                                               | Loopback tests with both encodings                                                        |
-| V-8 Startup and shutdown | Startup checks run before the runtime starts; a failed check starts no listener. Shutdown stops accepting and ends open streams.                                                             | Composition-function tests with injected startup checks and an ephemeral listener         |
-| V-9 Caller boundary      | An external crate cannot forge a `Caller` with a struct literal or reach the crate-private constructor; the test-only constructor stays behind `test-support`.                               | `trybuild` compile-fail fixtures with matching stderr files                               |
+| Obligation               | What must hold                                                                                                                                                                               | Evidence                                                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| V-1 Negotiation          | Every era, version, and method partition in the table above produces its stated result. No partition is left to an untested default.                                                         | `rstest` cases over a loopback socket with a non-RMCP client                                                        |
+| V-2 No session artefacts | No response in any era carries `Mcp-Session-Id`. GET and DELETE never open a stream. A legacy client completes `initialize` and a tool call with no session.                                 | Loopback tests; an RMCP client in its `Initialize` lifecycle as an interoperability smoke                           |
+| V-3 Wire representation  | JSON mode is one complete JSON object carrying the request's ID. SSE mode is valid event framing, each data payload a JSON-RPC message, ending with the one final response for that request. | Loopback tests; `insta` snapshots of normalized JSON and SSE bodies                                                 |
+| V-4 Response ownership   | Two concurrent requests with equal JSON-RPC IDs each receive the result of their own call.                                                                                                   | One loopback test with a fake backend that returns a caller-specific marker                                         |
+| V-5 Production gate      | The shipped composition answers 503 to every method without reading a body or calling a backend, and has no configuration that opens it.                                                     | Loopback tests against `serve_closed`; a closed BDD scenario with a recording fake backend                          |
+| V-6 Contract examples    | The observable endpoint supports the scenarios listed under "Plan of work".                                                                                                                  | `rstest-bdd` scenarios backed by a real loopback server                                                             |
+| V-7 Body bound           | A body over the limit is refused with 413 whether it arrives with `Content-Length` or chunked.                                                                                               | Loopback tests with both encodings                                                                                  |
+| V-8 Startup and shutdown | Startup checks run before the runtime starts; a failed check starts no listener. Shutdown stops accepting and ends open streams.                                                             | Composition-function tests with injected startup checks and an ephemeral listener                                   |
+| V-9 Caller boundary      | An external crate cannot forge a `Caller` with a struct literal or reach the crate-private constructor; the test-only constructor stays behind `test-support`.                               | `trybuild` fixtures for the private field and constructor; an isolated-workspace `cargo check` for the feature gate |
 
 Caption: Verification obligations and their executable evidence.
 
 Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
 
 - V-1 and V-2: `streamable_http_endpoint` covers the modern JSON call, the SSE
-  call, `server/discover`, three legacy versions with no session header, and
-  405 for GET and DELETE. `streamable_http_partitions` covers unsupported
-  versions, header/`_meta` mismatch, unknown methods, missing standard headers,
-  media types, the body bound in both encodings, subpaths, and the denial
-  statuses. `streamable_http_interop` adds an RMCP client in its `Discover` and
-  `Initialize` lifecycles; each completes one tool call.
+  call, and 405 for GET and DELETE; `streamable_http_versions` covers
+  `server/discover`, three legacy versions with no session header, the version
+  fallback, and the ignored session and replay headers.
+  `streamable_http_partitions` covers unsupported versions, header/`_meta`
+  mismatch, unknown methods, missing standard headers, media types, the body
+  bound, subpaths, and the denial statuses. `streamable_http_interop` adds an
+  RMCP client in its `Discover` and `Initialize` lifecycles; each completes one
+  tool call.
 - V-3: `insta` snapshots pin the modern JSON result, the SSE event sequence,
   and the discover result.
 - V-4: `streamable_http_ownership` sends two concurrent requests with id 7 as
@@ -739,10 +741,12 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
   composition and observes 503 for an oversized POST, GET, DELETE, and a tool
   call, while an unknown path and a `/mcp` subpath stay 404. One case declares
   an oversized `Content-Length` and withholds the body, proving the denial
-  arrives before the body does.
+  arrives before the body does. The closed BDD scenario separately proves the
+  test-only counter records no backend call.
 - V-6: the six `streamable_http_bdd` scenarios execute the feature file.
-- V-7: the same partitions file sends a `Content-Length` body and a raw
-  chunked body over 1 MiB and observes 413 for both.
+- V-7: `streamable_http_partitions` and `streamable_http_limits` send a
+  `Content-Length` body and a raw chunked body over 1 MiB and observe 413 for
+  both.
 - V-8: `composition::tests` proves a failed startup check starts no runtime;
   `streamable_http_ownership` proves shutdown ends an open SSE stream and stops
   accepting connections.
@@ -755,6 +759,12 @@ Executed evidence (2026-11-29), in `crates/repovec-mcpd/tests/`:
   unavailable in that build. The driver is registered in `.config/nextest.toml`
   with the nested-build group, an exact-name slow-timeout override, and a
   warm-up script.
+- Telemetry: `server::tests` captures `mcp_cancellation_propagated` and
+  `mcp_cancellation_bridge_closed` through `capture_logs`; the endpoint
+  telemetry tests assert `mcp_progress_dropped` and the propagated event
+  through the same collection path; and `streamable_http_telemetry_process`
+  runs the test-only `repovec-mcpd-telemetry-probe` with
+  `RUST_LOG=repovec_mcpd=debug` and asserts the events in the child's output.
 
 ### Seeded-fault evidence
 
@@ -1076,10 +1086,10 @@ Implementation evidence:
   added; the closed backend exposes a test-only call counter; cancellation and
   dropped-progress transitions log at debug; endpoint metrics are recorded as
   roadmap item 4.1.2's responsibility. Final gates report 934 nextest cases (4
-  skipped) and 170 doctests.
+  skipped) and 165 doctests.
 - EP-M4 (2026-11-29): final `make check-fmt`, `make typecheck`, `make lint`,
   `make test`, `make markdownlint`, `make nixie`, and `make spelling` all pass;
-  `make test` reports 934 nextest cases (4 skipped) and 170 doctests after the
+  `make test` reports 934 nextest cases (4 skipped) and 165 doctests after the
   partition table replaced eight similar test functions. Roadmap item 4.1.1 is
   marked done only after these results. Logs: `/tmp/repovec-*-4-1-1.out`.
 - Final review (2026-11-29):
@@ -1105,6 +1115,20 @@ Implementation evidence:
   resolution selected the yanked `chacha20 0.10.1`; `seed_fixture_lock` now
   copies the workspace lock through `cap_std` handles before the check, and
   both lanes pass locally with the seeded lock.
+- Verification round 3 (2026-11-29): the reconciliation reply asked for the
+  binary's `RUST_LOG` path, deterministic `mcp_cancellation_bridge_closed`
+  coverage, direct `serve_closed` tests, and the 400-line splits. The
+  cancellation forwarder is extracted and unit-tested for both outcomes; the
+  test-only `repovec-mcpd-telemetry-probe` binary runs the production
+  subscriber and two process tests assert the events with
+  `RUST_LOG=repovec_mcpd=debug`; `streamable_http_production` now starts
+  `serve_closed`; `streamable_http_versions`, `streamable_http_limits`, and
+  `streamable_http_bdd/support` split the oversized files; the discover
+  snapshot moved to the versions binary; `server/tests.rs` became
+  `server/tests/mod.rs` with the telemetry tests in `server/tests/telemetry.rs`
+  to satisfy Whitaker's module limit. The closed BDD scenario retains the
+  observed backend-call counter. Final gates report 938 nextest cases (4
+  skipped) and 165 doctests.
 - Hosted CI repair (2026-11-29): the hosted `lint` job's workflow contract
   rejected the raised `global-timeout`. `nextest_budget_test.py` now derives
   the warm-up allowance sum from the configuration, requires the 42-minute

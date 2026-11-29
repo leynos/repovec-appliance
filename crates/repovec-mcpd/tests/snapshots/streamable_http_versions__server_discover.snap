@@ -1,5 +1,5 @@
 ---
-source: crates/repovec-mcpd/tests/streamable_http_endpoint.rs
+source: crates/repovec-mcpd/tests/streamable_http_versions.rs
 expression: body
 ---
 {

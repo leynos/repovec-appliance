@@ -5,11 +5,6 @@
 //! in its request and expected outcome. The chunked-body and denial cases keep
 //! their own tests because they observe more than a status.
 
-#![expect(
-    clippy::panic_in_result_fn,
-    reason = "test bodies and behavioural steps assert inside fallible functions"
-)]
-
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{
     application::Denial,
@@ -19,10 +14,8 @@ use repovec_mcpd_test_support::{
     HarnessResult,
     TestServer,
     at,
-    content_type,
     has_session_header,
     partition_support::{Post, modern_call_body, oversized_body, send_post},
-    raw::{post_chunked, raw_status},
     requests::{MODERN_VERSION, ModernCall, modern_call},
 };
 use reqwest::StatusCode;
@@ -337,20 +330,6 @@ async fn the_partition_status_contract_holds() -> HarnessResult<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_chunked_body_over_the_limit_is_refused() -> HarnessResult<()> {
-    let server = TestServer::start(FakeBackend::new(), AcceptingAdmission::new("alice")).await?;
-
-    let response = post_chunked(server.address(), &oversized_body()).await?;
-
-    assert_eq!(
-        raw_status(&response)?,
-        413,
-        "the body limit applies to chunked encoding too"
-    );
-    Ok(())
-}
-
 #[rstest]
 #[case::unauthorized(Denial::Unauthorized, StatusCode::UNAUTHORIZED)]
 #[case::forbidden(Denial::Forbidden, StatusCode::FORBIDDEN)]
@@ -382,23 +361,6 @@ async fn a_denial_returns_its_status_before_the_protocol(
     assert!(
         server.backend().calls().is_empty(),
         "a denied request must not reach the backend"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn closed_admission_refuses_an_oversized_body_before_reading_it() -> HarnessResult<()> {
-    let server = TestServer::start(FakeBackend::new(), DenyingAdmission::unavailable()).await?;
-    let response = send_post(&server, Post::bytes(MODERN_VERSION, oversized_body())).await?;
-
-    assert_eq!(
-        response.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
-        "admission answers before the body bound can return 413"
-    );
-    assert!(
-        content_type(&response).is_empty() || content_type(&response) == "text/plain",
-        "the denial response is not an MCP payload"
     );
     Ok(())
 }

@@ -1,27 +1,22 @@
 //! Production-gate tests for the shipped, closed composition.
 //!
-//! The shipped composition must answer 503 to every `/mcp` method before it
-//! reads a body. Sending an oversized body distinguishes a pre-body gate from
-//! an implementation that admits first and lets RMCP return 413.
+//! The tests start `serve_closed`, the entry point the production runtime
+//! calls, and require it to answer 503 to every `/mcp` method before it reads
+//! a body. Sending an oversized body distinguishes a pre-body gate from an
+//! implementation that admits first and lets RMCP return 413. The separate
+//! observed-backend counter assertion, proving admission never reaches the
+//! backend, lives in the closed `rstest-bdd` scenario.
 
 #![expect(
     clippy::panic_in_result_fn,
     reason = "test bodies and behavioural steps assert inside fallible functions"
 )]
 
-use std::{
-    net::SocketAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{net::SocketAddr, time::Duration};
 
 use pretty_assertions::assert_eq;
 use repovec_mcpd::{
-    application::ClosedAdmission,
-    composition::ClosedBackend,
+    composition::serve_closed,
     testing::{AcceptingAdmission, FakeBackend},
     transport::{Endpoint, ServeError, ServeSettings, serve},
 };
@@ -47,8 +42,6 @@ struct ClosedServer {
     shutdown: Option<oneshot::Sender<()>>,
     /// The serving task.
     task: Option<JoinHandle<Result<(), ServeError>>>,
-    /// Counts attempted calls on the closed backend.
-    calls: Arc<AtomicUsize>,
 }
 
 impl ClosedServer {
@@ -56,9 +49,7 @@ impl ClosedServer {
     async fn start() -> HarnessResult<Self> {
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (shutdown_sender, shutdown_receiver) = oneshot::channel();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let task = tokio::spawn(serve(
-            Endpoint::new(ClosedBackend::observed(calls.clone()), ClosedAdmission),
+        let task = tokio::spawn(serve_closed(
             ServeSettings::ephemeral(),
             wait_for_shutdown(shutdown_receiver),
             move |address| report_ready(ready_sender, address),
@@ -68,7 +59,6 @@ impl ClosedServer {
             address,
             shutdown: Some(shutdown_sender),
             task: Some(task),
-            calls,
         })
     }
 
@@ -129,11 +119,6 @@ async fn the_shipped_composition_refuses_an_oversized_body_before_reading_it() -
         StatusCode::SERVICE_UNAVAILABLE,
         "the production gate runs before the body bound"
     );
-    assert_eq!(
-        server.calls.load(Ordering::Relaxed),
-        0,
-        "the closed backend must not be called"
-    );
     server.stop().await?;
     Ok(())
 }
@@ -147,11 +132,6 @@ async fn the_shipped_composition_answers_before_the_body_arrives() -> HarnessRes
         raw_status(&response)?,
         503,
         "the denial must arrive without waiting for the declared body"
-    );
-    assert_eq!(
-        server.calls.load(Ordering::Relaxed),
-        0,
-        "the closed backend must not be called"
     );
     server.stop().await?;
     Ok(())
@@ -202,11 +182,6 @@ async fn the_shipped_composition_refuses_every_mcp_method() -> HarnessResult<()>
         call.text().await?,
         "unavailable",
         "the denial names the closed policy"
-    );
-    assert_eq!(
-        server.calls.load(Ordering::Relaxed),
-        0,
-        "the closed backend must not be called"
     );
     server.stop().await?;
     Ok(())

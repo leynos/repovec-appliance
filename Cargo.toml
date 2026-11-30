@@ -34,7 +34,7 @@ pretty_assertions = "1.4.1"
 proc-macro2 = "1.0.106"
 proptest = "1.11.0"
 qdrant-client = { version = "1.18.0", default-features = false }
-rstest = "0.28.0"
+rstest = "0.29.0"
 rstest-bdd = "0.5.0"
 rstest-bdd-macros = { version = "0.5.0", features = ["strict-compile-time-validation"] }
 serde = { version = "1.0.228", features = ["derive"] }

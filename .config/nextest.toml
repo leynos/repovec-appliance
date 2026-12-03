@@ -15,7 +15,7 @@ experimental = ["setup-scripts"]
 [profile.default]
 slow-timeout = { period = "180s", terminate-after = 1, grace-period = "5s" }
 # The whole run, setup scripts included (a script still running when it expires
-# is terminated). It sits above the three warm-up allowances below (1,860 s in
+# is terminated). It sits above the two warm-up allowances below (1,560 s in
 # all) and below the 45-minute `coverage` job, so nextest reports an overrun
 # itself and the job is not cancelled without a log. The allowances are sized
 # from PR #271's first coverage run: with no restored cache, the core fixture
@@ -43,20 +43,18 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 filter = 'test(=installation_token_field_and_accessor_stay_private)'
 slow-timeout = { period = "120s", terminate-after = 5 }
 
-# Tests that start a child cargo or rustc: the trybuild suite above and the
-# environment-policy lint UI test. They contend for the package-cache lock and
-# for build parallelism, so they run one at a time, each bounded by its own
-# allowance.
+# Tests that start a child cargo or rustc: the trybuild suites above. They
+# contend for the package-cache lock and for build parallelism, so they run one
+# at a time, each bounded by its own allowance.
 [test-groups.nested-cargo-builds]
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = 'binary(=compile_time) | binary(=environment_policy_lint_ui)'
+filter = 'binary(=compile_time)'
 test-group = "nested-cargo-builds"
 
 # Each of those tests compiles inside its own timed body: trybuild builds every
-# UI fixture as a crate of its own, and the lint test runs Clippy on a fixture
-# package. On a cold `target` directory, or a host whose shared compile pool is
+# UI fixture as a crate of its own. On a cold `target` directory, or a host whose shared compile pool is
 # queueing, the first run spends its whole allowance waiting for compile slots
 # and is killed with no failing assertion (#270). These scripts run each binary
 # once before any test starts, under an allowance of their own, so the timed
@@ -68,7 +66,7 @@ test-group = "nested-cargo-builds"
 # these tests warms only that test's build. A failing test in a warm-up makes the
 # script fail, and nextest then reports that test's own output rather than
 # running the tests it serves. Every command is `--frozen` (locked and offline).
-# The allowances sum to 1,860 s, which `global-timeout` stays above.
+# The allowances sum to 1,560 s, which `global-timeout` stays above.
 #
 # A new test that starts a nested build needs an entry in the override above and
 # a script and rule here.
@@ -80,10 +78,6 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 command = "cargo test --frozen --all-features -p repovecd --test compile_time"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
-[scripts.setup.warm-environment-policy-lint]
-command = "cargo test --frozen --all-features -p repovec-ci --test environment_policy_lint_ui"
-slow-timeout = { period = "60s", terminate-after = 5 }
-
 [[profile.default.scripts]]
 filter = 'binary_id(=repovec-core::compile_time)'
 setup = "warm-core-compile-time"
@@ -91,7 +85,3 @@ setup = "warm-core-compile-time"
 [[profile.default.scripts]]
 filter = 'binary_id(=repovecd::compile_time)'
 setup = "warm-daemon-compile-time"
-
-[[profile.default.scripts]]
-filter = 'binary_id(=repovec-ci::environment_policy_lint_ui)'
-setup = "warm-environment-policy-lint"

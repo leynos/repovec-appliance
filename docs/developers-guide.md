@@ -588,20 +588,21 @@ unconditional receiver. `coverage-warmup`, also on Ubicloud, compiles the
 pull-request lane's tests build-only (a build-only step is not a coverage lane
 to the contracts), so main's Ubicloud compiler cache stays warm.
 
-Tests that start a nested build (the `compile_time` trybuild drivers and the
-environment-policy lint test) are warmed by nextest setup scripts in
-`.config/nextest.toml`, one per binary, so a cold `target` directory or a busy
-compile pool is spent in a script that names itself instead of inside a timed
-test body (#270). A new test of that kind needs its own script and selector.
-The scripts run inside the profile's `global-timeout`, which is therefore sized
-above their allowances (31 minutes in all), and the `coverage` job's ceiling
-sits above that plus the workspace build. The trade-off: if every script used
-its whole allowance, the 35-minute global timeout would leave about four
-minutes for the tests themselves, whose own allowances run to 600 seconds. That
-is deliberate. The first cold coverage run measured the scripts at 476 s, 428 s
-and 69 s (about 16 minutes, with the timed tests then taking about a second
-each), so the allowances are the worst case and not the expectation, and a run
-that exhausts them is reported by nextest with the script named.
+Tests that start a nested build (the `compile_time` trybuild drivers) are
+warmed by nextest setup scripts in `.config/nextest.toml`, one per binary, so a
+cold `target` directory or a busy compile pool is spent in a script that names
+itself instead of inside a timed test body (#270). A new test of that kind
+needs its own script and selector. The scripts run inside the profile's
+`global-timeout`, which is therefore sized above their allowances (26 minutes
+in all), and the `coverage` job's ceiling sits above that plus the workspace
+build. The trade-off: if every script used its whole allowance, the 35-minute
+global timeout would leave about nine minutes for the tests themselves, whose
+own allowances run to 600 seconds. That is deliberate. The first cold coverage
+run (when a third script, since removed with the lint UI test, existed)
+measured the scripts at 476 s, 428 s and 69 s (about 16 minutes, with the timed
+tests then taking about a second each), so the allowances are the worst case
+and not the expectation, and a run that exhausts them is reported by nextest
+with the script named.
 
 The two lanes must select the same measurement, at the same pin, or the ratchet
 compares one thing with another. The contracts under `tests/workflow_contracts`
@@ -1436,12 +1437,12 @@ benchmark code is covered as well as production code.
 Process arguments are outside this policy. `std::env::args` and
 `std::env::args_os` remain available at executable entry points.
 
-Three tests in `repovec-ci` keep this from decaying.
-`environment_access_policy_contract` reads the checked-in configuration and
-fails if an entry, the deny, a crate's lint inheritance, or the lint gate's
-scope is removed. `environment_policy_lint_ui` runs Clippy over a fixture
-package that calls all seven methods and asserts each is reported with its
-remedy, so a configuration that parses but never fires is caught too.
+Two tests in `repovec-ci` keep this from decaying, and neither compiles
+anything. A third, which ran Clippy over a fixture package to prove the lint
+fires, was deleted under the user's ruling of 28 November 2026 (no compile time
+spent testing test infrastructure). `environment_access_policy_contract` reads
+the checked-in configuration and fails if an entry, the deny, a crate's lint
+inheritance, or the lint gate's scope is removed.
 `environment_policy_source_scan` parses every workspace source and rejects any
 that allows a protected lint, because a crate-level
 `#![allow(clippy::disallowed_methods)]` disarms the policy for a whole crate

@@ -598,10 +598,11 @@ in all), and the `coverage` job's ceiling sits above that plus the workspace
 build. The trade-off: if every script used its whole allowance, the 35-minute
 global timeout would leave about nine minutes for the tests themselves, whose
 own allowances run to 600 seconds. That is deliberate. The first cold coverage
-run measured the scripts at 476 s, 428 s and 69 s (about 16 minutes, with the
-timed tests then taking about a second each), so the allowances are the worst
-case and not the expectation, and a run that exhausts them is reported by
-nextest with the script named.
+run (when a third script, since removed with the lint UI test, existed)
+measured the scripts at 476 s, 428 s and 69 s (about 16 minutes, with the timed
+tests then taking about a second each), so the allowances are the worst case
+and not the expectation, and a run that exhausts them is reported by nextest
+with the script named.
 
 The two lanes must select the same measurement, at the same pin, or the ratchet
 compares one thing with another. The contracts under `tests/workflow_contracts`

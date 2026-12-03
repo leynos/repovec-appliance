@@ -14,7 +14,7 @@
 //! attribute in `repovec-ci`'s crate root and an unannotated
 //! `std::env::var("HOME")` beside it, `make lint` exited 0, the
 //! configuration contract passed all five tests, the Clippy fixture test
-//! passed, and the workflow contracts passed all fifteen.
+//! (since deleted) passed, and the workflow contracts passed all fifteen.
 //!
 //! `expect` is judged by scope, not exempted outright. An item-scoped
 //! `#[expect(..., reason = "...")]` is the sanctioned form, and it is

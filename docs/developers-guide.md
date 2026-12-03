@@ -35,9 +35,11 @@ spawn sets `CARGO_NET_OFFLINE=true` and needs nothing from the network.
 
 In CI, `ci.yml` and `coverage-main.yml` run `cargo fetch --locked` as an
 unconditional step before the test and coverage steps, with no `|| true`.
-`make test` does not fetch: its recipe must stay one runner command, which the
-workflow contracts hold. Run `cargo fetch --locked` yourself before a direct or
-offline run.
+`make test` has no fetch of its own: its recipe must stay one runner command,
+which the workflow contracts hold. The nested-build warm-up targets it depends
+on (`make prepare-nested-builds`) each run `cargo fetch --locked` before they
+build `--frozen`, so a `make test` has fetched by the time any test starts. Run
+`cargo fetch --locked` yourself before a direct or offline `cargo` run.
 
 The estate lint rule `nested-cargo-offline-tests` checks the CI steps and the
 spawn.

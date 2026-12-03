@@ -601,16 +601,17 @@ warmed by nextest setup scripts in `.config/nextest.toml`, one per binary, so a
 cold `target` directory or a busy compile pool is spent in a script that names
 itself instead of inside a timed test body (#270). A new test of that kind
 needs its own script and selector. The scripts run inside the profile's
-`global-timeout`, which is therefore sized above their allowances (26 minutes
+`global-timeout`, which is therefore sized above their allowances (36 minutes
 in all), and the `coverage` job's ceiling sits above that plus the workspace
-build. The trade-off: if every script used its whole allowance, the 35-minute
-global timeout would leave about nine minutes for the tests themselves, whose
+build. The trade-off: if every script used its whole allowance, the 42-minute
+global timeout would leave about six minutes for the tests themselves, whose
 own allowances run to 600 seconds. That is deliberate. The first cold coverage
 run (when a third script, since removed with the lint UI test, existed)
 measured the scripts at 476 s, 428 s and 69 s (about 16 minutes, with the timed
-tests then taking about a second each), so the allowances are the worst case
-and not the expectation, and a run that exhausts them is reported by nextest
-with the script named.
+tests then taking about a second each); the mcpd script was added later with
+the same 10-minute allowance as the daemon driver and has not yet had a cold
+measurement. So the allowances are the worst case and not the expectation, and
+a run that exhausts them is reported by nextest with the script named.
 
 The two lanes must select the same measurement, at the same pin, or the ratchet
 compares one thing with another. The contracts under `tests/workflow_contracts`
@@ -1770,6 +1771,94 @@ formal model would restate the implementation instead of proving the deployed
 composition. Revisit a Verus or Kani milestone only if a pure policy kernel
 with nontrivial arithmetic or invariants is introduced here, such as a
 reconciliation planner.
+
+## 10. MCP daemon adapters
+
+`repovec-mcpd` separates the MCP protocol adapter from its application ports;
+[the architecture note](repovec-mcpd-architecture.md) records the module
+ownership and reuse rules. The following conventions apply when changing it.
+
+### 10.1 Ports and transport types
+
+`application` owns `Admission`, `ToolBackend`, `Caller`, `CallContext`, and
+`RequestHead`. HTTP, Tower, and Axum types stay in `server` and `transport`.
+RMCP's protocol model types are the shared MCP vocabulary and may cross the
+port boundary; do not add a second tool model only to translate it back.
+
+`ToolBackend` returns `impl Future + Send` from both methods because RMCP
+requires a `Send` handler future. Keep the `Send` bound when changing the port;
+an `async fn` trait method alone is not enough.
+
+The production dependency is `rmcp` with a caret requirement of `3.11.0`,
+resolved to `3.12.0`, and only its `server` and
+`transport-streamable-http-server` features. `axum` provides the router and
+listener. RMCP's `client` and `transport-streamable-http-client-reqwest`
+features are dev-dependencies for the interoperability smoke and must not be
+added to the shipped dependency set.
+
+### 10.2 Admission before the body
+
+Admission runs as Axum middleware in front of the RMCP service, so a denial is
+answered without reading the request body. The shipped `ClosedAdmission`
+returns 503 for every `/mcp` method; an injected policy returns 401, 403, or
+503 through its `Denial`. The middleware inserts the admitted `Caller` into the
+request extensions, and RMCP forwards the HTTP request parts to the handler.
+
+A handler request without a `Caller` must be refused as an internal error, not
+served anonymously. Do not add a configuration switch that changes the shipped
+policy: authentication and Origin policy arrive through their own roadmap items.
+
+### 10.3 Test injection convention
+
+Integration tests use the test-only `repovec-mcpd-test-support` crate. It
+enables `repovec-mcpd`'s `test-support` feature and injects an admitting policy
+and a `FakeBackend` into the real `serve` function on an ephemeral loopback
+port. Its fallible helpers return `HarnessError`, so a test propagates a setup
+or wire failure with `?` instead of the harness panicking. Requests use
+`reqwest`, not RMCP's client, so a shared client-and-server defect cannot
+cancel itself out. A chunked-body case writes HTTP/1.1 framing over a raw TCP
+connection because `reqwest` cannot send a chunked body without another
+dependency. `streamable_http_interop.rs` is the complementary smoke: RMCP's own
+client completes one call in each of its `Discover` and `Initialize` lifecycles.
+
+Prefer a `TestServer`-style harness that reports its bound address through a
+readiness callback and shuts down through a oneshot channel. Assert observable
+status, media type, headers, and body; use `insta` snapshots for stable wire
+bodies and `rstest-bdd` for policy scenarios. Do not read the process
+environment or mutate the working directory in these tests.
+
+### 10.4 Telemetry collection
+
+The binary installs `tracing_subscriber::fmt::init()`, which honours `RUST_LOG`
+through the workspace's `env-filter` feature. Run the daemon with
+`RUST_LOG=repovec_mcpd=debug` to collect the endpoint's operational events; the
+default `info` level omits them. The bounded events are:
+
+- `mcp_progress_dropped` with `has_token = false`, emitted when a backend
+  reports progress for a request that supplied no progress token;
+- `mcp_cancellation_propagated` with `cancelled = true` and
+  `delivered = true`, emitted when client cancellation reaches the request's
+  backend context; and
+- `mcp_cancellation_bridge_closed` with `cancelled = true` and
+  `delivered = false`, emitted when the request ended before cancellation
+  fired; and
+- `mcp_admission_denied` with the denial status and category.
+
+The admission span and event map the client's method to a fixed class (`GET`,
+`POST`, `DELETE`, or `OTHER`) and the path to `/mcp` or `other`; the raw method
+token never enters telemetry. A failed progress delivery logs
+`error_category = "progress_delivery"` without RMCP's transport error text.
+
+`endpoint_events_report_progress_and_cancellation` exercises the progress and
+propagated events through `repovec_test_helpers::capture_logs`, which installs
+a TRACE-level formatting subscriber for the test's thread; `server::tests`
+covers both cancellation outcomes, including the closed bridge, directly. The
+test-only `repovec-mcpd-telemetry-probe` binary (built only with
+`test-support`) installs the production subscriber, and
+`streamable_http_telemetry_process` runs it with `RUST_LOG=repovec_mcpd=debug`
+to prove an operator's collection path. Assert the event names and their
+bounded fields there; do not add tool names, request identifiers, parameterized
+paths, or raw error text to these events or to their span fields.
 
 ## YAML lint
 

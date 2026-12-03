@@ -1,0 +1,10 @@
+error[E0624]: associated function `admitted` is private
+ --> tests/ui/caller_admitted_is_private.rs:4:54
+  |
+4 |     let _caller = repovec_mcpd::application::Caller::admitted("alice");
+  |                                                      ^^^^^^^^ private associated function
+  |
+ ::: src/application/caller.rs
+  |
+  |     pub(crate) fn admitted(subject: impl Into<String>) -> Self {
+  |     ---------------------------------------------------------- private associated function defined here

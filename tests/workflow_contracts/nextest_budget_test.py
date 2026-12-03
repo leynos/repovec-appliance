@@ -45,23 +45,32 @@ import pytest
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / ".config" / "nextest.toml"
 
-#: The ``trybuild`` drivers the per-test overrides exist for.
+#: The compile-time drivers the per-test overrides exist for.
 COMPILE_TIME_TESTS = (
     "opaque_secrets_and_observer_bounds_fail_to_compile",
     "installation_token_field_and_accessor_stay_private",
+    "callers_cannot_be_forged_outside_admission",
+    "for_test_is_unavailable_without_test_support",
 )
 
 #: Nextest's default: 60 s per period, terminated after three periods.
 DEFAULT_BUDGET_SECONDS = 180.0
 
+#: The `coverage` job's `timeout-minutes`, which the profile ceiling sits below.
+COVERAGE_JOB_CEILING_MINUTES = 45.0
+
 #: Duration suffixes nextest accepts, in seconds.
 DURATION_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
 
 
+def _config() -> dict[str, object]:
+    """Return the whole checked-in nextest configuration."""
+    return tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
 def _profile() -> dict[str, object]:
     """Return the default profile's table from the checked-in config."""
-    config = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    return config["profile"]["default"]
+    return typ.cast("dict[str, object]", _config()["profile"]["default"])
 
 
 def _overrides() -> list[dict[str, object]]:
@@ -93,13 +102,39 @@ def _compile_time_overrides(test_name: str) -> list[dict[str, object]]:
     ]
 
 
+def _warm_up_allowances_seconds() -> float:
+    """Return the total seconds every setup script may spend before its test."""
+    scripts = _profile().get("scripts", [])
+    assert isinstance(scripts, list), f"scripts should be a list: {scripts!r}"
+    setup_tables = _config().get("scripts", {})
+    assert isinstance(setup_tables, dict), (
+        f"scripts should be a table: {setup_tables!r}"
+    )
+    setups = setup_tables.get("setup", {})
+    assert isinstance(setups, dict), f"setup should be a table: {setups!r}"
+
+    total = 0.0
+    for entry in scripts:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("setup")
+        if name not in setups:
+            continue
+        table = setups[name]
+        assert isinstance(table, dict), f"{name} should be a table: {table!r}"
+        total += _budget(table)
+    return total
+
+
 def test_the_profile_keeps_the_coverage_action_budgets() -> None:
     """Scenario: this file exists, so the coverage action writes none of its own.
 
     Invariant: the profile restates the action's slow-timeout and sets a global
     timeout, so a stalled test is still terminated and the whole run still has
     a ceiling instead of falling back to nextest's unset defaults. The ceiling
-    is 35 minutes, above the warm-up scripts' allowances, which run inside it.
+    sits above every warm-up allowance, which run inside it, and below the
+    `coverage` job's own ceiling, so an overrun is reported by nextest rather
+    than cancelled without a log.
     """
     profile = _profile()
 
@@ -108,8 +143,16 @@ def test_the_profile_keeps_the_coverage_action_budgets() -> None:
         "terminate-after": 1,
         "grace-period": "5s",
     }, f"the coverage action's slow-timeout is not restated: {profile!r}"
-    assert profile.get("global-timeout") == "35m", (
-        f"the profile's global-timeout is not the one set for the warm-up scripts: {profile!r}"
+
+    ceiling = _seconds(str(profile.get("global-timeout", "")))
+    allowances = _warm_up_allowances_seconds()
+    assert ceiling > allowances, (
+        f"the global-timeout of {ceiling} s does not exceed the warm-up "
+        f"allowances of {allowances} s, so a warm-up can outlive the run"
+    )
+    assert ceiling < COVERAGE_JOB_CEILING_MINUTES * 60.0, (
+        f"the global-timeout of {ceiling} s is not below the coverage job's "
+        f"{COVERAGE_JOB_CEILING_MINUTES}-minute ceiling"
     )
 
 

@@ -1,0 +1,18 @@
+---
+source: crates/repovec-mcpd/tests/streamable_http_endpoint.rs
+expression: body
+---
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "caller=alice;tool=echo",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}

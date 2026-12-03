@@ -597,21 +597,19 @@ pull-request lane's tests build-only (a build-only step is not a coverage lane
 to the contracts), so main's Ubicloud compiler cache stays warm.
 
 Tests that start a nested build (the `compile_time` trybuild drivers) are
-warmed by nextest setup scripts in `.config/nextest.toml`, one per binary, so a
-cold `target` directory or a busy compile pool is spent in a script that names
-itself instead of inside a timed test body (#270). A new test of that kind
-needs its own script and selector. The scripts run inside the profile's
-`global-timeout`, which is therefore sized above their allowances (36 minutes
-in all), and the `coverage` job's ceiling sits above that plus the workspace
-build. The trade-off: if every script used its whole allowance, the 42-minute
-global timeout would leave about six minutes for the tests themselves, whose
-own allowances run to 600 seconds. That is deliberate. The first cold coverage
-run (when a third script, since removed with the lint UI test, existed)
-measured the scripts at 476 s, 428 s and 69 s (about 16 minutes, with the timed
-tests then taking about a second each); the mcpd script was added later with
-the same 10-minute allowance as the daemon driver and has not yet had a cold
-measurement. So the allowances are the worst case and not the expectation, and
-a run that exhausts them is reported by nextest with the script named.
+warmed by `make prepare-nested-builds`, one target per binary, with no
+wall-clock cap, so a cold `target` directory or a busy compile pool is spent in
+a step that names itself instead of inside a timed test body or a kill timer
+(#270). `make test` depends on the target and sets `NESTED_BUILDS_PREPARED`. A
+coverage or direct `cargo nextest run` reaches the matching setup script in
+`.config/nextest.toml`, which delegates to the same target with
+`NESTED_WARMUP_INHERIT=1` (so the warm-up builds under exactly the caller's
+`RUSTFLAGS`) and carries no `terminate-after`. A new test of that kind needs
+its own Make target, script and selector. The delegated warm-up runs inside the
+profile's 42-minute `global-timeout`, which sits below the `coverage` job's
+45-minute ceiling: that is the remaining limit, and `make test` is not exposed
+to it. The first cold coverage run measured the warm-ups at 476 s, 428 s and 69
+s (about 16 minutes, with the timed tests then taking about a second each).
 
 The two lanes must select the same measurement, at the same pin, or the ratchet
 compares one thing with another. The contracts under `tests/workflow_contracts`

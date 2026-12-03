@@ -102,39 +102,14 @@ def _compile_time_overrides(test_name: str) -> list[dict[str, object]]:
     ]
 
 
-def _warm_up_allowances_seconds() -> float:
-    """Return the total seconds every setup script may spend before its test."""
-    scripts = _profile().get("scripts", [])
-    assert isinstance(scripts, list), f"scripts should be a list: {scripts!r}"
-    setup_tables = _config().get("scripts", {})
-    assert isinstance(setup_tables, dict), (
-        f"scripts should be a table: {setup_tables!r}"
-    )
-    setups = setup_tables.get("setup", {})
-    assert isinstance(setups, dict), f"setup should be a table: {setups!r}"
-
-    total = 0.0
-    for entry in scripts:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("setup")
-        if name not in setups:
-            continue
-        table = setups[name]
-        assert isinstance(table, dict), f"{name} should be a table: {table!r}"
-        total += _budget(table)
-    return total
-
-
 def test_the_profile_keeps_the_coverage_action_budgets() -> None:
     """Scenario: this file exists, so the coverage action writes none of its own.
 
     Invariant: the profile restates the action's slow-timeout and sets a global
     timeout, so a stalled test is still terminated and the whole run still has
     a ceiling instead of falling back to nextest's unset defaults. The ceiling
-    sits above every warm-up allowance, which run inside it, and below the
-    `coverage` job's own ceiling, so an overrun is reported by nextest rather
-    than cancelled without a log.
+    sits below the `coverage` job's own ceiling, so an overrun is reported by
+    nextest rather than cancelled without a log.
     """
     profile = _profile()
 
@@ -145,11 +120,6 @@ def test_the_profile_keeps_the_coverage_action_budgets() -> None:
     }, f"the coverage action's slow-timeout is not restated: {profile!r}"
 
     ceiling = _seconds(str(profile.get("global-timeout", "")))
-    allowances = _warm_up_allowances_seconds()
-    assert ceiling > allowances, (
-        f"the global-timeout of {ceiling} s does not exceed the warm-up "
-        f"allowances of {allowances} s, so a warm-up can outlive the run"
-    )
     assert ceiling < COVERAGE_JOB_CEILING_MINUTES * 60.0, (
         f"the global-timeout of {ceiling} s is not below the coverage job's "
         f"{COVERAGE_JOB_CEILING_MINUTES}-minute ceiling"

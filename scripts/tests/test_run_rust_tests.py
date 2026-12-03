@@ -16,9 +16,12 @@ differ only in what ran.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from plumbum import local
@@ -28,6 +31,24 @@ from run_rust_tests import Gate, GateOptions, count_passed, main, plan_gates
 
 #: The only question the runner asks before planning any gate.
 NEXTEST_PROBE = ["nextest", "--version"]
+
+#: The runner under test, exercised through a real process by the
+#: end-to-end tests below.
+RUNNER = Path(__file__).resolve().parents[1] / "run_rust_tests.py"
+
+#: A Cargo stand-in for those tests. It answers the two questions the
+#: runner asks and reports whatever harness summary the test dictates, so
+#: the process boundary is real while the compile is not.
+CARGO_STUB = """#!/bin/sh
+case "$1" in
+    nextest) exit 0 ;;
+    test)
+        printf '%s\\n' "$STUB_DOCTEST_OUTPUT"
+        exit "${STUB_DOCTEST_EXIT:-0}"
+        ;;
+esac
+exit 0
+"""
 
 
 @dataclass
@@ -312,3 +333,62 @@ def test_empty_flag_strings_contribute_no_arguments(flags: str | None) -> None:
     one that Cargo would reject.
     """
     assert run_rust_tests.split_flags(flags) == []
+
+
+def run_runner(
+    tmp_path: Path, *, doctest_output: str, doctest_exit: int = 0
+) -> subprocess.CompletedProcess[str]:
+    """Run the real runner in a child process with a Cargo stub first on PATH.
+
+    The stub answers the nextest probe and the unit-test gate with success and
+    reports ``doctest_output`` for the doctest gate, so the test observes the
+    same exit status and messages a developer would see without compiling
+    anything. The child inherits this interpreter, whose environment already
+    provides the runner's dependencies.
+    """
+    stub = tmp_path / "cargo"
+    stub.write_text(CARGO_STUB, encoding="utf-8")
+    stub.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join([str(tmp_path), env.get("PATH", "")])
+    env["STUB_DOCTEST_OUTPUT"] = doctest_output
+    env["STUB_DOCTEST_EXIT"] = str(doctest_exit)
+    return subprocess.run(
+        [sys.executable, str(RUNNER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_runner_process_rejects_an_empty_doctest_collection(
+    tmp_path: Path,
+) -> None:
+    """Scenario: the script runs as a process and Cargo collects no doctests.
+
+    Invariant: the process exits 1 and names the gate on standard error. The
+    in-process tests assert the same behaviour against a double; this one
+    proves the entry point, argument parsing and output capture together.
+    """
+    result = run_runner(tmp_path, doctest_output="test result: ok. 0 passed; 0 failed")
+
+    assert result.returncode == 1
+    assert "the doctests gate ran no tests" in result.stderr
+
+
+def test_the_runner_process_accepts_summaries_across_binaries(
+    tmp_path: Path,
+) -> None:
+    """Scenario: the first doctest binary is empty and a later one is not.
+
+    Invariant: the process exits 0 and replays the captured summaries, so an
+    empty binary does not cause a rejection while the count comes from the
+    workspace total.
+    """
+    output = "test result: ok. 0 passed; 0 failed\ntest result: ok. 3 passed; 0 failed"
+
+    result = run_runner(tmp_path, doctest_output=output)
+
+    assert result.returncode == 0
+    assert "test result: ok. 3 passed" in result.stdout

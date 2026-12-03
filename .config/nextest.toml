@@ -5,7 +5,7 @@
 # resolved path is absent, and leaves an existing file alone. Because this file
 # exists, the defaults it would have supplied are restated here, so the coverage
 # lane keeps its 180 s termination policy and a ceiling on the run (42 minutes
-# here, since the warm-up scripts below run inside it) instead of falling back
+# here, since a delegated warm-up below runs inside it) instead of falling back
 # to nextest's 60 s period with no global timeout.
 #
 # Setup scripts are experimental in the nextest versions the coverage action may
@@ -15,11 +15,9 @@ experimental = ["setup-scripts"]
 [profile.default]
 slow-timeout = { period = "180s", terminate-after = 1, grace-period = "5s" }
 # The whole run, setup scripts included (a script still running when it expires
-# is terminated). It sits above the three warm-up allowances below (2,160 s in
-# all) and below the 45-minute `coverage` job, so nextest reports an overrun
-# itself and the job is not cancelled without a log. The allowances are sized
-# from PR #271's first coverage run: with no restored cache, the core fixture
-# build alone was still compiling at its earlier 480 s allowance.
+# is terminated). It sits below the 45-minute `coverage` job, so nextest reports
+# an overrun itself and the job is not cancelled without a log. It is the only
+# time limit on a delegated warm-up: the scripts below carry none of their own.
 global-timeout = "42m"
 
 # The `compile_time` binaries drive `trybuild`, which compiles each UI fixture
@@ -64,31 +62,33 @@ test-group = "nested-cargo-builds"
 # Each of those tests compiles inside its own timed body: trybuild builds every
 # UI fixture as a crate of its own. On a cold `target` directory, or a host whose shared compile pool is
 # queueing, the first run spends its whole allowance waiting for compile slots
-# and is killed with no failing assertion (#270). These scripts run each binary
-# once before any test starts, under an allowance of their own, so the timed
-# bodies find the generated projects built: trybuild keeps its project under
-# `target/tests/trybuild/<package>` and reuses it while the flags match, and the
-# scripts take the same `RUSTFLAGS` and `--all-features` as the gate.
+# and is killed with no failing assertion (#270). `make prepare-nested-builds`
+# runs each binary once before any test starts, with no wall-clock cap, so the
+# timed bodies find the generated projects built: trybuild keeps its project
+# under `target/tests/trybuild/<package>` and reuses it while the flags match,
+# and `make test` runs the targets first (it sets `NESTED_BUILDS_PREPARED`).
+# A kill timer on that wait cancels the run with no test executed, so none of
+# these scripts carries one.
 #
-# One script per binary, selected by `binary_id`, so a run that selects one of
-# these tests warms only that test's build. A failing test in a warm-up makes the
-# script fail, and nextest then reports that test's own output rather than
-# running the tests it serves. Every command is `--frozen` (locked and offline).
-# The allowances sum to 2,160 s, which `global-timeout` stays above.
+# These scripts only cover a direct or coverage `cargo nextest run`: each
+# delegates to its target with `NESTED_WARMUP_INHERIT=1`, so the warm-up builds
+# under exactly the caller's `RUSTFLAGS`, unless `make test` has already done
+# the work. One script per binary, selected by `binary_id`, so a run that selects
+# one of these tests warms only that test's build. A failing warm-up fails the
+# script, and nextest then reports that test's own output rather than running
+# the tests it serves. A delegated warm-up still runs inside `global-timeout`,
+# and that is the remaining limit: `make test` is not exposed to it.
 #
-# A new test that starts a nested build needs an entry in the override above and
-# a script and rule here.
+# A new test that starts a nested build needs an entry in the override above, a
+# Make target, and a script and rule here.
 [scripts.setup.warm-core-compile-time]
-command = "cargo test --frozen --all-features -p repovec-core --test compile_time"
-slow-timeout = { period = "120s", terminate-after = 8 }
+command = ["sh", "-c", "[ -n \"$NESTED_BUILDS_PREPARED\" ] || exec make prepare-core-compile-time NESTED_WARMUP_INHERIT=1"]
 
 [scripts.setup.warm-daemon-compile-time]
-command = "cargo test --frozen --all-features -p repovecd --test compile_time"
-slow-timeout = { period = "120s", terminate-after = 5 }
+command = ["sh", "-c", "[ -n \"$NESTED_BUILDS_PREPARED\" ] || exec make prepare-daemon-compile-time NESTED_WARMUP_INHERIT=1"]
 
 [scripts.setup.warm-mcpd-compile-time]
-command = "cargo test --frozen --all-features -p repovec-mcpd --test compile_time"
-slow-timeout = { period = "120s", terminate-after = 5 }
+command = ["sh", "-c", "[ -n \"$NESTED_BUILDS_PREPARED\" ] || exec make prepare-mcpd-compile-time NESTED_WARMUP_INHERIT=1"]
 
 [[profile.default.scripts]]
 filter = 'binary_id(=repovec-core::compile_time)'

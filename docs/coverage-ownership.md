@@ -76,17 +76,25 @@ the exactness of the selection. Skipping the driver in the coverage lane would
 be simpler and wrong: it is the only check that the opaque capability wrappers
 stay opaque.
 
-The fixture build is also paid for outside the timed test. A nextest setup
-script per nested-build binary (`warm-core-compile-time`,
+The fixture build is also paid for outside the timed test, and outside any kill
+timer. `make prepare-nested-builds` (one target per binary:
+`prepare-core-compile-time`, `prepare-daemon-compile-time` and
+`prepare-mcpd-compile-time`) runs each binary once, with no wall-clock cap, and
+`make test` depends on it, so a cold `target` directory or a busy shared
+compile pool is spent there and not in the test's 10-minute allowance (#270). A
+kill timer on the wait for a compile slot cancels a whole run with no test
+executed, which is why the nextest setup scripts (`warm-core-compile-time`,
 `warm-daemon-compile-time` and `warm-mcpd-compile-time` in
-`.config/nextest.toml`) runs that binary once before any test starts, under its
-own allowance, so a cold `target` directory or a busy shared compile pool is
-spent in the script and not in the test's 10-minute allowance (#270). The
-profile's `global-timeout` is 42 minutes because those scripts run inside it
-(their allowances sum to 36 minutes), and the `coverage` job's
-`timeout-minutes` is 45 to leave room for the workspace build before them.
-`nextest_budget_test.py` derives the allowance sum from the configuration, so
-the ceiling must be re-sized once the combined allowances reach or exceed it.
+`.config/nextest.toml`) no longer carry `terminate-after`. They delegate to the
+same targets with `NESTED_WARMUP_INHERIT=1`, so a coverage run, which reaches
+nextest without `make test`, warms under exactly its own `RUSTFLAGS`. That run
+still pays for the delegated warm-up inside the profile's 42-minute
+`global-timeout`, and inside the coverage action's `cargo-wait-timeout`
+watchdog, which covers the whole `cargo llvm-cov nextest` run (1,800 s by
+default; neither coverage workflow overrides it) and so bites first. That is
+the remaining limit; the `coverage` job's `timeout-minutes` is 45 to leave room
+for the workspace build before it. `nextest_budget_test.py` holds that the
+ceiling stays below the job's.
 
 Evidence limits, recorded so that no later reader mistakes a skipped step for
 proof:

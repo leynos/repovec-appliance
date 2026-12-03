@@ -1,4 +1,4 @@
-.PHONY: help all clean test build release lint lint-clippy lint-whitaker whitaker-lint typecheck fmt check-fmt markdownlint docs docs-lint docs-check ensure-cargo nixie spelling build-docs-gate-helper validate-systemd integration-test integration-command-test test-workflow-contracts script-test install-build-tools check-build-tools _check-python _check-integration-prereqs _check-command-test-prereqs interrogate
+.PHONY: help all clean test prepare-nested-builds prepare-core-compile-time prepare-daemon-compile-time prepare-mcpd-compile-time build release lint lint-clippy lint-whitaker whitaker-lint typecheck fmt check-fmt markdownlint docs docs-lint docs-check ensure-cargo nixie spelling build-docs-gate-helper validate-systemd integration-test integration-command-test test-workflow-contracts script-test install-build-tools check-build-tools _check-python _check-integration-prereqs _check-command-test-prereqs interrogate
 
 
 CARGO ?= $(or $(shell command -v cargo 2>/dev/null),$(HOME)/.cargo/bin/cargo)
@@ -163,8 +163,37 @@ all: check-fmt lint test spelling ## Perform a comprehensive check of code and p
 clean: ensure-cargo ## Remove build artefacts
 	$(CARGO) clean
 
-test: ensure-cargo check-build-tools script-test ## Run tests with warnings treated as errors
-	$(RUST_TEST_RUNNER) --cargo="$(CARGO)" --rust-flags=$(call shell_quote,$(GATE_RUSTFLAG_VALUE)) --test-flags="$(TEST_FLAGS)" --doctest-flags="$(DOCTEST_FLAGS)" --build-jobs="$(BUILD_JOBS)"
+# Pay for the nested fixture builds that three `compile_time` binaries start
+# inside their own timed bodies, with no wall-clock cap: on a saturated host the
+# wait for a compile slot can outlast any fixed allowance, and the CI job
+# ceiling bounds the run instead. `make test` builds with the gate's flags added
+# to any inherited `RUSTFLAGS`; a nextest setup script that delegates here for a
+# direct or coverage run passes `NESTED_WARMUP_INHERIT=1`, so the warm-up builds
+# under exactly the caller's environment (an unset `RUSTFLAGS` stays unset and
+# `.cargo/config.toml` applies). Each target fetches first and builds
+# `--frozen`. A failing warm-up fails with its own error.
+# Only a command-line setting counts, and only when every goal is a `prepare-*`
+# target (what the setup scripts run), so neither an exported variable nor
+# `make test NESTED_WARMUP_INHERIT=1` can switch `make test` off the gate's
+# flags.
+WARMUP_ENV = $(if $(and $(filter command line,$(origin NESTED_WARMUP_INHERIT)),$(NESTED_WARMUP_INHERIT),$(if $(filter-out prepare-%,$(MAKECMDGOALS)),,1)),,$(GATE_RUSTFLAGS))
+
+prepare-core-compile-time: ## Warm the trybuild fixtures of the repovec-core compile_time test
+	$(CARGO) fetch --locked
+	$(WARMUP_ENV) $(CARGO) test --frozen --all-features -p repovec-core --test compile_time $(BUILD_JOBS)
+
+prepare-daemon-compile-time: ## Warm the trybuild fixtures of the repovecd compile_time test
+	$(CARGO) fetch --locked
+	$(WARMUP_ENV) $(CARGO) test --frozen --all-features -p repovecd --test compile_time $(BUILD_JOBS)
+
+prepare-mcpd-compile-time: ## Warm the trybuild fixtures of the repovec-mcpd compile_time test
+	$(CARGO) fetch --locked
+	$(WARMUP_ENV) $(CARGO) test --frozen --all-features -p repovec-mcpd --test compile_time $(BUILD_JOBS)
+
+prepare-nested-builds: prepare-core-compile-time prepare-daemon-compile-time prepare-mcpd-compile-time ## Warm every nested build the tests start
+
+test: ensure-cargo check-build-tools script-test prepare-nested-builds ## Run tests with warnings treated as errors
+	NESTED_BUILDS_PREPARED=1 $(RUST_TEST_RUNNER) --cargo="$(CARGO)" --rust-flags=$(call shell_quote,$(GATE_RUSTFLAG_VALUE)) --test-flags="$(TEST_FLAGS)" --doctest-flags="$(DOCTEST_FLAGS)" --build-jobs="$(BUILD_JOBS)"
 
 # Interrogate measures docstring presence over every Python file the repository
 # owns. Add a new Python directory to INTERROGATE_TARGETS. No `--python` pin: a

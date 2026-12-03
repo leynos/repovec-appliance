@@ -172,7 +172,9 @@ clean: ensure-cargo ## Remove build artefacts
 # under exactly the caller's environment (an unset `RUSTFLAGS` stays unset and
 # `.cargo/config.toml` applies). Each target fetches first and builds
 # `--frozen`. A failing warm-up fails with its own error.
-WARMUP_ENV = $(if $(NESTED_WARMUP_INHERIT),,$(GATE_RUSTFLAGS))
+# Only a command-line setting counts, so an exported variable in the caller's
+# environment cannot switch `make test` off the gate's flags.
+WARMUP_ENV = $(if $(and $(filter command line,$(origin NESTED_WARMUP_INHERIT)),$(NESTED_WARMUP_INHERIT)),,$(GATE_RUSTFLAGS))
 
 prepare-core-compile-time: ## Warm the trybuild fixtures of the repovec-core compile_time test
 	$(CARGO) fetch --locked
@@ -188,9 +190,6 @@ prepare-mcpd-compile-time: ## Warm the trybuild fixtures of the repovec-mcpd com
 
 prepare-nested-builds: prepare-core-compile-time prepare-daemon-compile-time prepare-mcpd-compile-time ## Warm every nested build the tests start
 
-# `make test` always warms under its own flags, whatever the caller's
-# environment says: only a delegated nextest setup script inherits the caller's.
-test: override NESTED_WARMUP_INHERIT :=
 test: ensure-cargo check-build-tools script-test prepare-nested-builds ## Run tests with warnings treated as errors
 	NESTED_BUILDS_PREPARED=1 $(RUST_TEST_RUNNER) --cargo="$(CARGO)" --rust-flags=$(call shell_quote,$(GATE_RUSTFLAG_VALUE)) --test-flags="$(TEST_FLAGS)" --doctest-flags="$(DOCTEST_FLAGS)" --build-jobs="$(BUILD_JOBS)"
 

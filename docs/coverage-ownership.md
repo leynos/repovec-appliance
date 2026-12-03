@@ -89,9 +89,12 @@ executed, which is why the nextest setup scripts (`warm-core-compile-time`,
 same targets with `NESTED_WARMUP_INHERIT=1`, so a coverage run, which reaches
 nextest without `make test`, warms under exactly its own `RUSTFLAGS`. That run
 still pays for the delegated warm-up inside the profile's 42-minute
-`global-timeout`, which is the remaining limit; the `coverage` job's
-`timeout-minutes` is 45 to leave room for the workspace build before it.
-`nextest_budget_test.py` holds that the ceiling stays below the job's.
+`global-timeout`, and inside the coverage action's `cargo-wait-timeout`
+watchdog, which covers the whole `cargo llvm-cov nextest` run (1,800 s by
+default; neither coverage workflow overrides it) and so bites first. That is
+the remaining limit; the `coverage` job's `timeout-minutes` is 45 to leave room
+for the workspace build before it. `nextest_budget_test.py` holds that the
+ceiling stays below the job's.
 
 Evidence limits, recorded so that no later reader mistakes a skipped step for
 proof:

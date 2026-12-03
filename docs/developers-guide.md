@@ -38,7 +38,8 @@ unconditional step before the test and coverage steps, with no `|| true`.
 `make test` has no fetch of its own: its recipe must stay one runner command,
 which the workflow contracts hold. The nested-build warm-up targets it depends
 on (`make prepare-nested-builds`) each run `cargo fetch --locked` before they
-build `--frozen`, so a `make test` has fetched by the time any test starts. Run
+build `--frozen`, so the Rust tests that `make test` runs start after the fetch
+(`script-test` runs first, so its Python tests run before it). Run
 `cargo fetch --locked` yourself before a direct or offline `cargo` run.
 
 The estate lint rule `nested-cargo-offline-tests` checks the CI steps and the
@@ -609,9 +610,13 @@ coverage or direct `cargo nextest run` reaches the matching setup script in
 `RUSTFLAGS`) and carries no `terminate-after`. A new test of that kind needs
 its own Make target, script and selector. The delegated warm-up runs inside the
 profile's 42-minute `global-timeout`, which sits below the `coverage` job's
-45-minute ceiling: that is the remaining limit, and `make test` is not exposed
-to it. The first cold coverage run measured the warm-ups at 476 s, 428 s and 69
-s (about 16 minutes, with the timed tests then taking about a second each).
+45-minute ceiling. The coverage action's `cargo-wait-timeout` watchdog (1,800 s
+by default, and neither coverage workflow overrides it) covers the whole
+`cargo llvm-cov nextest` run, workspace build and delegated warm-up included,
+so it is the limit that bites first. That is the remaining limit, and
+`make test` is not exposed to it. The first cold coverage run measured the
+warm-ups at 476 s, 428 s and 69 s (about 16 minutes, with the timed tests then
+taking about a second each).
 
 The two lanes must select the same measurement, at the same pin, or the ratchet
 compares one thing with another. The contracts under `tests/workflow_contracts`

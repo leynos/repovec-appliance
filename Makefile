@@ -172,9 +172,11 @@ clean: ensure-cargo ## Remove build artefacts
 # under exactly the caller's environment (an unset `RUSTFLAGS` stays unset and
 # `.cargo/config.toml` applies). Each target fetches first and builds
 # `--frozen`. A failing warm-up fails with its own error.
-# Only a command-line setting counts, so an exported variable in the caller's
-# environment cannot switch `make test` off the gate's flags.
-WARMUP_ENV = $(if $(and $(filter command line,$(origin NESTED_WARMUP_INHERIT)),$(NESTED_WARMUP_INHERIT)),,$(GATE_RUSTFLAGS))
+# Only a command-line setting counts, and only when every goal is a `prepare-*`
+# target (what the setup scripts run), so neither an exported variable nor
+# `make test NESTED_WARMUP_INHERIT=1` can switch `make test` off the gate's
+# flags.
+WARMUP_ENV = $(if $(and $(filter command line,$(origin NESTED_WARMUP_INHERIT)),$(NESTED_WARMUP_INHERIT),$(if $(filter-out prepare-%,$(MAKECMDGOALS)),,1)),,$(GATE_RUSTFLAGS))
 
 prepare-core-compile-time: ## Warm the trybuild fixtures of the repovec-core compile_time test
 	$(CARGO) fetch --locked

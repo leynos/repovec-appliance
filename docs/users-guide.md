@@ -47,6 +47,19 @@ Release builds are the deliberate exception: `make release` skips the
 development standard and does not need the tools, so a release packager does
 not have to install them.
 
+## Running the test gates
+
+`make test` runs the workspace's Rust tests and then its doctests, in that
+order, and stops at the first rejection. A failing unit test is reported with
+nextest's own exit code rather than being masked by the step that follows.
+
+The doctest step must also find doctests. Cargo exits successfully when it
+collects none, so the runner sums the passing counts in Cargo's harness
+summaries and rejects a run that reported zero. The rejection names the gate
+and exits 1, so an empty run is visible instead of passing silently. The count
+is taken across every test binary, so a crate with no doctests does not fail a
+workspace whose other crates have them.
+
 ## Documentation gate decisions
 
 When a change reaches continuous integration (CI), the workflow decides whether

@@ -1436,12 +1436,12 @@ benchmark code is covered as well as production code.
 Process arguments are outside this policy. `std::env::args` and
 `std::env::args_os` remain available at executable entry points.
 
-Three tests in `repovec-ci` keep this from decaying.
-`environment_access_policy_contract` reads the checked-in configuration and
-fails if an entry, the deny, a crate's lint inheritance, or the lint gate's
-scope is removed. `environment_policy_lint_ui` runs Clippy over a fixture
-package that calls all seven methods and asserts each is reported with its
-remedy, so a configuration that parses but never fires is caught too.
+Two tests in `repovec-ci` keep this from decaying, and neither compiles
+anything. A third, which ran Clippy over a fixture package to prove the lint
+fires, was deleted under the user's ruling of 28 November 2026 (no compile time
+spent testing test infrastructure). `environment_access_policy_contract` reads
+the checked-in configuration and fails if an entry, the deny, a crate's lint
+inheritance, or the lint gate's scope is removed.
 `environment_policy_source_scan` parses every workspace source and rejects any
 that allows a protected lint, because a crate-level
 `#![allow(clippy::disallowed_methods)]` disarms the policy for a whole crate

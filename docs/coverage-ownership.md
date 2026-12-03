@@ -85,8 +85,8 @@ spent in the script and not in the test's 10-minute allowance (#270). The
 profile's `global-timeout` is 42 minutes because those scripts run inside it
 (their allowances sum to 36 minutes), and the `coverage` job's
 `timeout-minutes` is 45 to leave room for the workspace build before them.
-`nextest_budget_test.py` derives the allowance sum from the configuration, so a
-fourth script cannot be added without re-sizing the ceiling.
+`nextest_budget_test.py` derives the allowance sum from the configuration, so
+the ceiling must be re-sized once the combined allowances reach or exceed it.
 
 Evidence limits, recorded so that no later reader mistakes a skipped step for
 proof:

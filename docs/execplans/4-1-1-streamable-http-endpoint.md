@@ -211,7 +211,7 @@ review of 2026-11-26 found that no RepoVec capability needs those mechanisms.
 - [x] (2026-11-29) EP-M4 complete. The plan, technical design, ADR 0003, daemon
   architecture, users guide, developers guide, and migration notes describe the
   delivered endpoint and its closed composition. All seven gates pass on the
-  final candidate: 943 nextest cases (4 skipped), 165 doctests, and the
+  final candidate: 942 nextest cases (4 skipped), 165 doctests, and the
   Markdown, Mermaid, and spelling gates. Roadmap item 4.1.1 is marked done;
   items 4.1.2, 4.1.3, 4.2, and 4.3 remain open.
 
@@ -564,7 +564,7 @@ Implementation completed on 2026-11-29.
 - **Evidence.** Twenty-five `repovec-mcpd` unit tests, forty-four integration
   tests across the contract, partition, ownership, production, and interop
   files, six BDD scenarios, three wire snapshots, and nineteen doctests. The
-  full workspace reports 943 nextest cases and 165 doctests passing.
+  full workspace reports 942 nextest cases and 165 doctests passing.
 - **Accepted deviations.** Legacy disconnect is treated as cancellation (ADR
   0003). The 2024-11-05 HTTP+SSE transport is not offered, and an `initialize`
   naming it falls back to 2025-11-25. Request limits, cancellation propagation,
@@ -1135,7 +1135,7 @@ Implementation evidence:
   `the_startup_handoff_reaches_the closed_composition` runs `run_daemon` around
   `serve_closed` on an ephemeral listener, and `Probe`'s child guard reaps the
   telemetry probe when readiness fails, covered by
-  `a_live_probe_is_reaped_when_readiness_fails`. Final gates report 943 nextest
+  `a_live_probe_is_reaped_when_readiness_fails`. Final gates report 942 nextest
   cases (4 skipped) and 165 doctests.
 - Verification round 4 (2026-11-29): the whole-plan assessment asked for
   bounded request telemetry, a stable progress-failure category, corrected

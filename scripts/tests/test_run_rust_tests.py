@@ -155,12 +155,36 @@ def test_a_doctest_run_that_collects_nothing_fails_the_runner(cmd_mox) -> None:
 def test_the_doctest_count_sums_every_summary_line() -> None:
     """Scenario: Cargo reports one summary per doctest binary.
 
-    Invariant: the total counts every summary, so a later empty binary
-    cannot hide doctests that ran in an earlier one.
+    Invariant: the total counts every summary, so an empty binary cannot
+    hide doctests that ran in another one.
     """
-    output = "test result: ok. 2 passed; 0 failed\ntest result: ok. 3 passed; 0 failed"
+    output = (
+        "test result: ok. 0 passed; 0 failed\n"
+        "test result: ok. 2 passed; 0 failed\n"
+        "test result: ok. 3 passed; 0 failed"
+    )
 
     assert count_passed(output) == 5
+
+
+def test_an_empty_doctest_binary_does_not_fail_the_runner(cmd_mox) -> None:
+    """Scenario: the first doctest binary is empty, and a later one has tests.
+
+    Invariant: the gate counts the workspace total, so an empty binary
+    does not reject a run that ran doctests elsewhere.
+    """
+    stage_cargo(
+        cmd_mox,
+        CargoScript(
+            doctest_output=(
+                "test result: ok. 0 passed; 0 failed\n"
+                "test result: ok. 3 passed; 0 failed"
+            ),
+        ),
+    )
+
+    with replaying(cmd_mox):
+        main()
 
 
 def test_all_gates_passing_exits_cleanly(cmd_mox) -> None:

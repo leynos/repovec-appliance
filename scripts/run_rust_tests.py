@@ -122,6 +122,16 @@ def count_passed(output: str) -> int:
     Cargo prints one summary line per test binary, so the workspace total
     is the sum of every ``passed`` field rather than the last one.
 
+    Parameters
+    ----------
+    output : str
+        Cargo test output, which can contain several harness summaries.
+
+    Returns
+    -------
+    int
+        Sum of the ``passed`` counts. Returns 0 when no summary matches.
+
     Examples
     --------
     >>> count_passed("test result: ok. 7 passed; 0 failed; 0 ignored")

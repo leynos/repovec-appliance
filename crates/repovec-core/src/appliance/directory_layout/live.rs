@@ -189,7 +189,7 @@ impl LiveLayoutError {
     /// and the offending value. Every other variant has no observed value to
     /// report, so both fields are empty.
     #[must_use]
-    pub fn diagnostic_values(&self) -> (&str, &str) {
+    pub const fn diagnostic_values(&self) -> (&str, &str) {
         match self {
             Self::IncorrectMode { violation }
             | Self::IncorrectOwner { violation }

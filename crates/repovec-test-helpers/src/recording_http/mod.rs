@@ -112,7 +112,7 @@ impl RecordingServer {
         self.shared
             .requests
             .lock()
-            .map_or_default(|requests| requests.clone())
+            .map_or_else(|_| Vec::default(), |requests| requests.clone())
     }
 
     /// Returns the number of requests recorded so far.
@@ -121,7 +121,7 @@ impl RecordingServer {
         self.shared
             .requests
             .lock()
-            .map_or_default(|requests| requests.len())
+            .map_or(0, |requests| requests.len())
     }
 
     /// Stops the server and waits for its worker thread.

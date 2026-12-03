@@ -19,7 +19,7 @@ impl FakeApi {
     pub(super) fn new(outcomes: Vec<TokenPollOutcome>) -> Self {
         Self {
             outcomes: RefCell::new(outcomes),
-            expires_in: Duration::from_secs(900),
+            expires_in: Duration::from_mins(15),
             events: None,
             request_error: None,
             poll_error: None,

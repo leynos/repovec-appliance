@@ -118,7 +118,7 @@ fn next_target<'a>(data: &LinkData<'a>) -> Result<Option<&'a str>, RepositoryLis
 }
 
 /// Reports whether a link parameter's name is `expected`, ignoring case.
-fn parameter_is(name: &str, expected: &str) -> bool { name.eq_ignore_ascii_case(expected) }
+const fn parameter_is(name: &str, expected: &str) -> bool { name.eq_ignore_ascii_case(expected) }
 
 /// Resolves a target against the current request and confines it.
 fn resolve(

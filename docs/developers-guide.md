@@ -521,12 +521,13 @@ s it is level with `test` at 333 s, so it is no longer the critical path on its
 own and enlarging it further alone would buy almost nothing. Every other job
 finishes inside two minutes.
 
-`lint` and `docs-gate` carry the widest margins because each has an install
-path neither sample exercised. `lint` falls back to building
-`whitaker-installer` from crates.io when its cache misses and `cargo binstall`
-is unavailable, and `docs-gate` runs `cargo install merman-cli` when a changed
-Markdown file contains a Mermaid diagram. Both are source builds, so the
-ceiling covers work that has not been timed here.
+`lint` carries the widest margin because it has an install path neither sample
+exercised: it falls back to building `whitaker-installer` from crates.io when
+its cache misses and `cargo binstall` is unavailable. That is a source build,
+so the ceiling covers work that has not been timed here. `docs-gate` installs
+Nixie and Merman with the shared `install-nixie` action when a changed Markdown
+file contains a Mermaid diagram; the action downloads prebuilt, verified Merman
+release assets, so it needs no source build.
 
 #### The contract
 

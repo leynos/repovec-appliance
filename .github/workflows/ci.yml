@@ -339,11 +339,10 @@ jobs:
           globs: '**/*.md'
       - name: Install Mermaid validation tools
         if: steps.docs_gate_plan.outputs.nixie_required == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv tool install nixie-cli==1.1.0
-          cargo install merman-cli --version 0.7.0 --locked
+        uses: leynos/shared-actions/.github/actions/install-nixie@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          nixie-version: '1.1.0'
+          merman-version: '0.7.0'
       - name: Mermaid validation
         if: steps.docs_gate_plan.outputs.nixie_required == 'true'
         run: make nixie

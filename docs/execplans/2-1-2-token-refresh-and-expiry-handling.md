@@ -11,7 +11,10 @@ observable through the application use case and an executable local-server
 workflow that exercises login, expiry, refresh, restart, and reauthentication.
 The daemon and TUI are currently skeletons; this task delivers the reusable
 control-plane operation and test executable, not the future TUI or discovery
-scheduler. Approval includes this delivery boundary.
+scheduler. It also routes the existing repository-listing command's stored
+user-credential path through that operation, so no consumer reads a stored
+token without the lifecycle guarantees. Approval includes this delivery
+boundary.
 
 Only this plan and its documentation-index entry are changed during planning.
 The roadmap checkbox remains open until the feature and its acceptance evidence
@@ -53,11 +56,13 @@ and do not run or record Cranelift builds as evidence for this task.
 
 Stop implementation and record a proposed deviation before adding another
 credential provider, database, service, daemon scheduler, user-facing command,
-or public network endpoint. Also stop if the approved persistence
-representation or proof claim must change, if the pinned verifier cannot
-establish the selected properties, or if a client secret is required by the
-actual application setup. Record affected requirements and options; await
-explicit approval of the change.
+or public network endpoint. Stop before changing the repository-listing command
+beyond its user-credential acquisition and rejection reporting, including its
+exit-code mapping, output, and installation-token path. Also stop if the
+approved persistence representation or proof claim must change, if the pinned
+verifier cannot establish the selected properties, or if a client secret is
+required by the actual application setup. Record affected requirements and
+options; await explicit approval of the change.
 
 Small private helper splits, test fixture arrangements, and names may change
 without approval if all contracts and trace links remain intact. There is no
@@ -65,6 +70,16 @@ permission to weaken tests, suppress warnings, bypass compiler admission, or
 claim a skipped gate passed. Stop on full disk; do not clean unrelated work.
 
 ## Risks
+
+A rejection observed by one consumer can arrive after another operation has
+already rotated the credential. Applied to the store without qualification, it
+would retire a fresh, valid credential and force an unnecessary login. Every
+rejection therefore names the credential generation that was actually sent.
+
+The existing `systemd-creds` runner writes standard input fully before reading
+standard output and waits without a deadline. A large payload can deadlock on
+full pipes, and a stalled child can hold the credential lease indefinitely. The
+runner must become bounded before the lease is introduced.
 
 Refresh rotates both credentials. A lost response or failed local commit can
 leave the previous pair unusable. The design therefore records refresh intent
@@ -92,6 +107,11 @@ implementation; do not claim semantic-index evidence that was not obtained.
       research.
 - [x] 2026-10-20: Draft contracts, proof sketch, and implementation milestones.
 - [x] 2026-10-20: Complete six-perspective expert review and reconcile findings.
+- [x] 2026-11-18: Rebase onto `main` at `df8c445`; record Cranelift as out
+      of scope.
+- [x] 2026-12-08: Rebase onto `main` at `c7e90cb`; address review findings on
+      credential acquisition, stale rejection, check ordering, bounded I/O,
+      and ADR allocation.
 - [ ] Validate and publish the plan in a draft pull request.
 - [ ] Obtain explicit approval before executing EP-M1.
 - [ ] EP-M1: Establish policy, contracts, and Verus proof.
@@ -105,6 +125,23 @@ The baseline token type carries only bearer text and scopes. The wire adapter
 discards expiry/refresh metadata, and the credential adapter persists only the
 bearer. No current daemon entry point consumes a token lifecycle operation.
 Existing device-code polling already uses an injected monotonic clock.
+
+Roadmap item 2.2.1 (merged in #193) added the first stored-token consumer. The
+`list_github_repositories` example and the listing composition test helpers
+implement `UserTokenLoader` by calling the public
+`EncryptedGitHubTokenStore::load_token` directly. Left in place, that path
+would bypass expiry, retirement, and validation entirely, and after the EP-M2
+format change it would either fail or release a token whose persisted status
+forbids release. The listing adapter maps HTTP `401` to
+`RepositoryListingError::AuthenticationRejected` but has no way to report the
+rejection back to the store.
+
+`github_token_store/command_runner.rs` spawns `systemd-creds`, writes all of
+standard input, then calls `wait_with_output` with no deadline and no output
+cap. The HTTP adapters already use blocking `reqwest` with a 10-second connect
+and 30-second request timeout; the earlier 5-second connect figure in this plan
+did not match the code. ADRs now live under `docs/adrs/` with four-digit
+numbers, and `adr-0002` through `adr-0004` are allocated.
 
 Current GitHub documentation describes expiring OAuth-app tokens and refresh
 for device-flow grants.[^1] A structured web extraction confused device-code
@@ -127,6 +164,27 @@ implementation must use returned metadata, not hard-coded eight-hour or
 - 2026-10-20: Select Verus only for the pure transition model's safety over
   arbitrary histories. HTTP, journal delivery, cryptography, and filesystem
   durability remain integration contracts tested at their boundaries.
+- 2026-12-08: Proposed a single credential source. The store no longer
+  exposes a public token-returning load; every consumer, including the
+  repository-listing command, obtains a stored user token through the lifecycle
+  operation. Non-interactive consumers use a mode that never prompts and
+  returns a typed reauthentication-required error instead.
+- 2026-12-08: Proposed credential generations. Each committed access token
+  carries a random 128-bit generation identifier, compared only for equality. A
+  rejection report retires the stored credential only when its generation
+  matches; otherwise it is recorded as stale and ignored. A random identifier,
+  rather than a counter, stays unambiguous after corrupt-record recovery, where
+  no previous counter can be read.
+- 2026-12-08: Fixed the check order: known local deadlines are evaluated
+  before any network request, a known-expired token is never sent for
+  validation, and live validation applies only to a stored candidate not
+  already validated or committed by the current process.
+- 2026-12-08: Replaced per-step timeouts with one operation budget, a bounded
+  subprocess contract, cooperative cancellation at step boundaries, and a lease
+  whose maximum hold time is derived from that budget.
+- 2026-12-08: Allocated the token lifecycle ADR as
+  `docs/adrs/adr-0005-github-token-lifecycle.md`, subject to a recheck when it
+  is created.
 
 ## Outcomes & retrospective
 
@@ -136,7 +194,7 @@ actual evidence after each approved milestone, including residual limitations.
 
 ## Context and orientation
 
-Baseline: commit `df8c445b3a85b4be01da2c8b3e71f82a21e1082c`, the `main` head
+Baseline: commit `c7e90cb0a64e7e431fde5d65b574848a9020a199`, the `main` head
 this plan was last rebased onto. Confirm every path and symbol named below
 against the actual tree before implementation starts.
 `crates/repovec-core/src/github_oauth/mod.rs` defines `AccessToken`,
@@ -155,9 +213,19 @@ not add aliases just to preserve pre-1.0 internal signatures.
 device-flow test doubles live in `github_device_flow/tests_support.rs`; extend
 them in preference to adding parallel fixtures. `github_token_store/mod.rs` owns
 `EncryptedGitHubTokenStore::store_token` and `load_token`; its
-`atomic_write.rs` already implements replace-and-sync persistence. Preserve the
-credential name `repovec-github-oauth-token` and filename
-`github-oauth-token.cred`.
+`atomic_write.rs` already implements replace-and-sync persistence, and
+`command_runner.rs` implements the unbounded `SystemCommandRunner` described
+under “Surprises & discoveries”. Preserve the credential name
+`repovec-github-oauth-token` and filename `github-oauth-token.cred`.
+
+Roadmap item 2.2.1 owns `crates/repovecd/src/github_rest/` (shared traversal,
+status classification, and the `GitHubCredential` principal type) and
+`crates/repovecd/src/repository_listing_command/`. Its `credential.rs` defines
+the `UserTokenLoader` port and `acquire`; `mod.rs` maps listing failures. The
+production loader lives in
+`crates/repovecd/examples/list_github_repositories.rs`, and test loaders in
+`crates/repovecd/tests/common/listing_composition.rs`. The installation-token
+path reads an already-issued token from standard input and is outside this task.
 
 Existing executable evidence lives in
 `crates/repovecd/examples/device-flow-test.rs`. Existing tests include
@@ -171,8 +239,12 @@ Existing executable evidence lives in
 The upstream basis is `docs/roadmap.md` section 2.1.2 and
 `docs/repovec-appliance-technical-design.md`, sections “Control plane” and
 “Authentication: device flow”, at the baseline above. There is no separate
-Terms of Reference or authentication ADR. Existing ADR 001 concerns directory
-provisioning and continues to govern directory ownership.
+Terms of Reference or authentication ADR. ADR 0001
+(`docs/adrs/adr-0001-repovec-directory-provisioning.md`) continues to govern
+directory ownership. ADR 0002
+(`docs/adrs/adr-0002-shared-github-rest-traversal.md`) governs the listing
+traversal and explicitly excludes token issuance and refresh; this task must
+not change its decisions.
 
 Use these trace identifiers:
 
@@ -186,6 +258,12 @@ Use these trace identifiers:
   policy, and no secret disclosure; all milestones, adapter tests and review.
 - P-SAFETY: never release a known expired, invalidated, or uncommitted token;
   EP-M1 proof, EP-M2 persistence tests, EP-M3 transition tests.
+- P-STALE: a rejection report retires only the credential generation it
+  names; EP-M1 proof, EP-M3 application tests, EP-M4 listing scenario.
+- A-SOURCE: every consumer obtains a stored user token only through the
+  lifecycle operation; EP-M2 visibility change, EP-M3 listing rewiring.
+- A-BOUNDED: every subprocess, HTTP request, and lease hold is bounded by the
+  operation budget; EP-M2 runner tests, EP-M3 budget and cancellation tests.
 
 Required reading before implementation:
 `docs/rust-testing-with-rstest-fixtures.md` for fallible fixtures;
@@ -200,17 +278,19 @@ and the GitHub OAuth section of `docs/developers-guide.md`.
 Load `codegraph-mcp`, `hexagonal-architecture`, and `rust-router` skills. Use
 `rust-verification` and `verus` for EP-M1, `firecrawl-mcp` for external
 contract gaps, and `execplans` to maintain this document. The pinned nightly is
-`nightly-2026-03-12`; borrow-checker posture is unverified, so no ownership
-design should depend on an assumed Polonius mode. No ownership workaround is
-proposed.
+whatever `rust-toolchain.toml` names at implementation time
+(`nightly-2026-12-02` at this baseline); borrow-checker posture is unverified,
+so no ownership design should depend on an assumed Polonius mode. No ownership
+workaround is proposed.
 
 ## Behavioural contracts and abstract specification
 
 Define the specification before writing the implementation. A credential has an
 identity, optional access expiry, optional refresh credential and its expiry,
 and a status. A credential identity is an abstract label, not a logged secret
-or token prefix. Absent expiry means “no advertised deadline”, not “cannot be
-revoked”. Legacy records have unknown expiry and unknown permissions.
+or token prefix. Its concrete representation is the generation defined below.
+Absent expiry means “no advertised deadline”, not “cannot be revoked”. Legacy
+records have unknown expiry and unknown permissions.
 
 The states are `Empty`, `Ready`, `Refreshing`, and `NeedsDeviceFlow`. `Ready`
 means durably stored, not necessarily unexpired. The pure decision receives
@@ -252,10 +332,95 @@ failure must not become automatic reauthentication. A 403 may indicate
 permissions or rate limits. Do not automatically replay a caller's failed
 business operation.
 
-On reload, validate every candidate `Ready` token using a minimal GitHub
-authenticated identity request before `Use`. Successful validation does not
-invent an expiry. Scope-derived permissions remain unknown unless actually
-revalidated. Freshness of permission data is separate from token usability.
+### Order of checks
+
+One invocation evaluates its evidence in a fixed order. Each step runs only if
+the previous one did not end the invocation:
+
+1. Acquire the lease without waiting; contention returns busy.
+2. Load and decode the record. `Empty` and `NeedsDeviceFlow` go to device
+   authorization; `Refreshing` first commits `NeedsDeviceFlow`, then goes to
+   device authorization. Corrupt or unsupported records fail closed.
+3. Observe wall and monotonic time once. A wall time earlier than the
+   record's issuance or last observation evidence fails closed as an
+   inconsistent clock, before any network request.
+4. Apply the known access deadline locally. If it has been reached, the
+   access token is expired: it is never sent to GitHub for validation, and the
+   invocation goes to step 6.
+5. Otherwise, live validation is required when the candidate came from
+   storage and its generation has no in-process witness. A witness exists only
+   when this process committed that generation, or validated it earlier and has
+   seen no rejection of it since. Validation sends one minimal authenticated
+   identity request. Success records a witness and, after a fresh deadline
+   check, releases the token (`Use`); it never invents an expiry. A `401` is an
+   authoritative rejection of the loaded generation and goes to step 6. Any
+   other failure (`403`, `429`, `5xx`, transport, or timeout) returns a
+   retryable error, changes no state, and releases nothing.
+6. Recovery. If a refresh credential exists and its known deadline has not
+   been reached, commit `Refreshing` and send one refresh. Otherwise commit
+   `NeedsDeviceFlow` and, when the invocation permits prompting, run one device
+   authorization; a non-interactive invocation returns reauthentication
+   required instead.
+7. Commit the replacement as `Ready` with a new generation, observe time
+   again, and recheck both deadlines before publication. A replacement already
+   expired at that point returns the typed unusable-credential error. A freshly
+   committed replacement needs no live validation in this process.
+
+No step loops back. In particular, a deadline reached during validation (step
+5) is treated at the step 5 recheck as expiry and proceeds to step 6 once; a
+replacement that fails step 7 is never refreshed again within the same
+invocation. There is no early-refresh margin: a token is usable until its
+conservatively computed deadline, and the refresh credential is never validated
+by a separate request because GitHub offers none. Scope-derived permissions
+remain unknown unless actually revalidated; freshness of permission data is
+separate from token usability.
+
+### Credential generations and rejection reports
+
+Every committed access token receives a generation: a 128-bit identifier drawn
+from the operating system's random source at commit time, persisted in the
+encrypted record, and compared only for equality. It is not derived from any
+secret, so it may appear in diagnostics as a correlation field. Initial login,
+refresh, explicit recovery, and legacy migration each assign a new generation;
+status-only commits (`Refreshing`, `NeedsDeviceFlow`) keep the existing one.
+
+Every token released to a consumer travels with its generation. A consumer that
+receives an authoritative rejection (`401`) for that token calls
+`report_rejection(generation)`. Under the lease, the operation compares the
+reported generation with the stored record:
+
+- the same generation in `Ready` commits `NeedsDeviceFlow` and emits
+  `token_rejected`;
+- the same generation already retired is an idempotent no-op;
+- a different generation is stale: the record is unchanged, and the operation
+  emits `token_rejection_stale` at info level and returns `Superseded`.
+
+`report_rejection` never refreshes, prompts, or sends a network request. If the
+lease is busy, it returns busy and emits `token_rejection_unrecorded`; the next
+invocation's validation (step 5) still detects a genuinely revoked token,
+because a rejection also clears the reporting process's in-process witness. A
+rejection observed inside the lifecycle operation itself (step 5) already holds
+the lease and uses the generation it loaded, so it cannot be stale.
+
+### Consumers and the single credential source
+
+The store keeps its encrypted record codec private to the adapter crate. It
+exposes no public function that returns an `AccessToken` or `TokenCredential`
+from storage; the lifecycle operation is the only path. Two invocation modes
+share one implementation: interactive, which may run the device flow through
+the existing prompt callback, and non-interactive, which ends at step 6 with
+`ReauthenticationRequired` instead of prompting.
+
+The repository-listing command is non-interactive. Its user-store path replaces
+the direct `load_token` call with a lifecycle-backed credential source that
+returns the token with its generation. When the listing adapter fails with
+`RepositoryListingError::AuthenticationRejected`, the command reports that
+generation before mapping the failure as it does today. Only `401` is reported;
+`403`, rate limits, and transport failures are not rejections. The listing
+traversal, output, budgets, and exit codes are unchanged; new credential
+outcomes (busy, reauthentication required, retryable validation failure) map
+onto the existing credential failure with stable sanitized reasons. The
+installation-token path is untouched.
 
 ## Verification plan and proof sketch
 
@@ -282,6 +447,10 @@ The proposed semantic lemmas are hypotheses to refine during implementation:
 4. Trace preservation: initialization establishes the safety predicate and
    each permitted transition preserves it; induction on trace length proves the
    property for all finite histories, without an arbitrary test bound.
+5. Stale-rejection non-interference: a rejection naming an identity other than
+   the current committed identity leaves the persisted state unchanged, and a
+   rejection naming the current identity retires it. Together with lemma 2,
+   this means a rotation is never undone by a rejection of its predecessor.
 
 Preconditions include exclusive ownership of the store for the operation,
 well-formed decoded metadata, and faithful reports of durable commit success.
@@ -302,13 +471,15 @@ compiled Rust. Any desire for a stronger shared-source proof requires an
 explicit plan revision.
 
 Witnesses must include empty login, deadline equality, a usable refresh pair, a
-failed commit after refresh, and crash after intent. A deliberate boundary
-mutation (`<` to `<=` in the usability check) and a transition that releases
-the old token after intent must be rejected by the proof or its refinement
-checks. No false precondition or unreachable transition may discharge an
-obligation. Record the failing negative-control output, restore the mutation,
-then record the passing verifier output. Defer triggers and auxiliary solver
-lemmas until real verification conditions exist.
+failed commit after refresh, crash after intent, and a rejection of the
+previous identity arriving after a successful rotation. A deliberate boundary
+mutation (`<` to `<=` in the usability check), a transition that releases the
+old token after intent, and a rejection handler that ignores the reported
+identity must each be rejected by the proof or its refinement checks. No false
+precondition or unreachable transition may discharge an obligation. Record the
+failing negative-control output, restore the mutation, then record the passing
+verifier output. Defer triggers and auxiliary solver lemmas until real
+verification conditions exist.
 
 The external assumptions are GitHub's token/rotation semantics, correct TLS and
 HTTP library behaviour, truthful clock adapters, exclusive-lock semantics, and
@@ -350,8 +521,28 @@ Conventional evidence complements the proof:
   runners cover deterministic `systemd-creds` failures.
 - Application tests check exact port-call order, single refresh/fallback bounds,
   failed validation, prompt before polling, and persistence before publication.
-  Mutating the ordering must fail these tests. A separate process test proves
-  that two processes cannot both refresh the same stored credential.
+  An `rstest` table covers every step of “Order of checks”, including a
+  known-expired token producing no validation request, a deadline reached
+  during validation, and a witnessed generation skipping validation. Mutating
+  the ordering must fail these tests. A separate process test proves that two
+  processes cannot both refresh the same stored credential.
+- Rejection-report tests cover matching, already-retired, stale, and busy
+  cases, and a sequence in which process A loads generation G, process B
+  rotates to G′, and A then reports G: the store must still hold `Ready` G′.
+- Bounded I/O tests use a real child process and injected short deadlines:
+  a command that never exits, one that floods standard output past the cap, one
+  that ignores standard input, and one whose stdin payload exceeds the pipe
+  buffer. Each must return its typed error within the deadline plus the reap
+  allowance and leave no child unreaped. Cancellation tests trigger the signal
+  at every step boundary and assert the persisted state matches the recovery
+  table below.
+- Listing integration tests drive the listing composition against a scripted
+  server: an expired stored credential is refreshed before listing, a `401`
+  during listing retires exactly the generation used, and a store needing
+  reauthentication fails without prompting or sending a listing request. The
+  visibility change is guarded by the absence of any public store function
+  returning a token; a `trybuild` compile-fail fixture is added only if a plain
+  visibility check proves insufficient.
 - `insta` snapshots cover redacted typed error output and equivalent lifecycle
   events rendered by text and JSON tracing subscribers. Explicit assertions
   independently scan both formats for sentinel secrets. Normalize only time and
@@ -372,15 +563,19 @@ independent flags. A pure
 independent of clocks, `serde`, tracing, and I/O.
 
 Add `crates/repovecd/src/github_token_lifecycle/` as the application owner of
-`ensure_usable_token(runtime, request, present_prompt)`. Its ports expose typed
-`refresh`, `validate`, credential `load`/`commit`, exclusive lease acquisition,
-and wall-clock observations. Reuse `MonotonicClock`, `Sleeper`, and the device
-prompt callback. Lease acquisition returns a lease-owned commit capability,
-preventing unlocked writes in initial login and every other application path.
-The result contains a usable credential or typed busy, retryable,
-configuration, storage, or terminal-login error. Never expose a candidate
-before persistence. Update existing device-flow storage and result contracts
-together so initial login also retains metadata.
+`ensure_usable_token(runtime, request, mode)`, where `mode` is either
+interactive, carrying the existing prompt callback, or non-interactive, and of
+`report_rejection(runtime, generation)`. A released credential is an
+`IssuedUserToken` holding the `AccessToken` and its `CredentialGeneration`. Its
+ports expose typed `refresh`, `validate`, credential `load`/`commit`, exclusive
+lease acquisition, and wall-clock observations. Reuse `MonotonicClock`,
+`Sleeper`, and the device prompt callback. Lease acquisition returns a
+lease-owned commit capability, preventing unlocked writes in initial login and
+every other application path. The result contains a usable credential or typed
+busy, retryable, reauthentication-required, configuration, storage, cancelled,
+budget-exceeded, or terminal-login error. Never expose a candidate before
+persistence. Update existing device-flow storage and result contracts together
+so initial login also retains metadata.
 
 The HTTP adapter requests JSON and posts `client_id`,
 `grant_type=refresh_token`, and `refresh_token` as form data to the token
@@ -414,35 +609,99 @@ characters. Reject ambiguous input without printing it. Unsupported versions
 and corrupt files fail closed with a recovery message, without overwriting
 evidence.
 
+### Lease
+
 Acquire a stable sibling lock file, not the replaceable credential inode. Use a
-capability-rooted file and an OS advisory exclusive lock; select the smallest
-supported Rust locking API during EP-M2. Hold the lease through the bounded
-operation and release it on every return. Initial login, explicit re-login,
-migration, and refresh all use this same lease; there is no public unlocked
+capability-rooted file and an OS advisory exclusive lock taken with a
+non-blocking attempt; select the smallest supported Rust locking API during
+EP-M2. The lock file is created once and never deleted, so no inode swap can
+split holders. Initial login, explicit re-login, migration, refresh, recovery,
+and rejection reports all use this same lease; there is no public unlocked
 write path. Refactor device-flow orchestration to accept the held lease
-internally, avoiding recursive acquisition. Set explicit HTTP connect and total
-request timeouts (5 and 30 seconds), and a 30-second credential command timeout
-that terminates and reaps only the child it created. Bound device authorization
-by the smaller of the advertised lifetime and 15 minutes, and allow no
-automatic refresh retries. Test timeout exits release the lease. Busy is
-immediate and asks the caller to retry after the active operation finishes; no
-hidden waiting queue is added. Cancellation drops the lease and leaves the last
-persisted state recoverable. Test holder-process termination and initial-login
-versus refresh contention. Locks are cooperative: document that all appliance
-writers use this port. No unsafe filesystem escape or global mutex workaround
-is permitted.
+internally, avoiding recursive acquisition. Busy is immediate and asks the
+caller to retry after the active operation finishes; no hidden waiting queue,
+lease expiry, or lease stealing is added. The kernel releases an advisory lock
+when its holder exits or crashes, so holder termination cannot leave a stale
+lease. Locks are cooperative: document that all appliance writers use this
+port. No unsafe filesystem escape or global mutex workaround is permitted.
+
+The lease is held from acquisition to the operation's return, on one thread,
+because every adapter in the operation is blocking. Its maximum hold time is
+the operation budget below. A future asynchronous caller must run the operation
+on a blocking worker; dropping that caller does not abort the worker, which
+keeps the lease until it finishes or its budget expires. That is deliberate: no
+write may be in flight after the lease is released.
+
+### Operation budget and bounded I/O
+
+Each invocation receives a deadline from an injected monotonic clock. The
+non-interactive budget is 120 seconds, covering lease acquisition, load,
+validation, intent commit, refresh, and replacement commit. An interactive
+invocation that reaches device authorization extends the deadline once by the
+smaller of the advertised device-code lifetime and 15 minutes. Every step's own
+limit is the smaller of its fixed limit and the remaining budget; a step that
+cannot start within the remaining budget returns budget-exceeded without
+starting. The longest possible lease hold is therefore 17 minutes (120 seconds
+plus at most 15 minutes of device authorization), plus at most one 2-second
+reap allowance for a subprocess killed at the deadline.
+
+HTTP requests reuse the adapters' existing 10-second connect and 30-second
+request timeouts, with redirects disabled. The request timeout includes the
+body read. Response bodies are read through a cap: 16 KiB for token and refresh
+responses and 64 KiB for the identity validation response; exceeding a cap is a
+typed protocol error. No HTTP request is retried automatically.
+
+The credential command contract replaces `SystemCommandRunner`'s current
+behaviour. A single 30-second deadline, capped by the remaining budget, covers
+spawn, writing standard input, draining output, and exit. Standard input is
+written on a separate thread while standard output and standard error are
+drained concurrently, so neither side can deadlock on a full pipe. Standard
+output is capped at the 64 KiB plaintext record limit plus the encryption
+overhead allowance chosen in EP-M2 and one sentinel byte; standard error is
+capped at 4 KiB and passed through the existing redaction. Exceeding a cap or
+the deadline kills the child through its own `Child` handle (never by PID
+lookup or process-name matching), then waits up to 2 seconds to reap it. A
+child that cannot be reaped in that time, such as one in uninterruptible sleep,
+is handed to a detached reaper thread and reported as `reaped: false`.
+`systemd-creds` is invoked only in standard-input and standard-output mode, so
+a lingering child cannot write a credential file; the adapter alone performs
+the atomic write. Timeouts and caps are storage or configuration errors, never
+authentication outcomes. Missing `systemd-creds` host key material is unchanged
+by this contract.
+
+### Cancellation
+
+Cancellation is cooperative. The caller supplies a cancellation signal that the
+operation checks at step boundaries: before each network request, before each
+commit, and between device-flow poll intervals, where the existing `Sleeper`
+wait is interruptible. A blocking request or subprocess already in progress is
+not interrupted; it ends at its own deadline. Abrupt termination is process
+exit, after which the kernel releases the lease. Either way, the persisted
+state is one the next invocation can recover from:
+
+| Interrupted at                   | Visible persisted state          | Next invocation                  |
+| -------------------------------- | -------------------------------- | -------------------------------- |
+| Before the intent commit         | Unchanged                        | Starts again at step 1           |
+| During the intent commit         | Old `Ready` or `Refreshing`      | Revalidates, or device flow      |
+| After intent, during refresh     | `Refreshing`                     | Device flow; old pair never used |
+| During the replacement commit    | `Refreshing` or new `Ready`      | Device flow, or validate new     |
+| During device-flow polling       | `NeedsDeviceFlow` or `Empty`     | Fresh device flow                |
+| During a rejection report commit | Old `Ready` or `NeedsDeviceFlow` | Revalidates, or device flow      |
+
+A cancelled invocation returns the cancelled error and releases nothing.
 
 Lifecycle events use existing `tracing` output captured by systemd. Emit
 `token_loaded`, `token_expired`, `token_rejected`, `refresh_started`,
-`refresh_succeeded`, `refresh_failed`, `reauthentication_required`, and
-`token_stored` with stable `event`, `reason`, and `outcome` fields from a
-bounded vocabulary. Use info for normal transitions and warn for rejected
-credentials, failed refresh, and failed persistence. Emit intent only after its
-durable commit; emit success only after replacement commit and final usability
-check. Journal unavailability does not roll back a committed credential or
-change the authentication result. Success means the replacement was committed.
-Do not emit one event per polling iteration as a lifecycle transition, and do
-not embed upstream error bodies in messages.
+`refresh_succeeded`, `refresh_failed`, `reauthentication_required`,
+`token_stored`, `token_rejection_stale`, and `token_rejection_unrecorded` with
+stable `event`, `reason`, and `outcome` fields from a bounded vocabulary, plus a
+`credential_generation` correlation field. Use info for normal transitions and
+warn for rejected credentials, failed refresh, and failed persistence. Emit
+intent only after its durable commit; emit success only after replacement
+commit and final usability check. Journal unavailability does not roll back a
+committed credential or change the authentication result. Success means the
+replacement was committed. Do not emit one event per polling iteration as a
+lifecycle transition, and do not embed upstream error bodies in messages.
 
 ## Milestones and plateaus
 
@@ -458,23 +717,34 @@ delegating to pinned `prover-tools`; no shell downloader and no successful skip
 stub counts as acceptance.
 
 Record the architectural decisions in proposed
-`docs/adr-002-github-token-lifecycle.md` and link it from the technical design.
-Explain proof scope and the production representation relation there. Check
-whether ADR 002 has been allocated by concurrent work before choosing the name.
-This plateau adds tested policy without changing current runtime behaviour.
-R-EXP and P-SAFETY are advanced; adapter and end-to-end obligations remain.
-Accept only after negative controls, complete proofs, and ordinary code gates
-pass. Recovery is a focused revert of this unconsumed policy commit.
+`docs/adrs/adr-0005-github-token-lifecycle.md`, titled “Architectural decision
+record (ADR) 0005”, following the ADR format in
+`docs/documentation-style-guide.md`, and link it from the technical design and
+`docs/contents.md`. Explain proof scope, the production representation
+relation, generations, and the single credential source there. Immediately
+before creating it, list `docs/adrs/` on `main` and the files of open pull
+requests; if `0005` has been taken, use the next free number and update every
+reference in this plan. This plateau adds tested policy without changing
+current runtime behaviour. R-EXP and P-SAFETY are advanced; adapter and
+end-to-end obligations remain. Accept only after negative controls, complete
+proofs, and ordinary code gates pass. Recovery is a focused revert of this
+unconsumed policy commit.
 
 ### EP-M2 — Preserve metadata and make rotation recoverable
 
-Write failing wire, credential round-trip, legacy, and lock-contention tests.
-Extend `github_oauth_client` and `github_token_store`, splitting codecs and
-lease handling into cohesive files. Promote `serde_json` to a runtime
-dependency only in the adapter crate if required. Update every initial-login
-caller, fixture, and `.rsdoc` example atomically. Retain existing data-file
-compatibility only for credentials written by 2.1.1; do not preserve obsolete
-internal APIs.
+Write failing wire, credential round-trip, legacy, lock-contention, and
+bounded-runner tests. Extend `github_oauth_client` and `github_token_store`,
+splitting codecs and lease handling into cohesive files. Rework
+`SystemCommandRunner` to the credential command contract before any lease code
+depends on it. Make the token-returning store load private to the adapter crate
+in the same change that introduces the versioned record, and route the listing
+composition's loaders through a temporary adapter-level reader that enforces
+`Ready` status and the known deadline, so no commit leaves the listing path
+able to release a retired token. EP-M3 replaces that reader with the lifecycle
+operation. Promote `serde_json` to a runtime dependency only in the adapter
+crate if required. Update every initial-login caller, fixture, and `.rsdoc`
+example atomically. Retain existing data-file compatibility only for
+credentials written by 2.1.1; do not preserve obsolete internal APIs.
 
 The plateau allows device login to persist complete metadata and exposes tested
 refresh/validation adapters. R-RECOVER and A-BOUNDARY advance; automatic
@@ -488,8 +758,12 @@ Write failing application tests for expired-with-refresh and expired-without-
 refresh cases, then implement `ensure_usable_token`. Use the exclusive lease,
 refresh-intent commit, one refresh, and at most one device-flow fallback.
 Refactor `complete_device_flow` as necessary to share policy through
-application functions, not adapter-to-adapter calls. Add redacted events and
-the text/JSON snapshot suite. Retain the existing flow's poll intervals and
+application functions, not adapter-to-adapter calls. Implement the operation
+budget, cancellation checks, generations, and `report_rejection`. Replace the
+listing command's `UserTokenLoader` with the lifecycle-backed credential source
+in the library, the example, and the test composition, and report
+`AuthenticationRejected` with the generation used. Add redacted events and the
+text/JSON snapshot suite. Retain the existing flow's poll intervals and
 denial/expiry semantics. No recursive retry loop is allowed.
 
 This plateau delivers the callable control-plane operation. Accept port-order,
@@ -509,12 +783,15 @@ GitHub accounts. Include real `systemd-creds` coverage on a supported Linux
 host; a fake encryptor alone is insufficient end-to-end persistence evidence.
 
 Update `docs/users-guide.md` with expiry, refresh, prompt, failure, migration,
-and journal-reading behaviour. Update `docs/developers-guide.md` with port
+and journal-reading behaviour, and with the listing command's new credential
+outcomes: it may refresh silently, never prompts, and reports when
+reauthentication is required. Update `docs/developers-guide.md` with port
 ownership, clock assumptions, lock discipline, proof commands, fixtures, and
-reuse of `ensure_usable_token` by future discovery/TUI work. The technical
-design serves as the component architecture document: record the lifecycle
-interfaces and reference the ADR. Update `docs/contents.md` for all new
-documents.
+the single-credential-source rule for current and future consumers (listing,
+discovery, TUI), generations, rejection reporting, and the operation budget.
+The technical design serves as the component architecture document: record the
+lifecycle interfaces and reference the ADR. Update `docs/contents.md` for all
+new documents.
 
 Run actual journal smoke evidence in an isolated transient unit, never by
 altering the host appliance services. A new example mode exercises refresh or
@@ -579,6 +856,31 @@ Feature: Recover GitHub authentication when credentials expire
     When committing the replacement fails
     Then the operation returns a storage error without a token
     And no refresh success event is emitted
+
+  Scenario: Ignore a rejection of a superseded credential
+    Given one consumer holds generation G of the stored credential
+    And another operation has since committed generation G-prime
+    When the first consumer reports that generation G was rejected
+    Then the stored credential remains ready at generation G-prime
+    And a stale rejection event is emitted
+
+  Scenario: Never send a known-expired token for validation
+    Given a stored access token whose known deadline has been reached
+    When the lifecycle operation runs
+    Then no validation request is sent
+    And recovery starts with refresh or device authorization
+
+  Scenario: List repositories without prompting
+    Given a stored credential that requires reauthentication
+    When the repository-listing command runs in user-store mode
+    Then it fails with a reauthentication-required credential error
+    And no device authorization or listing request is sent
+
+  Scenario: Bound a stalled credential command
+    Given the credential command does not exit
+    When the lifecycle operation loads the stored credential
+    Then the command is killed and reaped within its deadline
+    And the operation returns a storage error and releases the lease
 ```
 
 ## Concrete steps and validation
@@ -596,6 +898,8 @@ cargo test -p repovec-core github_oauth::lifecycle
 cargo test -p repovecd --test github_oauth_client
 cargo test -p repovecd github_token_lifecycle
 cargo test -p repovecd --test github_token_lifecycle_bdd
+cargo test -p repovecd repository_listing_command
+cargo test -p repovecd github_token_store
 cargo run -p repovecd --example token-lifecycle-test
 make install-verus
 make verus
@@ -711,3 +1015,16 @@ orientation, and gate list now match the development build standard, the
 environment access policy, and the `make typecheck` and spelling gates.
 Cranelift compatibility is recorded as out of scope. The design, contracts, and
 proof obligations are unchanged, and implementation remains approval-gated.
+
+Revision note (2026-12-08): Rebased onto `main` at `c7e90cb`, after roadmap
+item 2.2.1 added the first stored-token consumer. Review found five gaps, now
+closed in the plan: the listing command loaded tokens directly from the store
+(single credential source and non-interactive mode added); a rejection did not
+name the credential it rejected (generations and stale-rejection handling
+added, with a new proof lemma); the order of deadline checks, validation, and
+refresh was ambiguous (fixed order of checks added); timeouts, cancellation,
+and lease duration were imprecise (operation budget, bounded subprocess
+contract, cancellation table, and lease scope added); and the proposed ADR
+number was taken (`adr-0005` allocated, with a recheck). The baseline,
+toolchain pin, and HTTP timeout values were corrected. Implementation remains
+approval-gated.

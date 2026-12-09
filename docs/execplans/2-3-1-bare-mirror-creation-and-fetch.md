@@ -19,12 +19,16 @@ Success is observable with a temporary upstream repository: synchronize it,
 change commits and refs upstream, synchronize again, and compare the mirror's
 ref names and object identifiers with the upstream advertisement. Its directory
 and existing object store survive the second operation. Private GitHub access
-uses the existing OAuth token without storing it in Git configuration.
+uses the credential that repository listing (2.2.1) already acquires, either
+the stored OAuth user token or an operator-supplied installation token, without
+storing it in Git configuration.
 
 This task delivers a library/application boundary plus a runnable example and
 end-to-end tests. It does not add repository discovery, a scheduler, worktrees,
 a new operator CLI, or automatic daemon startup synchronization. Those belong
-to 2.2, 2.3.2, and 2.3.3. The roadmap remains unchecked during planning.
+to 2.2.2, 2.2.3, 2.3.2, and 2.3.3; 2.2.1 repository listing is already
+delivered and supplies the identities and credentials this task consumes. The
+roadmap remains unchecked during planning.
 
 ## Constraints
 
@@ -61,6 +65,17 @@ to 2.2, 2.3.2, and 2.3.3. The roadmap remains unchecked during planning.
 - `clippy.toml` disallows reading or mutating the process environment and
   `std::env::set_current_dir`. Give each Git child its working directory through
   `Command::current_dir`, never by changing the process directory.
+- Every `assert!`, `assert_eq!`, and `assert_ne!` carries a diagnostic message
+  stating the failed expectation, as `AGENTS.md` now requires.
+- Before adding the mirror identity, `GitCommandRunner`, or any extracted
+  helper, apply the abstraction policy in `AGENTS.md`: sweep the repository for
+  equivalent behaviour, record the new item's scope and reuse policy, and
+  document the decision in the technical design or developers' guide.
+- Do not add a test that starts an example binary. Developers' guide section
+  9.5 forbids it: on a clean target directory `cargo test --all-targets`
+  produces no runnable example, and a nested build contends for compile
+  admission. Command-line behaviour lives in a library `cli` module that tests
+  drive in process.
 - `make lint` enforces complete Python docstring coverage through
   `interrogate` over `integration-tests`, `scripts`, and `tests`. Any Python
   fixture added by this task carries full docstrings and lives under one of
@@ -71,13 +86,15 @@ to 2.2, 2.3.2, and 2.3.3. The roadmap remains unchecked during planning.
 Stop, record a proposed deviation, set status to BLOCKED, and seek approval if
 implementation needs a different transport, a new daemon/CLI workflow, changes
 to provisioning ownership, a persistent metadata database, or more than 30
-non-snapshot source/configuration files. The proposed Git CLI dependency and new
-`base64`, `rustix`, `googletest`, and `pretty_assertions` crate requirements
-are within scope; other new runtime dependencies require review. `rustix` is
-reserved for safe Unix process-group termination and no-replace rename where
-the standard library lacks the required operation. Existing workspace test
-libraries may be reused. A necessary locking library is not silently added:
-first assess the pinned standard library's file-lock API.
+non-snapshot source/configuration files. The proposed Git CLI dependency and
+new direct `base64` and `rustix` crate requirements are within scope; both are
+already in `Cargo.lock` as transitive dependencies. Other new runtime
+dependencies require review. `rustix` is reserved for safe Unix process-group
+termination and no-replace rename where the standard library lacks the required
+operation. `googletest` and `pretty_assertions` are already workspace
+dependencies and `repovecd` development dependencies, so reuse them rather than
+adding requirements. A necessary locking library is not silently added: first
+assess the pinned standard library's file-lock API.
 
 Stop after three unsuccessful attempts at the same focused regression and
 report evidence rather than weakening its assertion. No elapsed-time limit is
@@ -111,6 +128,14 @@ likelihood). Record `git --version`, require the flags used here in integration
 tests, and validate authenticated smart HTTP locally. Do not use live GitHub
 accounts as a normal test dependency.
 
+R6: GitHub repositories can be renamed or transferred, which changes
+`{owner}/{repo}` while the numeric `RepositoryId` from 2.2.1 stays fixed
+(medium impact, low likelihood within this slice). The roadmap and technical
+design fix the owner/name layout, so this task keeps it. A rename yields a
+second mirror at the new path; detecting, moving, or retiring the old one
+belongs to reconciliation (2.2.3 and 2.3.3). Record this in the ADR rather than
+keying the path by identifier without design approval.
+
 ## Progress
 
 - [x] (2026-10-20) Renamed the clean session branch to the requested name.
@@ -124,6 +149,13 @@ accounts as a normal test dependency.
 - [x] (2026-11-18) Rebased onto `main` at `df8c445` without conflicts and
   revised this plan for the build standard, relocated ADRs, the extended gate
   set, and the removal of Cranelift from scope.
+- [x] (2026-12-09) Rebased onto `main` at `c7e90cb` without conflicts.
+  Revised the plan for delivered 2.2.1 repository listing (identity newtypes,
+  `GitHubCredential`, `UserTokenLoader`, in-process `cli` convention, and the
+  `test-support` feature), ADRs 0002 to 0004, workspace `googletest` and
+  `pretty_assertions`, the assertion-message and abstraction policies, and the
+  telemetry collection requirement. Replaced the example-subprocess smoke test
+  with an in-process `cli::run` test.
 - [ ] Obtain explicit plan approval.
 - [ ] M1: establish contracts, identity model, and executable test seams.
 - [ ] M2: implement safe initial mirror publication.
@@ -138,11 +170,30 @@ implementation provides redacted `AccessToken` values and
 `EncryptedGitHubTokenStore::load_token()`, so another token store is
 unnecessary.
 
+Repository listing (2.2.1, merged in `ffacb2f`) supplies more of the boundary
+than this plan originally assumed. `repovec_core::repository_listing` provides
+`RepositoryId`, `RepositoryOwner`, and `RepositoryName`, but they validate only
+emptiness and control characters and are documented as metadata, never
+filesystem paths. The mirror identity therefore cannot reuse them as path
+components unchanged; it is constructed from them by applying the stricter
+path-safety rules below. `repovecd` provides `GitHubCredential` (`User` holding
+`AccessToken`, `Installation` holding `InstallationAccessToken`), the explicit
+`PrincipalKind`, and the `repository_listing_command::UserTokenLoader` seam
+with a bounded standard-input installation token reader. The mirror composition
+reuses those seams rather than defining its own token loading.
+
+ADR numbers 0002 to 0004 are now taken (shared GitHub REST traversal, MCP
+transport baseline, grepai backend bridge), so the mirror ADR is `adr-0005` or
+the next free number at implementation time. ADR 0004 proposes a pooled grepai
+subprocess bridge, but it is gated on a spike and ships no reusable process
+supervisor, so the mirror runner cannot reuse one yet. If such a supervisor
+lands before M2, reassess under the abstraction policy before writing a second.
+
 CodeGraph was requested and its skill loaded, but no CodeGraph tools were
 exposed in this session, including after tool discovery. Wyvern used focused
 source reads; no graph-indexing success is claimed. The pinned toolchain was
-`nightly-2026-03-12` when this plan was drafted and is `nightly-2026-11-13` at
-the rebased baseline; Dependabot advances it regularly, so read
+`nightly-2026-03-12` when this plan was drafted and is `nightly-2026-12-02` at
+the 2026-12-09 rebased baseline; Dependabot advances it regularly, so read
 `rust-toolchain.toml` rather than this note. Borrow-checker posture is unknown
 and no design decision here depends on a particular borrow-checker mode.
 
@@ -159,6 +210,14 @@ enforcement, `rstest` 0.28, and the `docs/adrs/adr-nnnn-title-slug.md` naming
 scheme. None of these changes alters the mirror design. `main` also recorded
 that Cranelift is not adopted; the constraint above takes it out of scope for
 this task altogether.
+
+Between the 2026-11-18 and 2026-12-09 rebases, `main` delivered 2.2.1
+repository listing and the 4.1.1 Streamable HTTP endpoint, raised `rstest` to
+0.29, replaced Clippy's cognitive-complexity gate with Whitaker's macro-aware
+lint at a ceiling of 9 (`dylint.toml`), made the doctest gate require doctests,
+moved the `compile_time` warm-ups out of nextest's kill timers, and added a
+YAML lint baseline. Developers' guide sections 9 and 10 now record the listing
+and MCP adapter conventions this plan follows.
 
 ## Decision log
 
@@ -194,6 +253,18 @@ composition and an example subprocess smoke test close the wiring evidence gap.
 All six perspectives supported retaining the CLI and proportionate testing;
 operational assurance takes precedence over a smaller runner.
 
+D6 (2026-12-09, rebase revision, proposed): align with the delivered 2.2.1
+conventions. The mirror composition accepts a `GitHubCredential`, reusing
+`UserTokenLoader` for the user store and the bounded standard-input reader for
+installation tokens, instead of loading `AccessToken` itself. The mirror
+identity is built from `RepositoryOwner` and `RepositoryName` with stricter
+path-safety validation, so a listing observation feeds synchronization without
+a parallel parser. Operator command-line behaviour moves into an in-process
+`git_mirror_command::cli` module, replacing D5's example-subprocess smoke test,
+which developers' guide section 9.5 now forbids. The wiring evidence D5 wanted
+still comes from the end-to-end harness and `cli::run` driving the same
+composition the example calls.
+
 ## Outcomes & retrospective
 
 Planning only. No runtime behaviour or completed roadmap status is claimed. The
@@ -210,8 +281,16 @@ boundary. Existing examples are in `crates/repovecd/examples/`; OAuth ports are
 in `crates/repovecd/src/github_device_flow/mod.rs`, while the command runner
 and encrypted token loading are in `crates/repovecd/src/github_token_store/`.
 Follow their injection patterns, without expanding the credential-transform
-runner into a generic process framework. `repovecd` currently has no discovery
-caller to wire here.
+runner into a generic process framework. Repository listing lives in
+`crates/repovec-core/src/repository_listing/` (port, identity newtypes, and
+errors) and `crates/repovecd/src/repository_listing_command/` (credential
+acquisition, `cli`, and output), with `GitHubCredential` in
+`crates/repovecd/src/github_rest/credential.rs` re-exported through
+`repovecd::github_repository_client`. It is a one-shot composition with no
+reconciler, so `repovecd` still has no discovery caller to wire here.
+`repovecd` has a `test-support` feature for exposing crate-private seams to
+integration tests, and `repovec_test_helpers::capture_logs` records `tracing`
+output for telemetry assertions.
 
 Create pure mirror types under `crates/repovec-core/src/git_mirror/` and the
 runtime implementation under `crates/repovecd/src/git_mirror/`. Split identity,
@@ -221,10 +300,10 @@ fixtures stay beside mirror tests.
 
 ## Conformance basis
 
-Baseline: commit `df8c445b3a85b4be01da2c8b3e71f82a21e1082c`, the `main` head
-this branch was rebased onto on 2026-11-18. The plan was drafted against
-`7763a99f5dff25547a972888ed26d6381c465bb9`. No separate terms of reference or
-mirror-specific ADR exists at either baseline. Local labels below provide
+Baseline: commit `c7e90cb0a64e7e431fde5d65b574848a9020a199`, the `main` head
+this branch was rebased onto on 2026-12-09. Earlier baselines were `df8c445`
+(2026-11-18 rebase) and `7763a99` (drafting). No separate terms of reference or
+mirror-specific ADR exists at any of them. Local labels below provide
 traceability; they are not invented upstream requirement IDs.
 
 - C1: `docs/roadmap.md`, task 2.3.1, and
@@ -234,9 +313,14 @@ traceability; they are not invented upstream requirement IDs.
 - C2: `docs/adrs/adr-0001-repovec-directory-provisioning.md` and
   `docs/users-guide.md`, directory ownership contract → M1/M2 → traversal,
   symlink, ownership, and permission tests.
-- C3: technical design, “Authentication: device flow”, and
-  `docs/developers-guide.md`, environment access policy → M3 → credential
-  injection, redaction, and child-environment tests.
+- C3: technical design, “Authentication: device flow” and “Repository listing
+  (2.2.1)”, and `docs/developers-guide.md`, environment access policy and
+  section 9.4 credential seams → M3 → credential injection for both principal
+  kinds, redaction, and child-environment tests.
+- C5: `docs/developers-guide.md` section 9.5 and
+  [ADR 0002](../adrs/adr-0002-shared-github-rest-traversal.md) for composition,
+  in-process command-line testing, and fixture reuse → M4 → `cli::run` and
+  end-to-end tests through the shared composition.
 - C4: user verification and testing requirements → M1–M4 → the obligation
   evidence below and sequential milestone gates.
 
@@ -256,16 +340,17 @@ contracts; use `$verus` if the proof escalation described below is triggered.
 
 ## Behavioural contracts and abstract specification
 
-Let an identity be a pair `(owner, repository)` of nonempty validated ASCII
-components, normalized to lower case for GitHub's case-insensitive identity.
-Reject separators, control characters, dot/dot-dot components, URL syntax, and
-anything outside an explicit allowlist. Owner uses letters, digits, and
-hyphens; repository additionally permits underscore and dot. Apply a local
-safety bound of 100 ASCII bytes per component, leaving room for the storage
-suffix within Linux component limits. This is an appliance input bound, not a
-claim to validate every GitHub account-naming rule. Preserve a literal `.git`
-suffix in a repository name: the storage suffix is appended, never stripped.
-`name` and `name.git` therefore map to distinct directories.
+Let an identity be a pair `(owner, repository)`, constructed from a 2.2.1
+`RepositoryOwner` and `RepositoryName` (or equivalent operator input), of
+nonempty validated ASCII components, normalized to lower case for GitHub's
+case-insensitive identity. Reject separators, control characters, dot/dot-dot
+components, URL syntax, and anything outside an explicit allowlist. Owner uses
+letters, digits, and hyphens; repository additionally permits underscore and
+dot. Apply a local safety bound of 100 ASCII bytes per component, leaving room
+for the storage suffix within Linux component limits. This is an appliance
+input bound, not a claim to validate every GitHub account-naming rule. Preserve
+a literal `.git` suffix in a repository name: the storage suffix is appended,
+never stripped. `name` and `name.git` therefore map to distinct directories.
 
 Define `P(owner, repo) = [owner, repo + ".git"]`, relative to the trusted
 mirror root. Define `R` as a finite map from advertised names in `refs/*` to
@@ -317,11 +402,15 @@ Proposed names are `RepositoryIdentity`, `MirrorOutcome::{Created, Fetched}`,
 `synchronize(&self, identity: &RepositoryIdentity) -> Result<MirrorOutcome, MirrorError>`.
 The runtime adapter receives its root, credential context, Git executable,
 runner, monotonic clock, and timeout duration at construction. Credentials are
-not part of identity, outcome, path, or public diagnostic formatting. The
-shared bootstrap workflow owns orchestration through this port; avoid a
+not part of identity, outcome, path, or public diagnostic formatting. The shared
+`git_mirror_command` composition owns orchestration through this port; avoid a
 separate pass-through service whose only purpose is a fake-port test. The
-composition example loads `AccessToken` and constructs the concrete adapter;
-that adapter does not load tokens or invoke discovery itself.
+composition acquires one `GitHubCredential` through the 2.2.1 seams
+(`UserTokenLoader` or the bounded standard-input installation reader) and
+constructs the concrete adapter; that adapter does not load tokens or invoke
+discovery itself. Provide a fallible conversion from a `RepositorySummary`'s
+owner and name to `RepositoryIdentity` so a later reconciler needs no second
+parser.
 
 Use one synchronous operation, consistent with the current blocking OAuth
 adapters. Future async callers must schedule it off executor threads. A
@@ -364,21 +453,24 @@ A production remote is constructed as `https://github.com/{owner}/{repo}.git`;
 arbitrary user URLs, redirects, and credential-bearing URLs are rejected.
 Authenticate using a child-only HTTP Authorization header via Git's
 `--config-env` facility, encoding `x-access-token:<token>` as HTTP Basic
-authentication. Never use `-c` with the secret value. Reset inherited HTTP
-headers and credential helpers, disable prompts and redirects, retain TLS
-verification, and disable hooks. Clear inherited Git configuration, tracing,
-askpass, proxy, and repository-location variables using `Command::env_clear`;
-explicitly supply the minimal required locale, executable search path, and
-isolated configuration paths. The adapter must not log the child environment or
-raw Git stderr. Same-UID/root process inspection is outside the credential
-confidentiality boundary.
+authentication for either principal kind. In M1, confirm from GitHub's
+documentation that this username convention holds for OAuth user tokens as well
+as installation tokens. If it does not, select the username from the explicit
+`PrincipalKind`, never from a token prefix. Never use `-c` with the secret
+value. Reset inherited HTTP headers and credential helpers, disable prompts and
+redirects, retain TLS verification, and disable hooks. Clear inherited Git
+configuration, tracing, askpass, proxy, and repository-location variables using
+`Command::env_clear`; explicitly supply the minimal required locale, executable
+search path, and isolated configuration paths. The adapter must not log the
+child environment or raw Git stderr. Same-UID/root process inspection is
+outside the credential confidentiality boundary.
 
 Use existing `thiserror`, `camino`, `cap-std`, `tempfile`, and `tracing`. Add
-caret requirements for `base64`, `rustix`, `googletest`, and
-`pretty_assertions` after checking their current compatible releases. Reuse
-`rstest`, `rstest-bdd`, `insta`, and `proptest` from the workspace. Tests may
-inject local file or loopback smart-HTTP transports through a test fixture
-boundary; the production constructor must retain HTTPS/GitHub restrictions.
+caret requirements for `base64` and `rustix` after checking their current
+compatible releases. Reuse `rstest`, `rstest-bdd`, `insta`, `proptest`,
+`googletest`, and `pretty_assertions` from the workspace. Tests may inject
+local file or loopback smart-HTTP transports through a test fixture boundary;
+the production constructor must retain HTTPS/GitHub restrictions.
 
 ## Verification plan
 
@@ -550,8 +642,11 @@ operation, including indeterminate completion after a possible commit point. Do
 not infer precise authentication causes from localized stderr when Git supplies
 only a generic failure; retain a sanitized operation/status category. Record
 canonical identity, operation phase, lock-wait duration, execution duration,
-outcome, and sanitized failure category through tracing without raw stderr. Do
-not introduce repository-valued metric labels or a metrics subsystem.
+outcome, and sanitized failure category through tracing without raw stderr.
+Assert those events through `repovec_test_helpers::capture_logs` and document
+the operator collection path, as `AGENTS.md` now requires for new operational
+telemetry. This slice needs no metric. If one is later required, use the
+`metrics` crate with low-cardinality labels; never label by repository.
 
 Deliver C1 fetch and C3 authentication evidence. A repeated call returns
 Fetched even when no ref changes; it does not imply downloaded bytes. Retry
@@ -561,41 +656,47 @@ Reconciler and worktree delivery remain explicitly outside the plateau.
 
 ### M4: executable workflow, documentation, and completion
 
-Add `crates/repovecd/examples/sync_git_mirror.rs`: parse explicit owner/repo
-inputs, use appliance paths by default, load the encrypted token at the
-composition root, invoke the application port, and report a redacted result.
-Put the callable composition in `crates/repovecd/src/git_mirror/bootstrap.rs`
-with injected credential loader and validated transport settings; the example
-and end-to-end harness must both call it. Keep test transport construction out
-of the production example CLI. Keep environment access at the composition root;
-fixture code injects values. Provide an end-to-end harness that executes this
-same wiring with temporary paths, a fake credential loader, and the local
-smart-HTTP server. Cover first clone, second fetch, restart/reopen, invalid
-credentials, and failure retry. Run those lifecycle tests in process through
-the shared bootstrap function. Also launch the actual example as a subprocess
-to verify argument parsing, usage/error exit status, and redacted output; this
-smoke test does not need a production URL bypass. This tests persistence and
-transport end to end without provisioning secrets or contacting GitHub in
-normal CI.
+Add `crates/repovecd/examples/sync_git_mirror.rs`, following
+`list_github_repositories`: it supplies only the process streams and the
+production `UserTokenLoader`. Put argument parsing, usage text, and exit-status
+mapping in `crates/repovecd/src/git_mirror_command/cli/`, accepting explicit
+owner/repo inputs and the same `--user-store` and `--installation-token-stdin`
+credential modes as the listing command. Use appliance paths by default, invoke
+the application port, and report a redacted result. Put the callable
+composition in `crates/repovecd/src/git_mirror_command/mod.rs` with an injected
+credential loader and validated transport settings, returning a status that
+maps to documented exit codes; the `cli` module and end-to-end harness must
+both call it. Keep test transport construction out of the production example
+CLI. Keep environment access at the composition root; fixture code injects
+values. Provide an end-to-end harness that executes this same wiring with
+temporary paths, a fake credential loader, and the local smart-HTTP server.
+Cover first clone, second fetch, restart/reopen, invalid credentials, and
+failure retry. Run those lifecycle tests in process through the shared
+composition. Drive `cli::run` in process to verify argument parsing,
+usage/error exit status, and redacted output; do not start the example binary.
+This tests persistence and transport end to end without provisioning secrets or
+contacting GitHub in normal CI.
 
 The baseline has packaging assets but no cloud-init implementation; roadmap
 6.3.1 owns that later work. Document `/usr/bin/git` and its HTTPS transport as
 an explicit host prerequisite, and test the typed unavailable-Git outcome. Run
 the example smoke check on the target Linux environment and record its Git
-version. Add a dependency note to roadmap 6.3.1 so future provisioning installs
-Git; do not claim that this task provisions a complete appliance.
+version, running the example by hand rather than from the test suite. Add a
+dependency note to roadmap 6.3.1 so future provisioning installs Git; do not
+claim that this task provisions a complete appliance.
 
 Update `docs/repovec-appliance-technical-design.md` and add the next available
-`docs/adrs/adr-nnnn-git-mirror-synchronization.md` (`adr-0002` at the rebased
-baseline, following the documentation style guide's ADR template) for
-transport, publication, credentials, ref ownership, and verification
-boundaries. Reference the ADR from the design and `docs/contents.md`. Document
-internal interfaces in the technical design's mirror component section and
-reuse/test conventions in `docs/developers-guide.md`. Update
-`docs/users-guide.md` with path, Git prerequisite, permissions, example
-invocation, failure/retry behaviour, and explicitly pending automatic
-reconciliation. Update the repository-layout section if module structure
-changes.
+`docs/adrs/adr-nnnn-git-mirror-synchronization.md` (`adr-0005` at the
+2026-12-09 baseline, following the documentation style guide's ADR template)
+for transport, publication, credentials, ref ownership, rename handling (R6),
+and verification boundaries. Reference the ADR from the design and
+`docs/contents.md`. Document internal interfaces in the technical design's
+mirror component section, beside “Repository listing (2.2.1)”, and reuse/test
+conventions in a new mirror section of `docs/developers-guide.md` modelled on
+section 9. Update `docs/users-guide.md` with path, Git prerequisite,
+permissions, example invocation, failure/retry behaviour, and explicitly
+pending automatic reconciliation. Update the repository-layout section if
+module structure changes.
 
 Reconcile all obligations and source-document decisions, run the full gates,
 and mark only roadmap item 2.3.1 checked with a `Done:` explanation. Update
@@ -644,7 +745,7 @@ An authorized operator can later run the example against an accessible GitHub
 repository, then inspect the result:
 
 ```bash
-cargo run -p repovecd --example sync_git_mirror -- OWNER REPO
+cargo run -p repovecd --example sync_git_mirror -- --user-store /etc/repovec OWNER REPO
 /usr/bin/git --git-dir=/var/lib/repovec/git-mirrors/owner/repo.git rev-parse --is-bare-repository
 /usr/bin/git --git-dir=/var/lib/repovec/git-mirrors/owner/repo.git for-each-ref
 ```
@@ -706,3 +807,13 @@ the conformance baseline, ADR paths, toolchain note, and gate list (adding
 `make typecheck`, the build-tool prerequisites, `interrogate`, and the
 `set_current_dir` prohibition). Recorded that Cranelift compatibility is out of
 scope. The contracts, verification obligations, and milestones are unchanged.
+
+Revision note (2026-12-09, rebase): rebased onto `main` at `c7e90cb`. Updated
+the baseline, toolchain, dependency, and ADR-number references, and recorded
+what delivered 2.2.1 repository listing now supplies. D6 aligns credential
+acquisition, identity construction, and command-line testing with those
+conventions, replacing the example-subprocess smoke test with an in-process
+`cli::run` test. Added R6 (repository renames), C5, the assertion-message and
+abstraction-policy constraints, and the telemetry collection requirement. The
+mirror contracts, verification obligations V1 to V5, and milestone sequence are
+otherwise unchanged.

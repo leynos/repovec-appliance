@@ -126,6 +126,9 @@ SCRIPT_COVERAGE_ARGS := --cov=run_rust_tests --cov=run_whitaker --cov-fail-under
 # The runner's own dependencies travel in its uv script block; they are
 # repeated here because the test process imports it as a module rather
 # than launching it as a script.
+# Serial: 17 tests in the runner-script suite, which `make test` runs before the
+# Rust build and which the coverage floor above measures in one process, so
+# xdist's worker start-up would cost more than it saves.
 SCRIPT_PYTEST = PYTHONPATH=scripts $(UV_ENV) $(UV) run --no-project \
 	--python 3.13 --with cmd-mox==$(CMD_MOX_VERSION) \
 	--with cyclopts==$(CYCLOPTS_VERSION) --with plumbum==$(PLUMBUM_VERSION) \
@@ -292,6 +295,8 @@ _check-command-test-prereqs: _check-python ## (internal) Check cmd-mox prereqs
 	@"$(PYTHON)" -c 'import pytest, cmd_mox, cuprum' >/dev/null 2>&1 \
 		|| { echo "pytest, cmd-mox or cuprum not installed; skipping integration-command-test."; echo "Install dependencies via: cd $(INTEGRATION_TESTS_DIR) && uv sync"; exit 1; }
 
+# Serial: the two integration targets drive one Docker daemon and its
+# testcontainers, which the tests share, and they are not CI lanes.
 integration-test: _check-integration-prereqs ## Run testcontainers-based provisioning lifecycle tests
 	cd $(INTEGRATION_TESTS_DIR) && "$(PYTHON)" -m pytest -m integration provisioning $(PYTEST_FLAGS)
 
@@ -303,6 +308,8 @@ script-test: ## Validate the gate runner scripts
 	@$(UV_ENV) $(UV) tool run ruff@$(RUFF_VERSION) check --isolated --target-version py313 $(SCRIPT_PY_SRCS)
 	@$(SCRIPT_PYTEST) scripts/tests/test_run_rust_tests.py scripts/tests/test_run_whitaker.py -c /dev/null --rootdir=. -p no:cacheprovider -p cmd_mox.pytest_plugin --no-cmd-mox-auto-lifecycle $(SCRIPT_COVERAGE_ARGS)
 
+# Serial: 192 contract tests in 16 to 21 s in CI (jobs API, runs 47397343641
+# and 48696443885), so xdist's worker start-up would cost more than it saves.
 test-workflow-contracts: ## Validate the mutation-testing caller contract
 	uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' pytest tests/workflow_contracts -q
 

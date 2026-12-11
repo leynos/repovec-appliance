@@ -126,9 +126,9 @@ SCRIPT_COVERAGE_ARGS := --cov=run_rust_tests --cov=run_whitaker --cov-fail-under
 # The runner's own dependencies travel in its uv script block; they are
 # repeated here because the test process imports it as a module rather
 # than launching it as a script.
-# Serial: 17 tests in the runner-script suite, which `make test` runs before the
-# Rust build and which the coverage floor above measures in one process, so
-# xdist's worker start-up would cost more than it saves.
+# Serial: 17 tests in the runner-script suite, which the default serial `make test`
+# runs before the Rust build and which the coverage floor above measures in one
+# process, so xdist's worker start-up would cost more than it saves.
 SCRIPT_PYTEST = PYTHONPATH=scripts $(UV_ENV) $(UV) run --no-project \
 	--python 3.13 --with cmd-mox==$(CMD_MOX_VERSION) \
 	--with cyclopts==$(CYCLOPTS_VERSION) --with plumbum==$(PLUMBUM_VERSION) \
@@ -295,8 +295,10 @@ _check-command-test-prereqs: _check-python ## (internal) Check cmd-mox prereqs
 	@"$(PYTHON)" -c 'import pytest, cmd_mox, cuprum' >/dev/null 2>&1 \
 		|| { echo "pytest, cmd-mox or cuprum not installed; skipping integration-command-test."; echo "Install dependencies via: cd $(INTEGRATION_TESTS_DIR) && uv sync"; exit 1; }
 
-# Serial: the two integration targets drive one Docker daemon and its
-# testcontainers, which the tests share, and they are not CI lanes.
+# Serial: integration-test drives one Docker daemon and its testcontainers,
+# which the tests share. integration-command-test needs no container runtime;
+# integration-tests/pyproject.toml disables xdist for both targets. Neither is a
+# CI lane.
 integration-test: _check-integration-prereqs ## Run testcontainers-based provisioning lifecycle tests
 	cd $(INTEGRATION_TESTS_DIR) && "$(PYTHON)" -m pytest -m integration provisioning $(PYTEST_FLAGS)
 

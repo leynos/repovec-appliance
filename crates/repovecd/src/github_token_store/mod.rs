@@ -242,6 +242,27 @@ where
     pub const fn with_command(runner: R, command: Utf8PathBuf) -> Self { Self { runner, command } }
 }
 
+impl<R> SystemdCredsEncryptor<R>
+where
+    R: CommandRunner,
+{
+    /// Runs one `systemd-creds` transformation over the credential payload.
+    fn transform(
+        &self,
+        operation: &'static str,
+        input: &[u8],
+    ) -> Result<Vec<u8>, SystemdCredsError<R::Error>> {
+        run_systemd_creds_file_transform(&SystemdCredsTransform {
+            runner: &self.runner,
+            command: &self.command,
+            operation,
+            name: Some(TOKEN_CREDENTIAL_NAME),
+            input,
+            timeout: COMMAND_TIMEOUT,
+        })
+    }
+}
+
 impl<R> CredentialEncryptor for SystemdCredsEncryptor<R>
 where
     R: CommandRunner,
@@ -249,25 +270,11 @@ where
     type Error = SystemdCredsError<R::Error>;
 
     fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation: "encrypt",
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input: plaintext,
-            timeout: COMMAND_TIMEOUT,
-        })
+        self.transform("encrypt", plaintext)
     }
 
     fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation: "decrypt",
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input: ciphertext,
-            timeout: COMMAND_TIMEOUT,
-        })
+        self.transform("decrypt", ciphertext)
     }
 }
 

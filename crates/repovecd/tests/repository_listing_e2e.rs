@@ -5,6 +5,12 @@
 //! credential acquisition, the real adapter, and output ordering together. No
 //! test reaches GitHub, and every credential is a fake.
 
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "a shared assertion helper returns Result for its fallible setup but still asserts \
+              on the observable outcome; the assertion is the failure report"
+)]
+
 #[path = "common/listing_composition.rs"]
 mod listing_composition;
 #[path = "common/listing_observation.rs"]
@@ -36,6 +42,7 @@ use repovecd::{
     repository_listing_command::{
         CredentialError,
         IssuedUserToken,
+        LifecycleCategory,
         ListingMode,
         ListingRun,
         MAX_INSTALLATION_TOKEN_BYTES,
@@ -54,10 +61,17 @@ impl UserCredentialSource for UnusedUserTokens {
     fn acquire(&self, _root: &Utf8Path) -> Result<IssuedUserToken, CredentialError> {
         Err(CredentialError::UserStore {
             reason: "installation mode must not read the user store".to_owned(),
+            category: LifecycleCategory::Configuration,
         })
     }
 
-    fn report_rejection(&self, _root: &Utf8Path, _generation: CredentialGeneration) {}
+    fn report_rejection(
+        &self,
+        _root: &Utf8Path,
+        _generation: CredentialGeneration,
+    ) -> Result<(), LifecycleCategory> {
+        Ok(())
+    }
 }
 
 /// A writer that refuses every byte past a fixed budget.
@@ -314,54 +328,82 @@ fn an_output_failure_keeps_the_lines_it_already_wrote() {
     );
 }
 
+/// What a refused user-store run must report and why it sent nothing.
+struct RefusalExpectation {
+    /// Status the run must report.
+    status: RunStatus,
+    /// Cause the diagnostic must name.
+    cause: &'static str,
+    /// Why zero requests must have been sent.
+    no_request_reason: &'static str,
+}
+
 #[test]
-fn a_whitespace_user_credential_fails_before_any_request() {
+fn a_whitespace_user_credential_fails_before_any_request() -> Result<(), Box<dyn std::error::Error>>
+{
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let root = Utf8PathBuf::from_path_buf(directory.path().to_path_buf())
         .expect("the temporary path is UTF-8");
     let witnesses = WitnessRegistry::new();
-    store_user_token(&root, "gho_bad token", &witnesses)
-        .expect("the store persists any bearer value it is given");
-    let server = RecordingServer::start(Vec::new()).expect("the scripted server should start");
-    let mut stdin = io::empty();
+    store_user_token(&root, "gho_bad token", &witnesses)?;
 
-    let observed = observe(
-        &server,
-        ListingMode::UserStore { root },
-        &mut stdin,
-        &EncryptedUserTokens::new(&witnesses, None, None, None),
+    assert_user_store_refused_before_any_request(
+        &root,
+        &witnesses,
+        &RefusalExpectation {
+            status: RunStatus::ListingFailure,
+            cause: "invalid_input",
+            no_request_reason: "a credential that cannot be a header value must never be sent",
+        },
     )
-    .expect("the composition fixture should run");
-
-    observed.assert_refused(RunStatus::ListingFailure, "invalid_input");
-    assert_eq!(
-        server.request_count(),
-        0,
-        "a credential that cannot be a header value must never be sent"
-    );
 }
 
 #[test]
-fn an_unreadable_user_store_fails_before_any_request() {
+fn an_unreadable_user_store_fails_before_any_request() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let root = Utf8PathBuf::from_path_buf(directory.path().join("absent"))
         .expect("the temporary path is UTF-8");
-    let witnesses = WitnessRegistry::new();
-    let server = RecordingServer::start(Vec::new()).expect("the scripted server should start");
+
+    assert_user_store_refused_before_any_request(
+        &root,
+        &WitnessRegistry::new(),
+        &RefusalExpectation {
+            status: RunStatus::CredentialFailure,
+            cause: "could not be loaded",
+            no_request_reason: "no request may be attempted without a credential",
+        },
+    )
+}
+
+/// Runs a user-store listing from `root` and asserts it is refused, unsent.
+///
+/// # Errors
+///
+/// Returns the fixture's construction or decoding failure rather than
+/// panicking, so a broken fixture is reported as a failed test.
+fn assert_user_store_refused_before_any_request(
+    root: &Utf8Path,
+    witnesses: &WitnessRegistry,
+    expectation: &RefusalExpectation,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = RecordingServer::start(Vec::new())?;
     let mut stdin = io::empty();
 
     let observed = observe(
         &server,
-        ListingMode::UserStore { root },
+        ListingMode::UserStore {
+            root: root.to_path_buf(),
+        },
         &mut stdin,
-        &EncryptedUserTokens::new(&witnesses, None, None, None),
-    )
-    .expect("the composition fixture should run");
+        &EncryptedUserTokens::new(witnesses, None, None, None),
+    )?;
 
-    observed.assert_refused(RunStatus::CredentialFailure, "could not be loaded");
+    observed.assert_refused(expectation.status, expectation.cause);
     assert_eq!(
         server.request_count(),
         0,
-        "no request may be attempted without a credential"
+        "{}",
+        expectation.no_request_reason
     );
+    Ok(())
 }

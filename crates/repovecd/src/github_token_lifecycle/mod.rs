@@ -17,7 +17,7 @@ mod witness;
 
 pub use adapters::{OsGenerationSource, SystemWallClock};
 pub use budget::{DEVICE_FLOW_EXTENSION_LIMIT, NON_INTERACTIVE_BUDGET};
-pub use failure::{ConfigurationError, LifecycleFailure};
+pub use failure::{ConfigurationError, LifecycleCategory, LifecycleFailure};
 pub use http::{GitHubCredentialHttp, GitHubIdentityClient};
 pub use operation::{
     EnsureMode,

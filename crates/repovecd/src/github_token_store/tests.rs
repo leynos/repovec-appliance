@@ -224,43 +224,48 @@ fn a_missing_record_is_reported_separately(
     Ok(())
 }
 
-#[rstest]
-fn a_legacy_bearer_decodes_as_legacy(
-    store_fixture: Result<StoreFixture, FixtureError>,
-) -> Result<(), Box<dyn Error>> {
-    let fixture = store_fixture?;
-    let ciphertext = PrefixEncryptor.encrypt(b"gho_legacy")?;
+/// Writes `plaintext` as the encrypted credential of `fixture`.
+fn write_plaintext_record(fixture: &StoreFixture, plaintext: &[u8]) -> Result<(), Box<dyn Error>> {
+    let ciphertext = PrefixEncryptor.encrypt(plaintext)?;
     write_root_file(
         &fixture.root,
         EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
         &ciphertext,
     )?;
-
-    let lease = fixture.store.acquire_lease()?;
-    assert!(
-        matches!(lease.load_record()?, LoadedRecord::Legacy(_)),
-        "an unprefixed bearer must decode as a legacy record"
-    );
     Ok(())
 }
 
+/// How a plaintext record must decode.
+enum DecodeExpectation {
+    /// The record decodes as a legacy bare bearer.
+    Legacy,
+    /// The record fails closed rather than fall back to legacy.
+    Corrupt,
+}
+
 #[rstest]
-fn a_prefixed_record_that_fails_to_decode_is_never_legacy(
+#[case(b"gho_legacy".as_slice(), DecodeExpectation::Legacy)]
+#[case(b"repovec-github-token-v1\n{".as_slice(), DecodeExpectation::Corrupt)]
+fn a_plaintext_record_decodes_or_fails_closed(
     store_fixture: Result<StoreFixture, FixtureError>,
+    #[case] plaintext: &[u8],
+    #[case] expected: DecodeExpectation,
 ) -> Result<(), Box<dyn Error>> {
     let fixture = store_fixture?;
-    let ciphertext = PrefixEncryptor.encrypt(b"repovec-github-token-v1\n{")?;
-    write_root_file(
-        &fixture.root,
-        EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
-        &ciphertext,
-    )?;
-
+    write_plaintext_record(&fixture, plaintext)?;
     let lease = fixture.store.acquire_lease()?;
-    assert!(
-        matches!(lease.load_record(), Err(TokenStoreError::RecordDecode(_))),
-        "a corrupt prefixed record must fail closed, not fall back to legacy"
-    );
+    let loaded = lease.load_record();
+
+    match expected {
+        DecodeExpectation::Legacy => assert!(
+            matches!(loaded, Ok(LoadedRecord::Legacy(_))),
+            "an unprefixed bearer must decode as a legacy record"
+        ),
+        DecodeExpectation::Corrupt => assert!(
+            matches!(loaded, Err(TokenStoreError::RecordDecode(_))),
+            "a corrupt prefixed record must fail closed, not fall back to legacy"
+        ),
+    }
     Ok(())
 }
 
@@ -269,12 +274,7 @@ fn an_unsupported_record_version_fails_closed(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
     let fixture = store_fixture?;
-    let ciphertext = PrefixEncryptor.encrypt(b"repovec-github-token-v9\n{}")?;
-    write_root_file(
-        &fixture.root,
-        EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
-        &ciphertext,
-    )?;
+    write_plaintext_record(&fixture, b"repovec-github-token-v9\n{}")?;
 
     let lease = fixture.store.acquire_lease()?;
     assert!(

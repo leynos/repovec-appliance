@@ -141,11 +141,7 @@ impl CredentialHttp for FakeHttp {
         _refresh_token: &RefreshToken,
         _timeout: Duration,
     ) -> Result<RefreshOutcome, HttpError> {
-        self.calls.borrow_mut().push("refresh");
-        self.refreshes
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Err(HttpError::Uncertain))
+        dequeue(&self.calls, &self.refreshes, "refresh")
     }
 
     fn validate(
@@ -153,12 +149,21 @@ impl CredentialHttp for FakeHttp {
         _token: &AccessToken,
         _timeout: Duration,
     ) -> Result<ValidationOutcome, HttpError> {
-        self.calls.borrow_mut().push("validate");
-        self.validations
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Err(HttpError::Uncertain))
+        dequeue(&self.calls, &self.validations, "validate")
     }
+}
+
+/// Records one call and returns the next queued outcome, or uncertainty.
+fn dequeue<T>(
+    calls: &RefCell<Vec<&'static str>>,
+    queue: &RefCell<VecDeque<Result<T, HttpError>>>,
+    label: &'static str,
+) -> Result<T, HttpError> {
+    calls.borrow_mut().push(label);
+    queue
+        .borrow_mut()
+        .pop_front()
+        .unwrap_or(Err(HttpError::Uncertain))
 }
 
 /// A device-flow adapter that approves after one poll.
@@ -237,29 +242,23 @@ impl Sleeper for NoSleep {
     fn sleep(&self, _duration: Duration) {}
 }
 
-/// Builds an issued credential with a refresh token.
-fn issued_with_refresh(secret: &str) -> IssuedCredential {
+/// Builds an issued credential, carrying a refresh token when asked.
+fn issued_credential(secret: &str, refresh: bool) -> IssuedCredential {
     IssuedCredential {
         access_token: AccessToken::new(secret, ["repo"]),
-        refresh_token: Some(RefreshToken::new("ghr_refresh")),
+        refresh_token: refresh.then(|| RefreshToken::new("ghr_refresh")),
         lifetime: CredentialLifetime {
             access: Some(Duration::from_secs(60)),
-            refresh: Some(Duration::from_secs(600)),
+            refresh: refresh.then(|| Duration::from_secs(600)),
         },
     }
 }
 
+/// Builds an issued credential with a refresh token.
+fn issued_with_refresh(secret: &str) -> IssuedCredential { issued_credential(secret, true) }
+
 /// Builds an issued credential without a refresh token.
-fn issued(secret: &str) -> IssuedCredential {
-    IssuedCredential {
-        access_token: AccessToken::new(secret, ["repo"]),
-        refresh_token: None,
-        lifetime: CredentialLifetime {
-            access: Some(Duration::from_secs(60)),
-            refresh: None,
-        },
-    }
-}
+fn issued(secret: &str) -> IssuedCredential { issued_credential(secret, false) }
 
 /// Builds metadata for a credential issued at `issued_at`.
 fn metadata(generation: u128, issued_at: i64, refresh: bool) -> CredentialMetadata {
@@ -358,7 +357,9 @@ impl Harness {
     }
 }
 
+mod emission_cases;
 mod operation_cases;
+mod recovery_cases;
 mod rejection_cases;
 
 mod event_cases;

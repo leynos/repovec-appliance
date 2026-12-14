@@ -171,6 +171,15 @@ flow without requiring a browser on the VM.
   - Detect token expiry and re-initiate the device flow when refresh is not
     available.
   - Log token lifecycle events to journald.
+  - Status: complete. A pure lifecycle kernel in `repovec-core` decides
+    release, validation, refresh, and reauthentication against recorded
+    evidence, and `repovecd` runs it as one serialized, budgeted, cancellable
+    operation behind an exclusive lease. The encrypted record is versioned,
+    generations make rejection reports stale-safe, and the operation emits
+    journal events with no secret. The repository-listing `--user-store` path
+    is the first consumer. Release safety, retirement permanence, and
+    stale-rejection non-interference are proved in Verus; the design is
+    recorded in `adrs/adr-0005-github-token-lifecycle.md`.
 - [ ] 2.1.3. Implement permissions checking
   - After authentication, verify the token's scopes are sufficient for
     repository listing and (optionally) webhook creation.

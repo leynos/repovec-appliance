@@ -21,7 +21,7 @@ use thiserror::Error;
 
 use super::ListingMode;
 use crate::github_repository_client::{GitHubCredential, InstallationAccessToken};
-pub use crate::github_token_lifecycle::IssuedUserToken;
+pub use crate::github_token_lifecycle::{IssuedUserToken, LifecycleCategory};
 
 /// Largest installation token accepted from standard input, in bytes.
 ///
@@ -32,14 +32,18 @@ pub const MAX_INSTALLATION_TOKEN_BYTES: usize = 16 * 1024;
 /// A credential that could not be acquired before any request was attempted.
 ///
 /// Both variants carry sanitized text only: no token, no store path, and no
-/// raw adapter error chain reaches the diagnostic.
+/// raw adapter error chain reaches the diagnostic. A user-store failure also
+/// carries its bounded lifecycle category, so the diagnostic and the journal
+/// distinguish "retry later" from "log in again".
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum CredentialError {
-    /// The provisioned user credential could not be loaded or decrypted.
+    /// The provisioned user credential could not be obtained.
     #[error("the provisioned user credential could not be loaded: {reason}")]
     UserStore {
-        /// Stable reason reported by the credential store.
+        /// Stable reason reported by the credential store or operation.
         reason: String,
+        /// Bounded lifecycle category the composition recorded.
+        category: LifecycleCategory,
     },
     /// The installation token supplied on standard input was unusable.
     #[error("the installation token on standard input is unusable: {reason}")]
@@ -54,20 +58,37 @@ pub enum CredentialError {
 /// The composition root supplies the implementation, so the lifecycle
 /// operation and its encrypted store stay composition-root concerns. The
 /// listing command never reads the store itself.
+///
+/// Both methods are commands with external effects, not queries: `acquire` may
+/// hold the writer lease, send a refresh, an identity-validation request, or a
+/// device authorization, and commit a new durable record; `report_rejection`
+/// may commit a retirement. Neither name hides that.
 pub trait UserCredentialSource {
     /// Obtains a usable stored user credential below `root`.
     ///
     /// # Errors
     ///
-    /// Returns [`CredentialError::UserStore`] with a stable reason when no
-    /// usable credential can be obtained.
+    /// Returns [`CredentialError::UserStore`] with a stable reason and its
+    /// bounded [`LifecycleCategory`] when no usable credential can be obtained.
     fn acquire(&self, root: &Utf8Path) -> Result<IssuedUserToken, CredentialError>;
 
     /// Reports an authoritative rejection of the generation the run used.
     ///
-    /// The report is best-effort: a failure to record it is logged but does not
-    /// change the listing outcome.
-    fn report_rejection(&self, root: &Utf8Path, generation: CredentialGeneration);
+    /// This is best-effort by design: the caller already has a failed listing
+    /// to report, so a failure to record the rejection must not replace it.
+    /// The returned error is therefore observed and logged, never propagated
+    /// as a second failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bounded lifecycle category when the retirement could not be
+    /// recorded, so a caller can log an actionable reason instead of dropping
+    /// it.
+    fn report_rejection(
+        &self,
+        root: &Utf8Path,
+        generation: CredentialGeneration,
+    ) -> Result<(), LifecycleCategory>;
 }
 
 /// The credential one run acquired, with its generation when it has one.

@@ -14,6 +14,8 @@
 //!
 //! use repovecd::repository_listing_command::{
 //!     CredentialError,
+//!     IssuedUserToken,
+//!     LifecycleCategory,
 //!     UserCredentialSource,
 //!     cli::{CliRun, run},
 //! };
@@ -21,13 +23,10 @@
 //! struct NoUserStore;
 //!
 //! impl UserCredentialSource for NoUserStore {
-//!     fn acquire(
-//!         &self,
-//!         _root: &camino::Utf8Path,
-//!     ) -> Result<repovecd::repository_listing_command::IssuedUserToken, CredentialError>
-//!     {
+//!     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
 //!         Err(CredentialError::UserStore {
 //!             reason: "not configured in this example".to_owned(),
+//!             category: LifecycleCategory::Configuration,
 //!         })
 //!     }
 //!
@@ -35,7 +34,8 @@
 //!         &self,
 //!         _root: &camino::Utf8Path,
 //!         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
-//!     ) {
+//!     ) -> Result<(), LifecycleCategory> {
+//!         Ok(())
 //!     }
 //! }
 //!
@@ -109,6 +109,8 @@ pub struct CliRun<'a> {
 ///
 /// use repovecd::repository_listing_command::{
 ///     CredentialError,
+///     IssuedUserToken,
+///     LifecycleCategory,
 ///     UserCredentialSource,
 ///     cli::{CliRun, run},
 /// };
@@ -116,13 +118,10 @@ pub struct CliRun<'a> {
 /// struct NoUserStore;
 ///
 /// impl UserCredentialSource for NoUserStore {
-///     fn acquire(
-///         &self,
-///         _root: &camino::Utf8Path,
-///     ) -> Result<repovecd::repository_listing_command::IssuedUserToken, CredentialError>
-///     {
+///     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
 ///         Err(CredentialError::UserStore {
 ///             reason: "not configured in this example".to_owned(),
+///             category: LifecycleCategory::Configuration,
 ///         })
 ///     }
 ///
@@ -130,7 +129,8 @@ pub struct CliRun<'a> {
 ///         &self,
 ///         _root: &camino::Utf8Path,
 ///         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
-///     ) {
+///     ) -> Result<(), LifecycleCategory> {
+///         Ok(())
 ///     }
 /// }
 ///

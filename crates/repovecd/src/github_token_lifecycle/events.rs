@@ -67,6 +67,23 @@ pub(super) fn refresh_failed(generation: CredentialGeneration, reason: &'static 
     );
 }
 
+/// Emits `validation_uncertain` for a transport, timeout, or unexpected status.
+pub(super) fn validation_uncertain(reason: &'static str) {
+    warn!(
+        event = "validation_uncertain",
+        reason, "identity validation did not prove the stored credential usable",
+    );
+}
+
+/// Emits `validation_accepted` when GitHub accepted the credential.
+pub(super) fn validation_accepted(generation: CredentialGeneration) {
+    info!(
+        event = "validation_accepted",
+        credential_generation = %generation,
+        "GitHub accepted the stored credential",
+    );
+}
+
 /// Emits `reauthentication_required` once the credential is retired.
 pub(super) fn reauthentication_required(generation: CredentialGeneration, reason: &'static str) {
     info!(

@@ -199,7 +199,12 @@ state, archive state, or privacy.
   exit code. Its completion event is emitted only after domain validation and
   the output write both succeeded; a failure event carries the sanitized
   category, elapsed time, and, for a traversal failure, the accepted page and
-  record counts supplied by the adapter that owns the traversal.
+  record counts supplied by the adapter that owns the traversal. A credential
+  failure carries the bounded `LifecycleCategory` of the lifecycle operation
+  that produced it, so the journal distinguishes a transient retry from a
+  required login. The production credential source,
+  `repository_listing_command::production::EncryptedUserTokens`, lives in the
+  library rather than a diagnostics example, so the wiring has a stable home.
 - The adapter records its own completion only after domain validation, carrying
   the accepted page and record counts and the total response-body bytes, so a
   completed run and a failed one report the same counts in the same vocabulary.

@@ -69,6 +69,7 @@ Feature: Recover GitHub authentication when credentials expire
     And no device authorization request is sent
 
   Scenario: Diagnostics never reveal a secret
-    Given a lifecycle failure that carries an adapter error
+    Given a lifecycle failure whose source carries a sentinel secret
     When the failure is formatted
-    Then no access token or refresh token appears in the text
+    Then the source secret does not appear in the text
+    And no access token or refresh token appears in the text

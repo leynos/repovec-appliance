@@ -55,6 +55,21 @@ pub struct FakeDeviceError;
 /// The failure type the world observes.
 pub type Failure = LifecycleFailure<FakeStoreError, FakeDeviceError>;
 
+/// The sentinel secret a secret-bearing source error carries.
+pub const SENTINEL_SECRET: &str = "gho_sentinel_store_key";
+
+/// A store failure whose own text carries a sentinel secret.
+///
+/// The operation's `Display` must not forward a source's message, so a
+/// diagnostic built from this error proves that by construction: the text
+/// would appear if the failure ever concatenated its source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("the backend rejected gho_sentinel_store_key")]
+pub struct SentinelStoreError;
+
+/// The failure type carrying a secret-bearing source for diagnostics tests.
+pub type SentinelFailure = LifecycleFailure<SentinelStoreError, FakeDeviceError>;
+
 /// An in-memory session.
 pub(super) struct FakeSession {
     /// Current record.
@@ -142,11 +157,7 @@ impl CredentialHttp for FakeHttp {
         _refresh_token: &RefreshToken,
         _timeout: Duration,
     ) -> Result<RefreshOutcome, HttpError> {
-        self.calls.borrow_mut().push("refresh");
-        self.refreshes
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Err(HttpError::Uncertain))
+        dequeue(&self.calls, &self.refreshes, "refresh")
     }
 
     fn validate(
@@ -154,12 +165,21 @@ impl CredentialHttp for FakeHttp {
         _token: &AccessToken,
         _timeout: Duration,
     ) -> Result<ValidationOutcome, HttpError> {
-        self.calls.borrow_mut().push("validate");
-        self.validations
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Err(HttpError::Uncertain))
+        dequeue(&self.calls, &self.validations, "validate")
     }
+}
+
+/// Records one call and returns the next queued outcome, or uncertainty.
+fn dequeue<T>(
+    calls: &RefCell<Vec<&'static str>>,
+    queue: &RefCell<VecDeque<Result<T, HttpError>>>,
+    label: &'static str,
+) -> Result<T, HttpError> {
+    calls.borrow_mut().push(label);
+    queue
+        .borrow_mut()
+        .pop_front()
+        .unwrap_or(Err(HttpError::Uncertain))
 }
 
 /// A device-flow adapter with a scripted approval.

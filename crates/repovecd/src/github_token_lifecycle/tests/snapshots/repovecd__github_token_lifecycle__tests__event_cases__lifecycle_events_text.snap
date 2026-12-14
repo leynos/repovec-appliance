@@ -5,6 +5,8 @@ expression: text
  INFO repovecd::github_token_lifecycle::events: loaded a stored GitHub credential event="token_loaded" credential_generation=00000000000000000000000000000007 status="ready"
  INFO repovecd::github_token_lifecycle::events: the stored GitHub credential reached its known deadline event="token_expired" credential_generation=00000000000000000000000000000007 reason="known_deadline"
  WARN repovecd::github_token_lifecycle::events: GitHub rejected the stored credential event="token_rejected" credential_generation=00000000000000000000000000000007 reason="authentication_rejected"
+ INFO repovecd::github_token_lifecycle::events: GitHub accepted the stored credential event="validation_accepted" credential_generation=00000000000000000000000000000007
+ WARN repovecd::github_token_lifecycle::events: identity validation did not prove the stored credential usable event="validation_uncertain" reason="uncertain_transport"
  INFO repovecd::github_token_lifecycle::events: exchanging the stored refresh credential event="refresh_started" credential_generation=00000000000000000000000000000007
  INFO repovecd::github_token_lifecycle::events: GitHub returned a replacement credential event="refresh_succeeded" credential_generation=00000000000000000000000000000007 outcome="committed"
  WARN repovecd::github_token_lifecycle::events: the refresh exchange did not produce a replacement event="refresh_failed" credential_generation=00000000000000000000000000000007 reason="refresh_uncertain"

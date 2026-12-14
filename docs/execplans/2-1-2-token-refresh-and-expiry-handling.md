@@ -2,8 +2,8 @@
 
 ## Status and purpose
 
-Status: IMPLEMENTATION COMPLETE — implementation and focused validation
-complete on 2026-12-14; full gates and merge are recorded in the pull request.
+Status: COMPLETE — implementation, focused validation, and the full local gate
+suite completed on 2026-12-14. Merge is recorded in the pull request.
 
 This plan extends GitHub authentication so an expired credential is refreshed
 when possible and otherwise starts one new device authorization flow. Token
@@ -130,14 +130,17 @@ come from the source and the verifier.
       exposed test-target import and dead-code findings; those were fixed and
       the final focused compile/test runs are in progress behind the shared
       admission queue.
-- [ ] EP-M2: Deliver metadata-preserving HTTP and encrypted storage adapters.
+- [x] EP-M2: Deliver metadata-preserving HTTP and encrypted storage adapters.
       Source complete: versioned record, legacy reader, lease, bounded command
-      runner, metadata-preserving wire adapter, and refresh exchange.
-- [ ] EP-M3: Deliver lifecycle orchestration and journal events. Source
+      runner, metadata-preserving wire adapter, and refresh exchange. Covered
+      by record-codec, lease, command-runner, and real `systemd-creds` tests.
+- [x] EP-M3: Deliver lifecycle orchestration and journal events. Source
       complete: `ensure_usable_token`, `report_rejection`, the operation
       budget, cancellation, witnesses, generations, events, identity HTTP
-      adapter, and the listing command's lifecycle-backed credential source;
-      application tests and gates pending.
+      adapter, and the listing command's lifecycle-backed credential source.
+      Application tests, the operation-level event-emission cases, and the
+      corrupt-record recovery cases pass; the full gate suite is recorded under
+      EP-M4.
 - [x] 2026-12-09: Reconciled the behavioural-test sources: the lifecycle
       world's fake errors and helpers are owned by one module, each target
       registers its scenarios once, and the step table scripts the refresh
@@ -215,7 +218,13 @@ come from the source and the verifier.
   filesystem call remains; `rustix` is a Unix-only dependency of `repovecd`,
   and the developers guide records the decision. This is a real fix rather than
   a `dylint.toml` exclusion.
-- [ ] EP-M4: Demonstrate workflows, reconcile documentation, mark 2.1.2 done.
+- [x] EP-M4: Demonstrate workflows, reconcile documentation, mark 2.1.2 done.
+      The journal smoke ran in transient user unit
+      `repovec-token-lifecycle-proof-1796999333` (exit 0) and produced the ten
+      lifecycle events in order with every sentinel absent. The users' guide,
+      developers' guide, and `docs/migrations/0-2-0.md` describe the record,
+      the one-way migration, the exit status, `REPOVEC_GITHUB_CLIENT_ID`, and
+      the journal events. Roadmap 2.1.2 is checked and marked complete.
 
 ## Surprises & discoveries
 
@@ -436,18 +445,22 @@ evidence must distinguish the two.
   timeouts, generations, witnesses, and the documented events. The listing
   command's user-store mode now obtains its credential from this source and
   reports a rejected generation before mapping the failure.
-- Application tests are written for the witnessed release, one validation,
-  expired refresh, one device flow, non-interactive reauthentication,
+- Application tests cover the witnessed release, one validation, expired
+  refresh, one device flow, non-interactive reauthentication,
   rejected-with-refresh rotation, transient failure, uncertain refresh
   retirement, failed replacement commit, and matching/stale rejection reports.
-  Listing integration tests are written for silent refresh before listing, a
-  `401` retiring exactly the used generation, and a store needing
-  reauthentication failing without a request. Their execution evidence is
-  recorded once the gates run.
-- Validation evidence: the focused library, BDD, integration, doctest,
-  generated-history, and real-subprocess suites pass; the journal smoke test
-  records the expected redacted event order; the full gates and Verus are
-  recorded in the pull request.
+  Listing integration tests cover silent refresh before listing, a `401`
+  retiring exactly the used generation, a store needing reauthentication
+  failing without a request, and a witnessed credential listing with no refresh
+  or store write. Operation-level event-emission cases and corrupt-record
+  recovery cases assert that removing an emission or the pre-login preservation
+  fails the suite.
+- Validation evidence (2026-12-14): `cargo test -p repovecd --lib` passes 216
+  tests; the focused BDD, listing-lifecycle, listing end-to-end, and OAuth
+  client suites pass; the journal smoke test records the expected redacted
+  event order in unit `repovec-token-lifecycle-proof-1796999333`; `make verus`
+  reports 19 verified, 0 errors; the full sequential gates and their results
+  are recorded in the pull request.
 
 Planning-only note (superseded): no feature or proof had been implemented at
 approval time, no implementation gate had been claimed, and the roadmap task is

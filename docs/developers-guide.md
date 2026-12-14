@@ -1833,16 +1833,24 @@ Production composes the lifecycle operation (`ensure_usable_token`) over
 `EncryptedGitHubTokenStore`, `GitHubCredentialHttp`, and the device-flow
 client; tests use a reversible encryptor with scripted endpoints, or a source
 that fails if it is called at all, which proves installation mode never reads
-the user store. The source acquires the exclusive lease, runs one lifecycle
-invocation, and returns the token with its generation. The store exposes no
-token-returning reader: every release goes through the operation's recorded
-clock consistency, durable status, in-process witness, and known-deadline
-checks. A legacy, retired, or expired record maps to the credential failure
-with a stable reason; it is never reinterpreted as usable. The listing command
-reports an authenticated `401` against the generation it used, and the
-operation retires only that generation. Installation tokens arrive through the
-injected `Read` stream, bounded to `MAX_INSTALLATION_TOKEN_BYTES` and validated
-into `InstallationAccessToken` before the adapter is built.
+the user store. The production implementation, `EncryptedUserTokens`, lives in
+`repository_listing_command::production` rather than a diagnostics example, so
+the wiring has a stable home and a future `repovectl` command can reuse it. The
+source acquires the exclusive lease, runs one lifecycle invocation, and returns
+the token with its generation. The store exposes no token-returning reader:
+every release goes through the operation's recorded clock consistency, durable
+status, in-process witness, and known-deadline checks. A legacy, retired, or
+expired record maps to the credential failure with a bounded
+`LifecycleCategory` and a stable reason; it is never reinterpreted as usable.
+The listing run records that category as its failure slug, so the journal
+distinguishes `busy`, `retryable`, and `reauthentication_required` without
+reading source. The listing command reports an authenticated `401` against the
+generation it used, and the operation retires only that generation;
+`report_rejection` returns a `Result<(), LifecycleCategory>` so a failed
+retirement is logged with its category rather than dropped. Installation tokens
+arrive through the injected `Read` stream, bounded to
+`MAX_INSTALLATION_TOKEN_BYTES` and validated into `InstallationAccessToken`
+before the adapter is built.
 
 Credential and listing errors carry fixed, secret-free `Display` strings. Keep
 them that way: diagnostics reach an operator terminal, and a captured

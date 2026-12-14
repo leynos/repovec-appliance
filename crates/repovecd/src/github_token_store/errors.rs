@@ -25,7 +25,7 @@ where
     /// The encrypted record could not be decrypted.
     #[error("failed to decrypt the GitHub credential record")]
     Decrypt(#[source] E),
-    /// The record could not be serialised.
+    /// The record could not be serialized.
     #[error("failed to encode the GitHub credential record")]
     Encode(#[source] serde_json::Error),
     /// The record could not be parsed.

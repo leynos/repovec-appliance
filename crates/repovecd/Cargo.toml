@@ -13,6 +13,7 @@ test-support = []
 [dependencies]
 camino.workspace = true
 cap-std.workspace = true
+getrandom = "0.3.4"
 monotony.workspace = true
 nom-rfc8288.workspace = true
 oauth2 = { workspace = true, features = ["reqwest-blocking", "rustls-tls"] }
@@ -24,6 +25,10 @@ tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Advisory file locking for the credential lease; Unix-only.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 # Enable the crate's own test seam for its test targets only.

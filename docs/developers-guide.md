@@ -744,7 +744,19 @@ file-reading boundary explicit and keeps the core policy logic
 (`evaluate_docs_gate_with`) free of ambient authority, making it
 straightforward to test with a stub closure.
 
-### 3.3 `repovec-ci` binary
+### 3.3 The credential-lease lock primitive
+
+`repovecd` takes its writer lease with `rustix::fs::flock` on the
+capability-rooted `cap_std::fs_utf8::File` for the sibling lock file, rather
+than `std::fs::File::try_lock`. `std::fs` would leave the capability-based
+filesystem policy, which Whitaker's `no_std_fs_operations` lint denies, and the
+lock is an advisory `flock(2)` operation on a descriptor the capability API
+already owns. `rustix` is therefore a Unix-only dependency of `repovecd`; the
+non-Unix build reports a typed lock failure instead of writing without
+exclusion. The appliance is a Linux system service, so no other platform is
+supported.
+
+### 3.4 `repovec-ci` binary
 
 ```text
 USAGE:
@@ -1455,9 +1467,15 @@ the injected clock by calling `Instant::now()` directly.
 Do not pass GitHub access tokens on command lines or include them in formatted
 diagnostics. The token-store adapter encrypts through `systemd-creds` with
 `--name=repovec-github-oauth-token`, writes `github-oauth-token.cred`
-atomically, and redacts known GitHub token prefixes in captured stderr. Persist
-only the bearer token secret; scopes returned by the OAuth server are response
-metadata and are not restored when a token is loaded from disk.
+atomically, and redacts known GitHub token prefixes in captured stderr. The
+decrypted plaintext is a magic-prefixed, versioned JSON record holding the
+access and refresh secrets, the conservative issuance time, the last recorded
+observation, the advertised lifetimes, the durable status, and the credential
+generation. Scopes returned by the OAuth server remain response metadata and
+are not persisted. A prefixed record that fails to decode is corrupt and is
+never retried as a legacy bare bearer; pre-2.1.2 bare bearers are accepted only
+through the explicit legacy branch and must be validated and migrated before
+release.
 
 Use dependency injection at every network, persistence, and time boundary. Unit
 tests should use `rstest` fixtures. Behavioural tests should use `rstest-bdd`
@@ -1466,6 +1484,100 @@ externally observable success criterion: it starts `oauth2-test-server`,
 completes a local device-flow exchange, stores the token through the
 encrypted-store boundary, reloads it, and verifies the same token secret is
 recovered.
+
+### 7.1 Token lifecycle policy and proof
+
+`repovec_core::github_oauth::lifecycle` owns the pure expiry, recovery,
+publication, and rejection-report policy for stored user tokens. Its
+`CredentialMetadata` predicates are the only definition of "expired": equality
+with a deadline counts as expiry, an unrepresentable lifetime fails closed, and
+a monotonic elapsed bound constrains use inside one process. The kernel is
+independent of clocks, I/O, `serde`, and tracing; adapters supply
+`TimeEvidence` and act on `LifecycleDecision`.
+
+ADR 0005 records the surrounding decision: one serialized lifecycle operation,
+credential generations, durable `Refreshing` and `NeedsDeviceFlow` retirement,
+and a single credential source. Do not add another token-returning load path.
+
+The proof inventory is:
+
+- `verus/github_token_lifecycle.rs` is the entry point and declares
+  `github_token_lifecycle_model` (the independent relations) and
+  `github_token_lifecycle_proof` (theorems and the executable mirror).
+- The proved properties are release safety (`use_is_safe`), invariant
+  initialization and preservation over durable commits
+  (`empty_store_establishes_invariant`, `decoded_store_establishes_invariant`,
+  `commits_preserve_invariant`), retirement permanence
+  (`retirement_is_permanent` with the sequence lemmas), matching and stale
+  rejection behaviour (`matching_rejection_retires`,
+  `stale_rejection_preserves_store`), and refinement of the executable mirror
+  to the independent relation (`mirror_decide`, `mirror_recover`,
+  `prompt_or_reauth`).
+- The proof does not cover HTTP, TLS, cryptography, filesystem durability,
+  journald delivery, or the Rust kernel's arithmetic beyond the tested
+  checked-addition bridge. The production kernel is exercised against a
+  separate model over generated histories in
+  `repovec_core::github_oauth::lifecycle::trace_model`.
+
+Run `make install-verus` once, then `make verus`. The Verus archive does not
+bundle a solver, so `make install-z3` creates the pinned `z3-solver` 4.16.0
+environment and `make verus` points `VERUS_Z3_PATH` at it. The proof command is
+kept out of `make test`, `make lint`, and `make all`; run it as its own gate
+and record the reported verification counts. A missing solver or a skipped run
+is not a pass.
+
+### 7.2 The lifecycle operation and its ports
+
+`repovecd::github_token_lifecycle` is the one stored-user-credential source. Do
+not add a second read path: future consumers such as discovery and the TUI call
+`ensure_usable_token` and quote the returned generation when they report a
+rejection.
+
+- `CredentialSession` is a held exclusive lease. The operation never acquires
+  or releases it, so no write can be in flight after the lease is released. The
+  encrypted store implements it for `CredentialLease`; tests implement it in
+  memory.
+- `CredentialHttp` performs one refresh or one identity request per call, each
+  with the caller's step timeout. A terminal refresh rejection is an outcome; a
+  transport or protocol uncertainty is `HttpError::Uncertain` and retires the
+  pair.
+- `WallClock`, `GenerationSource`, `MonotonicClock`, `Sleeper`, and
+  `Cancellation` are injected. Production adapters live beside the operation;
+  tests supply fixed values.
+- `WitnessRegistry` records generations this process committed or validated.
+  Losing a witness only causes one extra validation; it never authorizes a
+  release.
+
+The order of checks is fixed: load, recorded clock evidence, known deadlines,
+one validation for an unwitnessed usable candidate, then one refresh or one
+device authorization. No step loops back, so one invocation performs at most
+one refresh and one fallback login. The operation budget is 120 seconds for a
+non-interactive run; an interactive run that reaches device authorization
+extends its deadline once by 15 minutes. Every HTTP request and credential
+command receives the smaller of its fixed limit and the remaining budget; a
+step that cannot start in at least one second returns budget-exceeded without
+starting. Cancellation is checked between steps and between device-flow polls;
+a request already in flight ends at its own deadline. The lease's longest hold
+is therefore the budget plus the bounded reap allowance of a killed credential
+command.
+
+The encrypted record is versioned, and a successful live validation migrates a
+legacy bare bearer atomically. The writer lease is a stable sibling file taken
+with a non-blocking advisory lock; it is created once and never deleted, and
+the kernel releases it when its holder exits. Every writer — login, refresh,
+recovery, and rejection reports — takes that same lease.
+
+Lifecycle events are emitted after the corresponding durable commit:
+`token_loaded`, `token_expired`, `token_rejected`, `refresh_started`,
+`refresh_succeeded`, `refresh_failed`, `reauthentication_required`,
+`token_stored`, `token_rejection_stale`, and `token_rejection_unrecorded`.
+Events carry a stable `event` field, a bounded `reason` or `outcome`, and the
+credential generation. Never add a token, device code, authorization header, or
+upstream error body to an event.
+
+The listing example reads `REPOVEC_GITHUB_CLIENT_ID` once at its composition
+root, behind an item-scoped `#[expect(clippy::disallowed_methods)]`, to enable
+a refresh exchange. No library code reads the environment.
 
 ## 8. Environment access policy
 
@@ -1494,6 +1606,14 @@ Every member crate carries `[lints] workspace = true`, so the deny reaches
 every package. `make lint` runs Clippy with
 `--workspace --all-targets --all-features` and `-D warnings`, so test and
 benchmark code is covered as well as production code.
+
+The same `clippy.toml` sets `allow-expect-in-tests` and `allow-panic-in-tests`
+for assertion diagnostics, but neither exception is recognized on an rstest
+`#[fixture]` function. A test module that takes a fallible `Result` fixture and
+asserts within the test body needs one module-scoped
+`#![expect(clippy::panic_in_result_fn, reason = "...")]`; the credential-store
+tests demonstrate the form. Do not scatter per-function `#[allow]` attributes
+for it.
 
 Process arguments are outside this policy. `std::env::args` and
 `std::env::args_os` remain available at executable entry points.
@@ -1708,13 +1828,21 @@ To add a listing:
 
 ### 9.4 Credential seams
 
-`repository_listing_command::UserTokenLoader` loads the user credential.
-Production composes `EncryptedGitHubTokenStore` with `SystemdCredsEncryptor` and
-`SystemCommandRunner`; tests use a reversible encryptor, or a loader that
-fails if it is called at all, which proves installation mode never reads the
-user store. Installation tokens arrive through the injected `Read` stream,
-bounded to `MAX_INSTALLATION_TOKEN_BYTES` and validated into
-`InstallationAccessToken` before the adapter is built.
+`repository_listing_command::UserCredentialSource` obtains the user credential.
+Production composes the lifecycle operation (`ensure_usable_token`) over
+`EncryptedGitHubTokenStore`, `GitHubCredentialHttp`, and the device-flow
+client; tests use a reversible encryptor with scripted endpoints, or a source
+that fails if it is called at all, which proves installation mode never reads
+the user store. The source acquires the exclusive lease, runs one lifecycle
+invocation, and returns the token with its generation. The store exposes no
+token-returning reader: every release goes through the operation's recorded
+clock consistency, durable status, in-process witness, and known-deadline
+checks. A legacy, retired, or expired record maps to the credential failure
+with a stable reason; it is never reinterpreted as usable. The listing command
+reports an authenticated `401` against the generation it used, and the
+operation retires only that generation. Installation tokens arrive through the
+injected `Read` stream, bounded to `MAX_INSTALLATION_TOKEN_BYTES` and validated
+into `InstallationAccessToken` before the adapter is built.
 
 Credential and listing errors carry fixed, secret-free `Display` strings. Keep
 them that way: diagnostics reach an operator terminal, and a captured

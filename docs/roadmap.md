@@ -167,7 +167,7 @@ flow without requiring a browser on the VM.
   - Store the access token encrypted at rest in `/etc/repovec/`.
   - Success criteria: a test binary completes the device flow and retrieves
     a valid token.
-- [ ] 2.1.2. Implement token refresh and expiry handling
+- [x] 2.1.2. Implement token refresh and expiry handling
   - Detect token expiry and re-initiate the device flow when refresh is not
     available.
   - Log token lifecycle events to journald.

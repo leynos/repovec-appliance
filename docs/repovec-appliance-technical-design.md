@@ -152,15 +152,24 @@ Access tokens are persisted below `/etc/repovec/` as `github-oauth-token.cred`.
 The token-store adapter encrypts and decrypts the bearer token through
 `systemd-creds --name=repovec-github-oauth-token`, writes the encrypted
 credential atomically, syncs the file and containing directory, and keeps token
-material off the command line and out of display diagnostics. Reloaded tokens
-contain the bearer secret only; scope metadata is treated as server response
-metadata and is not persisted with the credential. Permission checks based on
-granted scopes are therefore login-time checks only in this adapter. The GitHub
-OAuth token reload flow infers no scope-derived authorization from the bearer
-secret alone. After a restart, the control plane must revalidate the reloaded
-token against GitHub before enforcing permissions that depend on granted
-scopes; if that lookup fails, permissions remain unknown and the operator must
-complete login again.
+material off the command line and out of display diagnostics. The reloaded
+record carries the access and refresh secrets, the advertised lifetimes, the
+durable lifecycle status, and the credential generation; scope metadata is
+treated as server response metadata and is not persisted with the credential.
+Permission checks based on granted scopes are therefore login-time checks only
+in this adapter. The GitHub OAuth token reload flow infers no scope-derived
+authorization from the bearer secret alone. After a restart, the control plane
+must revalidate the reloaded token against GitHub before enforcing permissions
+that depend on granted scopes; if that lookup fails, permissions remain unknown
+and the operator must complete login again.
+
+Token expiry, refresh, retirement, and rejection reporting are governed by
+[ADR 0005](adrs/adr-0005-github-token-lifecycle.md). Its pure policy lives in
+`repovec_core::github_oauth::lifecycle`, and its machine-checked safety model is
+`verus/github_token_lifecycle.rs`. The lifecycle adapters that consume the
+policy are delivered under roadmap item `2.1.2`; this section describes the
+authentication boundary they extend, and the ADR records why a single
+credential source replaces direct store reads.
 
 ### Repository listing (2.2.1)
 

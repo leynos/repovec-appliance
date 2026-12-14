@@ -16,6 +16,8 @@ tests/**/__pycache__/
 .coverage
 .uv-cache/
 .uv-tools/
+# Verus releases installed by `make install-verus`
+.verus/
 .typos-oxendict-base.json
 .typos-oxendict-base.toml
 .vtcode/

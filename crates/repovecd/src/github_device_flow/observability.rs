@@ -39,6 +39,9 @@ pub(super) fn info_device_flow_result<O, S>(
         Ok(_) => info!("metric.github_device_flow_completed_total"),
         Err(DeviceFlowRunError::OAuth(error)) => info_failure("oauth", error),
         Err(DeviceFlowRunError::Storage(error)) => info_failure("storage", error),
+        Err(DeviceFlowRunError::Clock(error)) => info_failure("clock", error),
+        Err(DeviceFlowRunError::Generation(error)) => info_failure("generation", error),
+        Err(DeviceFlowRunError::Aborted) => info!("metric.github_device_flow_aborted_total"),
         Err(DeviceFlowRunError::Terminal(_)) => {}
     }
 }

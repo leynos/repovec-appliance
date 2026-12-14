@@ -7,13 +7,15 @@ use std::{
 };
 
 use monotony::test_util::QueuedMonotonicClock;
-use repovec_core::github_oauth::{AccessToken, ClientId, TokenPollOutcome};
+use repovec_core::github_oauth::{ClientId, TokenPollOutcome, lifecycle::UnixSeconds};
 use rstest::{fixture, rstest};
 
 use super::{
     DeviceFlowLoginRequest,
     DeviceFlowRunError,
     DeviceFlowRuntime,
+    NeverAbort,
+    StdMonotonicClock,
     TerminalDeviceFlowError,
     complete_device_flow,
 };
@@ -22,7 +24,16 @@ use crate::tracing_test::capture_info_logs;
 #[path = "tests_support.rs"]
 mod support;
 
-use support::{FakeApi, FakeApiError, FakeStore, FakeStoreError, RecordingSleeper};
+use support::{
+    CountingGenerations,
+    FakeApi,
+    FakeApiError,
+    FakeStore,
+    FakeStoreError,
+    FixedWallClock,
+    RecordingSleeper,
+    issued,
+};
 
 #[rstest]
 fn happy_path_stores_the_authorized_token(
@@ -31,7 +42,7 @@ fn happy_path_stores_the_authorized_token(
 ) {
     let api = FakeApi::new(vec![
         TokenPollOutcome::AuthorizationPending,
-        TokenPollOutcome::Authorized(AccessToken::new("gho_secret", ["repo"])),
+        TokenPollOutcome::Authorized(issued("gho_secret")),
     ]);
     let store = FakeStore::new();
 
@@ -40,10 +51,17 @@ fn happy_path_stores_the_authorized_token(
         .expect("device flow should complete");
 
     assert_eq!(result.prompt.user_code.as_str(), "ABCD-1234");
-    assert_eq!(result.token.secret(), "gho_secret");
+    assert_eq!(result.credential.access_token.secret(), "gho_secret");
     assert_eq!(
-        store.tokens.borrow().as_slice(),
-        [AccessToken::new("gho_secret", ["repo"])]
+        store
+            .credentials
+            .borrow()
+            .first()
+            .expect("one credential should be committed")
+            .credential
+            .access_token
+            .secret(),
+        "gho_secret",
     );
     assert_eq!(
         *recording_sleeper.sleeps.borrow(),
@@ -58,7 +76,7 @@ fn slow_down_increases_the_next_sleep(
 ) {
     let api = FakeApi::new(vec![
         TokenPollOutcome::SlowDown,
-        TokenPollOutcome::Authorized(AccessToken::new("gho_secret", ["repo"])),
+        TokenPollOutcome::Authorized(issued("gho_secret")),
     ]);
     let store = FakeStore::new();
 
@@ -109,7 +127,7 @@ fn terminal_outcomes_stop_without_side_effects(
 
 /// Access denial must not leave a token behind.
 fn token_store_is_empty(store: &FakeStore, _sleeper: &RecordingSleeper) {
-    assert!(store.tokens.borrow().is_empty());
+    assert!(store.credentials.borrow().is_empty());
 }
 
 /// Local expiry must be detected before another sleep is attempted.
@@ -211,19 +229,23 @@ fn reused_sleeper_starts_expiry_clock_per_login(
         )),
     ));
 
-    let second_api = FakeApi::new(vec![TokenPollOutcome::Authorized(AccessToken::new(
-        "gho_secret",
-        ["repo"],
-    ))])
-    .with_expires_in(Duration::from_secs(6));
+    let second_api = FakeApi::new(vec![TokenPollOutcome::Authorized(issued("gho_secret"))])
+        .with_expires_in(Duration::from_secs(6));
     let second_runtime = DeviceFlowRuntime::new(&second_api, &store, &recording_sleeper);
     let second_result = complete_device_flow(&second_runtime, &login_request, |_| {});
 
     let completed = second_result.expect("second login should complete");
-    assert_eq!(completed.token.secret(), "gho_secret");
+    assert_eq!(completed.credential.access_token.secret(), "gho_secret");
     assert_eq!(
-        store.tokens.borrow().as_slice(),
-        [AccessToken::new("gho_secret", ["repo"])]
+        store
+            .credentials
+            .borrow()
+            .first()
+            .expect("one credential should be committed")
+            .credential
+            .access_token
+            .secret(),
+        "gho_secret",
     );
 }
 
@@ -239,7 +261,7 @@ fn reused_sleeper_starts_expiry_clock_per_login(
     ExpectedRunError::OAuth(FakeApiError::Poll)
 )]
 #[case::store(
-    FakeApi::new(vec![TokenPollOutcome::Authorized(AccessToken::new("gho_secret", ["repo"]))]),
+    FakeApi::new(vec![TokenPollOutcome::Authorized(issued("gho_secret"))]),
     FakeStore::failing(FakeStoreError::Store),
     ExpectedRunError::Storage(FakeStoreError::Store),
 )]
@@ -275,6 +297,56 @@ enum ExpectedRunError {
     Storage(FakeStoreError),
 }
 
+#[rstest]
+fn the_issuance_time_and_generation_are_committed(login_request: DeviceFlowLoginRequest) {
+    let api = FakeApi::new(vec![TokenPollOutcome::Authorized(issued("gho_secret"))]);
+    let store = FakeStore::new();
+    let sleeper = RecordingSleeper {
+        sleeps: RefCell::new(Vec::new()),
+        events: None,
+    };
+    let clock = StdMonotonicClock;
+    let wall = FixedWallClock {
+        now: UnixSeconds::new(1_000),
+    };
+    let generations = CountingGenerations::starting_at(7);
+    let control = NeverAbort;
+    let runtime = DeviceFlowRuntime {
+        api: &api,
+        store: &store,
+        sleeper: &sleeper,
+        clock: &clock,
+        wall: &wall,
+        generations: &generations,
+        control: &control,
+    };
+
+    let completed = complete_device_flow(&runtime, &login_request, |_| {})
+        .expect("the device flow should complete");
+
+    assert_eq!(
+        completed.generation.to_u128(),
+        7,
+        "the completed flow should report the committed generation"
+    );
+    let stored = store.credentials.borrow();
+    let record = stored.first().expect("one credential should be committed");
+    assert_eq!(
+        record.metadata.issued_at,
+        UnixSeconds::new(1_000),
+        "the conservative issuance time should be persisted"
+    );
+    assert_eq!(
+        record.metadata.generation.to_u128(),
+        7,
+        "the committed record should carry the drawn generation"
+    );
+    assert!(
+        !record.metadata.has_refresh,
+        "a response without a refresh token must not claim refresh capability"
+    );
+}
+
 #[fixture]
 fn login_request() -> DeviceFlowLoginRequest {
     DeviceFlowLoginRequest {
@@ -290,3 +362,6 @@ fn recording_sleeper() -> RecordingSleeper {
         events: None,
     }
 }
+
+#[path = "tests_fallible_adapters.rs"]
+mod fallible_adapters;

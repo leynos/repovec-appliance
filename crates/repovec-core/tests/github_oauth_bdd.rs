@@ -5,11 +5,13 @@ use std::time::Duration;
 use repovec_core::github_oauth::{
     AccessToken,
     DeviceFlowErrorCode,
+    IssuedCredential,
     PollDecision,
     TerminalDeviceFlowError,
     TokenPollOutcome,
     apply_poll_outcome,
     classify_device_flow_error,
+    lifecycle::CredentialLifetime,
 };
 use rstest::fixture;
 use rstest_bdd_macros::{given, scenarios, then, when};
@@ -45,10 +47,11 @@ fn the_oauth_error_is_temporarily_unavailable(github_oauth_world: &mut GitHubOAu
 
 #[when("the token endpoint returns an access token")]
 fn the_token_endpoint_returns_an_access_token(github_oauth_world: &mut GitHubOAuthWorld) {
-    github_oauth_world.outcome = Some(TokenPollOutcome::Authorized(AccessToken::new(
-        "gho_secret",
-        ["repo"],
-    )));
+    github_oauth_world.outcome = Some(TokenPollOutcome::Authorized(IssuedCredential {
+        access_token: AccessToken::new("gho_secret", ["repo"]),
+        refresh_token: None,
+        lifetime: CredentialLifetime::default(),
+    }));
     apply_outcome(github_oauth_world);
 }
 

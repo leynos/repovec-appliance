@@ -1,0 +1,251 @@
+//! World and fakes for the token lifecycle behavioural tests.
+//!
+//! The world keeps the evidence a scenario scripts and the observations its
+//! assertions read. Each `when` step builds fresh in-memory adapters from the
+//! scripted evidence, so one scenario cannot leak state into the next.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    time::Instant,
+};
+
+use repovec_core::github_oauth::{
+    ClientId,
+    lifecycle::{CredentialGeneration, CredentialStatus, RejectionDecision, UnixSeconds},
+};
+use repovecd::{
+    github_device_flow::DeviceLoginPrompt,
+    github_token_lifecycle::{
+        EnsureMode,
+        HttpError,
+        IssuedUserToken,
+        LifecycleRequest,
+        LifecycleRuntime,
+        LoadedCredential,
+        NeverCancelled,
+        RefreshOutcome,
+        ValidationOutcome,
+        WitnessRegistry,
+        ensure_usable_token,
+        report_rejection,
+    },
+};
+
+/// What one run produced.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RunResult {
+    /// A released credential with its generation.
+    Token {
+        /// Access secret.
+        token: String,
+        /// Released generation.
+        generation: u128,
+    },
+    /// A typed failure category.
+    Failure(&'static str),
+}
+
+impl RunResult {
+    /// Returns whether the run released a token.
+    #[must_use]
+    pub const fn is_token(&self) -> bool { matches!(self, Self::Token { .. }) }
+
+    /// Returns the failure category, when the run failed.
+    #[must_use]
+    pub const fn category(&self) -> Option<&'static str> {
+        match self {
+            Self::Failure(category) => Some(category),
+            Self::Token { .. } => None,
+        }
+    }
+}
+
+/// The scripted evidence and observed results of one scenario.
+#[derive(Default)]
+pub struct World {
+    /// Initial durable record.
+    initial: Option<LoadedCredential>,
+    /// Wall-clock observation for the run.
+    wall_now: i64,
+    /// Queued validation outcomes.
+    validations: VecDeque<Result<ValidationOutcome, HttpError>>,
+    /// Queued refresh outcomes.
+    refreshes: VecDeque<Result<RefreshOutcome, HttpError>>,
+    /// Successful commits allowed before one fails.
+    commit_successes: Option<usize>,
+    /// Whether the device flow is approved.
+    approved: bool,
+    /// Whether the invocation may prompt.
+    interactive: bool,
+    /// Outcome of the run.
+    pub result: Option<RunResult>,
+    /// Calls the HTTP boundary observed.
+    pub calls: Vec<&'static str>,
+    /// Statuses committed in order.
+    pub commits: Vec<CredentialStatus>,
+    /// Prompts presented.
+    pub prompts: usize,
+    /// Final durable status.
+    pub final_status: Option<CredentialStatus>,
+    /// Device authorizations started.
+    pub device_requests: u32,
+    /// Final committed generation.
+    pub final_generation: Option<u128>,
+    /// Whether the witness for generation 8 remains.
+    pub witness_present: bool,
+    /// Formatted failure text, when one was produced.
+    pub failure_text: Option<String>,
+}
+
+impl World {
+    /// Scripts a ready record at generation 7 issued at `issued_at`.
+    pub fn ready_at(&mut self, generation: u128, issued_at: i64, refresh: bool) {
+        self.initial = Some(LoadedCredential::Versioned {
+            status: CredentialStatus::Ready,
+            credential: issued(refresh),
+            metadata: metadata(generation, issued_at, refresh),
+        });
+    }
+
+    /// Scripts an unfinished refresh at generation 7.
+    pub fn refreshing(&mut self) {
+        self.initial = Some(LoadedCredential::Versioned {
+            status: CredentialStatus::Refreshing,
+            credential: issued(true),
+            metadata: metadata(7, 100, true),
+        });
+    }
+
+    /// Sets the wall-clock observation.
+    pub const fn at(&mut self, wall_now: i64) { self.wall_now = wall_now; }
+
+    /// Queues one validation outcome.
+    pub fn validating(&mut self, outcome: Result<ValidationOutcome, HttpError>) {
+        self.validations.push_back(outcome);
+    }
+
+    /// Queues one refresh outcome.
+    pub fn refreshing_with(&mut self, outcome: Result<RefreshOutcome, HttpError>) {
+        self.refreshes.push_back(outcome);
+    }
+
+    /// Allows `successes` commits before one fails.
+    pub const fn rejecting_commit_after(&mut self, successes: usize) {
+        self.commit_successes = Some(successes);
+    }
+
+    /// Allows or denies the device flow.
+    pub const fn approve(&mut self, approved: bool) { self.approved = approved; }
+
+    /// Runs one lifecycle invocation and records its observations.
+    pub fn run(&mut self) {
+        let session = FakeSession::new(
+            self.initial.clone().unwrap_or(LoadedCredential::Missing),
+            self.commit_successes,
+        );
+        let http = FakeHttp {
+            validations: RefCell::new(std::mem::take(&mut self.validations)),
+            refreshes: RefCell::new(std::mem::take(&mut self.refreshes)),
+            calls: RefCell::new(Vec::new()),
+        };
+        let device = FakeDeviceApi {
+            approved: self.approved,
+            requests: Cell::new(0),
+        };
+        let clock = TestClock {
+            now: Instant::now(),
+        };
+        let wall = TestWall {
+            now: Cell::new(UnixSeconds::new(self.wall_now)),
+        };
+        let generations = CountingGenerations { next: Cell::new(9) };
+        let witnesses = WitnessRegistry::new();
+        let cancellation = NeverCancelled;
+        let sleeper = NoSleep;
+        let runtime = LifecycleRuntime {
+            http: &http,
+            device_api: &device,
+            sleeper: &sleeper,
+            clock: &clock,
+            wall: &wall,
+            generations: &generations,
+            witnesses: &witnesses,
+            cancellation: &cancellation,
+        };
+        let request = LifecycleRequest {
+            client_id: Some(ClientId::new("client")),
+            scopes: vec!["repo".to_owned()],
+        };
+        let prompts = Cell::new(0_usize);
+        let present = |_prompt: &DeviceLoginPrompt| prompts.set(prompts.get().saturating_add(1));
+        let mode = if self.interactive {
+            EnsureMode::Interactive(&present)
+        } else {
+            EnsureMode::NonInteractive
+        };
+        let result = ensure_usable_token(&runtime, &session, &request, &mode);
+        let observed = match result {
+            Ok(IssuedUserToken { token, generation }) => RunResult::Token {
+                token: token.secret().to_owned(),
+                generation: generation.to_u128(),
+            },
+            Err(failure) => {
+                self.failure_text = Some(failure.to_string());
+                RunResult::Failure(category(&failure))
+            }
+        };
+        self.calls.clone_from(&http.calls.borrow());
+        self.commits = session.committed_statuses();
+        self.prompts = prompts.get();
+        self.device_requests = device.requests.get();
+        self.final_status = session.status();
+        self.final_generation = session.generation();
+        self.result = Some(observed);
+    }
+
+    /// Sets the interactive mode for the next run.
+    pub const fn interactive(&mut self) { self.interactive = true; }
+
+    /// Reports a rejection of `reported` against a ready record at `stored`.
+    pub fn report(&mut self, stored: u128, reported: u128) {
+        self.ready_at(stored, 100, true);
+        let session = FakeSession::new(
+            self.initial.clone().unwrap_or(LoadedCredential::Missing),
+            None,
+        );
+        let witnesses = WitnessRegistry::new();
+        witnesses.mark(CredentialGeneration::from_u128(stored), Instant::now());
+        let outcome = report_rejection(
+            &session,
+            &witnesses,
+            CredentialGeneration::from_u128(reported),
+        );
+        self.commits = session.committed_statuses();
+        self.final_status = session.status();
+        self.final_generation = session.generation();
+        self.witness_present = witnesses
+            .witnessed_at(CredentialGeneration::from_u128(stored))
+            .is_some();
+        self.result = Some(match outcome {
+            Ok(RejectionDecision::Retire) => RunResult::Failure("retire"),
+            Ok(RejectionDecision::Superseded) => RunResult::Failure("superseded"),
+            Ok(RejectionDecision::AlreadyRetired) => RunResult::Failure("already_retired"),
+            Err(_) => RunResult::Failure("storage"),
+        });
+    }
+}
+
+mod fakes;
+use fakes::{
+    CountingGenerations,
+    FakeDeviceApi,
+    FakeHttp,
+    FakeSession,
+    NoSleep,
+    TestClock,
+    TestWall,
+    category,
+    issued,
+    metadata,
+};

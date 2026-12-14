@@ -27,6 +27,9 @@
 - [ADR 0004: Terminate MCP and manage grepai backends](adrs/adr-0004-grepai-backend-bridge.md):
   separation of the protocol lifecycle from pooled grepai subprocesses, with
   authorization of each tool call.
+- [ADR 0005: GitHub token lifecycle](adrs/adr-0005-github-token-lifecycle.md):
+  one serialized credential source, generations, durable retirement, and the
+  proof scope for stored user tokens.
 - [Complexity antipatterns and refactoring strategies](complexity-antipatterns-and-refactoring-strategies.md):
   maintainability and refactoring reference for contributors working in the
   codebase.

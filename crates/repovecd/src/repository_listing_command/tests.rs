@@ -10,17 +10,18 @@ use std::{
     time::Instant,
 };
 
-use repovec_core::{github_oauth::AccessToken, repository_listing::RepositorySummary};
+use repovec_core::repository_listing::RepositorySummary;
 use repovec_test_helpers::{capture_logs, repository_listing::RepositoryFixture};
 use tracing::info_span;
 
 use super::{
     CredentialError,
+    IssuedUserToken,
     ListingMode,
     ListingRun,
     RunContext,
     RunStatus,
-    UserTokenLoader,
+    UserCredentialSource,
     credential::{MAX_INSTALLATION_TOKEN_BYTES, read_installation_token},
     output::write_observations,
     write_output,
@@ -206,11 +207,18 @@ fn repository(id: u64, owner: &str, name: &str) -> RepositorySummary {
 /// A credential loader that refuses, for tests that never acquire one.
 struct NoUserStore;
 
-impl UserTokenLoader for NoUserStore {
-    fn load_user_token(&self, _root: &camino::Utf8Path) -> Result<AccessToken, CredentialError> {
+impl UserCredentialSource for NoUserStore {
+    fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
         Err(CredentialError::UserStore {
             reason: "not used by this test".to_owned(),
         })
+    }
+
+    fn report_rejection(
+        &self,
+        _root: &camino::Utf8Path,
+        _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
+    ) {
     }
 }
 
@@ -231,7 +239,7 @@ fn write_with_logs(
         mode: ListingMode::InstallationStdin,
         endpoint: crate::github_repository_client::GitHubApiEndpoint::github(),
         limits: crate::github_repository_client::ListingLimits::defaults(),
-        load_user_token: &loader,
+        credential_source: &loader,
         stdin: &mut stdin,
         stdout: writer,
         stderr: &mut stderr,

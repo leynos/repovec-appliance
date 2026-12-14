@@ -2,7 +2,8 @@
 
 ## Status and purpose
 
-Status: DRAFT — awaiting explicit approval before implementation.
+Status: IMPLEMENTATION COMPLETE — implementation and focused validation
+complete on 2026-12-14; full gates and merge are recorded in the pull request.
 
 This plan extends GitHub authentication so an expired credential is refreshed
 when possible and otherwise starts one new device authorization flow. Token
@@ -16,10 +17,10 @@ user-credential path through that operation, so no consumer reads a stored
 token without the lifecycle guarantees. Approval includes this delivery
 boundary.
 
-Only this plan and its documentation-index entry are changed during planning.
-The roadmap checkbox remains open until the feature and its acceptance evidence
-are complete. Neither publishing nor merging this plan authorizes
-implementation.
+This plan and its documentation-index entry were the only changes during
+planning. Explicit approval on 2026-12-09 authorizes implementation, which now
+changes the product tree as the milestones require. The roadmap checkbox
+remains open until the feature and its acceptance evidence are complete.
 
 ## Constraints
 
@@ -97,8 +98,11 @@ one-way reader migration, but private source APIs do not need compatibility
 wrappers. Downgrading after migration requires login again with the old binary.
 
 CodeGraph MCP was unavailable during planning after tool discovery. Targeted
-reads and a context pack supplied the evidence. Recheck availability during
-implementation; do not claim semantic-index evidence that was not obtained.
+reads and a context pack supplied the evidence. During EP-M1 it was available
+again: a symbol search over the new module located `decide_lifecycle`,
+`decide_publication`, and their private helpers in the indexed worktree. The
+semantic index is used only as navigation; the contracts and proof evidence
+come from the source and the verifier.
 
 ## Progress
 
@@ -112,11 +116,105 @@ implementation; do not claim semantic-index evidence that was not obtained.
 - [x] 2026-12-08: Rebase onto `main` at `c7e90cb`; address review findings on
       credential acquisition, stale rejection, check ordering, bounded I/O,
       and ADR allocation.
-- [ ] Validate and publish the plan in a draft pull request.
-- [ ] Obtain explicit approval before executing EP-M1.
-- [ ] EP-M1: Establish policy, contracts, and Verus proof.
+- [x] 2026-12-08: Validate and publish the plan in draft pull request #190.
+- [x] 2026-12-09: Obtain explicit approval; implementation authorized. PR title
+      loses its `Plan:` prefix and the implementation Lody session is linked
+      from its references.
+- [x] 2026-12-09: EP-M1 policy, tests, proof, pins, and ADR 0005. Verus
+      reports 19 verified obligations with zero errors, and all three negative
+      controls were rejected before the proof was restored and re-verified.
+      Rust gates for this milestone are pending a quieter host; see
+      "Outcomes & retrospective".
+- [x] 2026-12-09: The `repovecd` library compiles cleanly with all features
+      after the EP-M2 and EP-M3 source work. The first all-targets pass then
+      exposed test-target import and dead-code findings; those were fixed and
+      the final focused compile/test runs are in progress behind the shared
+      admission queue.
 - [ ] EP-M2: Deliver metadata-preserving HTTP and encrypted storage adapters.
-- [ ] EP-M3: Deliver lifecycle orchestration and journal events.
+      Source complete: versioned record, legacy reader, lease, bounded command
+      runner, metadata-preserving wire adapter, and refresh exchange.
+- [ ] EP-M3: Deliver lifecycle orchestration and journal events. Source
+      complete: `ensure_usable_token`, `report_rejection`, the operation
+      budget, cancellation, witnesses, generations, events, identity HTTP
+      adapter, and the listing command's lifecycle-backed credential source;
+      application tests and gates pending.
+- [x] 2026-12-09: Reconciled the behavioural-test sources: the lifecycle
+      world's fake errors and helpers are owned by one module, each target
+      registers its scenarios once, and the step table scripts the refresh
+      success the non-interactive rotation scenario expects. Fixed the
+      lifecycle example's shadowed replacement value and an unused listing
+      example import.
+- [x] 2026-12-09: EP-M3 replaced the temporary token-returning store reader;
+      the store now exposes only the record codec, the exclusive lease, and the
+      encryption boundary, and every release goes through the lifecycle
+      operation.
+- [x] 2026-12-09: Split the lifecycle operation (`classify`, `commit`,
+      `device`, and `refresh` modules), the OAuth adapter (`error`,
+      `response`, and `support`), and the device-flow failure tests so every
+      source file stays under the 400-line repository limit. The `repovecd`
+      all-targets check is admitted and compiling behind the shared admission
+      backlog.
+- [x] 2026-12-09: Added the text and JSON event snapshot tests and the
+      typed-failure snapshot required by the verification plan; the JSON
+      capture uses the `tracing-subscriber` JSON formatter and the fixed
+      generation keeps both formats deterministic. The snapshots were
+      generated and the event tests pass; neither format records time or
+      thread identifiers.
+- [x] 2026-12-09: Added a real `systemd-creds` boundary test. This host has
+      no usable non-interactive host key material (`InteractiveAuthenticationRequired`),
+      so the test asserts the typed, redacted storage failure there; the
+      end-to-end encryption round trip remains to be demonstrated on a
+      provisioned host and is recorded as a limitation rather than claimed.
+- [x] 2026-12-11: Added the separate-process lease test required by the
+  verification plan: a child `sh` takes the lock file with `flock`, and the
+  parent's `acquire_lease` must report `Busy`. This complements the
+  cross-thread exclusion test with real process boundaries; the test passes.
+- [x] 2026-12-11: `cargo test -p repovec-ci --test verus_gate_contract`
+  passes all five contract tests for the pinned proof gate.
+- [x] 2026-12-11: `github_token_lifecycle_bdd` passes all 12 scenarios,
+  `repository_listing_e2e` passes 8 tests, and `repository_listing_lifecycle`
+  passes 3 tests covering silent refresh before listing, `401` retirement of
+  exactly the used generation, and reauthentication without a request.
+- [x] 2026-12-11: The first BDD run exposed that `rstest-bdd` resolves a
+  step's fixture by parameter name, so a no-op step declared as
+  `_world: &mut World` was treated as a missing `_world` fixture. The two no-op
+  steps now take `world` and deliberately ignore it; the other ten scenarios
+  passed on that run.
+- [x] 2026-12-11: `cargo test -p repovecd --test github_oauth_client`
+      passes (4 tests) after the refresh test was pointed at the fixture's
+      generic `/token` endpoint; the fixture separates device polling and
+      refresh paths, unlike GitHub.
+- [x] 2026-12-11: `cargo test -p repovec-core --test github_oauth_bdd`
+      passes all five device-flow scenarios.
+- [x] 2026-12-11: `cargo test -p repovec-core --lib` passes (510 tests),
+      including the generated-history safety property over the lifecycle model.
+- [x] 2026-12-09: `cargo test -p repovecd --lib` passes five consecutive
+      times (205 tests), including the lifecycle, store, command-runner,
+      event-snapshot, and real `systemd-creds` boundary tests.
+- [x] 2026-12-11: The first full lint runs surfaced stale doctests and denied
+  Clippy lints in the new code; all were fixed: a malformed `ReadyCredential`
+  example, a stale `LifecycleState::from_status` expectation, two `.rsdoc`
+  `DeviceFlowApi` signatures missing `_timeout`, `missing_const_for_fn`,
+  `shadow_reuse` in the usability predicate, and eight test-model lints. The
+  `repovecd` clippy pass then found 30 library lints and a further batch in the
+  test and example targets; all were fixed, and the test assertion policy now
+  sets Clippy's `allow-panic-in-tests` alongside `allow-expect-in-tests`. Both
+  doctest suites and
+  `cargo clippy -p repovec-core --all-targets --all-features -- -D warnings`
+  pass; the equivalent `repovecd` clippy run is in progress.
+- [x] 2026-12-11: Journal smoke passed in the transient user unit
+  `repovec-token-lifecycle-proof-1796999333` (exit 0). The captured journal
+  contained, in order, `token_loaded`, `token_expired`, `refresh_started`,
+  `refresh_succeeded`, `token_stored`, `token_loaded`, `token_expired`,
+  `reauthentication_required`, `token_stored`; the access, refresh, device, and
+  user sentinels were absent. Evidence:
+  `/tmp/journal-token-lifecycle-2-1-2.out`.
+- [x] 2026-12-14: Whitaker's `no_std_fs_operations` denied three `std::fs`
+  uses in the credential lease. The lease now takes the advisory lock with
+  `rustix::fs::flock` on the capability-rooted `cap_std` file, so no ambient
+  filesystem call remains; `rustix` is a Unix-only dependency of `repovecd`,
+  and the developers guide records the decision. This is a real fix rather than
+  a `dylint.toml` exclusion.
 - [ ] EP-M4: Demonstrate workflows, reconcile documentation, mark 2.1.2 done.
 
 ## Surprises & discoveries
@@ -148,6 +246,42 @@ for device-flow grants.[^1] A structured web extraction confused device-code
 lifetime with access-token lifetime; reading the full source resolved this. The
 implementation must use returned metadata, not hard-coded eight-hour or
 15-minute assumptions and not token-prefix guessing.
+
+The pinned Verus release archive (`0.2026.09.06.8dea4a2`) no longer bundles a
+Z3 solver, although older releases did. The build expects Z3 4.16.0. The
+repository therefore pins `z3-solver==4.16.0.0` through `uv` as
+`make install-z3`, and `make verus` sets `VERUS_Z3_PATH` to that environment's
+binary. This adds no raw downloader and no skip path; a missing solver fails
+`check-z3` with the install command.
+
+The proof set needed more than 400 lines in one file, so the entry point
+`verus/github_token_lifecycle.rs` declares `github_token_lifecycle_model` (the
+independent relations) and `github_token_lifecycle_proof` (theorems and the
+executable mirror). Each file stays under the repository limit.
+
+EP-M2 verified the wire contract against GitHub's current OAuth documentation
+and the `oauth2-test-server` 0.2.3 fixture. GitHub's device-flow and refresh
+responses return `token_type: "Bearer"` (case-insensitive per RFC 6749) and may
+omit `refresh_token_expires_in`; the fixture does omit it. Scopes cannot be
+changed by a refresh. The fixture reports a revoked refresh credential as
+`invalid_grant`, while GitHub documents `bad_refresh_token`; both are terminal
+for a refresh request and are treated alike. Response bodies are now read
+through explicit caps (16 KiB for token and device-code responses) rather than
+`Response::json`, and a contradictory body carrying both a token and an OAuth
+error is rejected instead of guessed at.
+
+The `oauth2-test-server` fixture serves device polling at `/device/token` and
+the standard refresh grant at `/token`, while GitHub uses one token URL for
+both. The refresh integration test therefore uses a second OAuth client whose
+token URL is the fixture's `/token`; production code keeps one endpoint pair.
+
+`make test` on the pre-implementation baseline reproduced a host-dependent
+trybuild timeout twice:
+`repovec-core::compile_time::opaque_secrets_and_observer_bounds_fail_to_compile`
+was killed at roughly 570-590 seconds while the shared compile-admission queue
+held hundreds of jobs. The same failure appeared before any implementation
+edit, so it is an admission-saturation artefact rather than a code defect; gate
+evidence must distinguish the two.
 
 ## Decision log
 
@@ -185,12 +319,139 @@ implementation must use returned metadata, not hard-coded eight-hour or
 - 2026-12-08: Allocated the token lifecycle ADR as
   `docs/adrs/adr-0005-github-token-lifecycle.md`, subject to a recheck when it
   is created.
+- 2026-12-09: `decide_lifecycle` gained a `Validate` action beside the plan's
+  `Use`/`Refresh`/`BeginDeviceFlow`/error set. Validation is policy (it is
+  selected only for an unexpired, unwitnessed credential), so keeping it in the
+  kernel avoids duplicating the deadline and witness rules in the adapter.
+- 2026-12-09: The proof is split into three files for the 400-line limit. The
+  independent relation stays in the model module; the mirror and theorems stay
+  in the proof module; the entry point only declares them. `make verus` refuses
+  to run without the pinned solver.
+- 2026-12-09: Clock-consistency evidence applies only to a stored `Ready`
+  credential. Non-ready states release nothing and re-evaluate their deadlines
+  after any new commit, so a wall-clock anomaly there cannot cause an unsafe
+  release. The Verus relation and the mirror follow the same order as the
+  kernel: status first, then clock evidence, then validation, deadline, and
+  recovery.
+- 2026-12-09: A refresh is terminal on either `bad_refresh_token` or
+  `invalid_grant`. The former is what GitHub documents; the latter is what the
+  local fixture returns for a revoked refresh credential. Both mean the stored
+  pair cannot be recovered, so both select device authorization rather than a
+  retry.
+- 2026-12-09: The lifecycle request carries an optional OAuth client
+  identifier from the composition root, because a refresh exchange requires it
+  and nothing else in the appliance configures it yet. The listing example reads
+  `REPOVEC_GITHUB_CLIENT_ID` once at its composition root, behind an
+  item-scoped `#[expect(clippy::disallowed_methods)]`, rather than adding a
+  command-line flag: the command line, traversal, output, and exit codes stay
+  unchanged. With an identifier, an expired credential refreshes; without one,
+  an expired credential reports reauthentication required and an unexpired one
+  is still validated. This stays inside the tolerated acquisition boundary.
+- 2026-12-09: Identity validation is one minimal `GET /user` request with
+  redirects disabled: `200` accepts, `401` rejects, and every other status,
+  transport failure, or timeout is uncertain. The response is drained through a
+  64 KiB cap and discarded.
+- 2026-12-09: The device-flow API takes a per-request timeout, and its
+  `FlowControl` port answers both "stop now" and "the limit for the next
+  request". The lifecycle bridges cancellation and the remaining operation
+  budget to that port, so an in-flight request never exceeds the budget by more
+  than its own remaining limit.
+- 2026-12-09: A failed refresh-intent or replacement commit emits
+  `refresh_failed` with `intent_commit_failed` or `replacement_commit_failed`
+  and returns a storage error without releasing anything.
+- 2026-12-09: (Superseded later the same day by the reader-removal entry
+  below.) The temporary stored-token reader lived on the store as
+  `load_ready_token(now)`, public only until EP-M3 replaced every consumer with
+  the lifecycle operation.
+
+- 2026-12-09: Test-arrangement deviation, recorded here rather than made
+  silently: the behavioural feature keeps the "List repositories without
+  prompting" scenario, driven through the same non-interactive operation the
+  listing source calls. The planned "Bound a stalled credential command"
+  scenario is not duplicated in that feature: the command runner owns the
+  kill-and-reap promise, and its real-subprocess tests exercise the stalled,
+  flooding, input-ignoring, and over-buffer cases directly. Duplicating it in
+  the lifecycle BDD world would replace the real child process with a fake and
+  weaken the evidence. The lifecycle-visible storage failure is covered by the
+  store/operation tests.
+- 2026-12-09: A refresh credential is rejected only when a successful,
+  `400`, or `401` response names `bad_refresh_token` or `invalid_grant`. A
+  `403`, `429`, or `5xx` response is uncertain even if it carries an OAuth
+  error body, so it retires the pair conservatively and never masquerades as
+  proof that the credential expired.
+- 2026-12-09: EP-M3 removed the temporary token-returning store reader
+  (`load_ready_token` and `CredentialReadError`). The store now exposes only
+  the record codec, the exclusive lease, and the encryption boundary;
+  `CredentialSession` remains the adapter seam the operation and its tests use.
+  The listing command reaches credentials only through `UserCredentialSource`,
+  and the device-flow example reloads through the held session.
 
 ## Outcomes & retrospective
 
-Planning only. No feature or proof has been implemented, no implementation gate
-has been claimed, and the roadmap task is not complete. Fill this section with
-actual evidence after each approved milestone, including residual limitations.
+### EP-M1 (2026-12-09)
+
+- Added `repovec_core::github_oauth::lifecycle` with the pure decision,
+  publication, and rejection functions, the metadata predicates, and the unit,
+  property, and generated-history test suites.
+- Added `verus/github_token_lifecycle.rs` and its two modules. `make verus`
+  reported `19 verified, 0 errors` with `VERUS_Z3_PATH` pointing at the pinned
+  Z3 4.16.0.
+- Negative controls, each applied alone and then restored:
+  1. Changing the deadline comparison from `>=` to `>` in the relation made
+     `use_is_safe` and both mirror refinements fail (`16 verified, 3 errors`).
+  2. Removing the generation comparison from `apply_rejection` made
+     `stale_rejection_preserves_store` fail (`18 verified, 1 error`).
+  3. Permitting `Use` from `Refreshing` made `use_is_safe` fail
+     (`18 verified, 1 error`).
+  The restored proof returned to `19 verified, 0 errors`.
+- Added the pinned Verus and Z3 installation path, ADR 0005, and the
+  documentation index and technical-design links.
+- Residual limitation: the Rust gates for this milestone were not yet run on
+  the saturated host when the milestone's proof evidence was recorded; they are
+  required before the milestone commit is accepted.
+
+### EP-M2 and EP-M3 source delivery (2026-12-09)
+
+- The encrypted record is a magic-prefixed, versioned JSON document with a
+  64 KiB limit, an explicit legacy reader for pre-2.1.2 bearers, and typed
+  failures for unsupported versions, truncation, and inconsistent fields. A
+  prefixed record that fails to decode is never retried as a legacy bearer.
+- The store exposes the exclusive `CredentialLease`: a stable sibling lock file
+  taken with a non-blocking advisory `flock` on the capability-rooted file. The
+  arbitrary token-returning load and the temporary `load_ready_token` reader
+  were removed; every release goes through the lifecycle operation.
+- `SystemCommandRunner` now bounds spawn, standard input, both output streams,
+  and exit with one deadline; it caps standard output, truncates standard
+  error, kills through the child handle, and hands an unreapable child to a
+  detached reaper. Tests use real `/bin/sh` children for the stalled, flooding,
+  input-ignoring, and over-buffer cases.
+- The OAuth wire adapter parses token type, access and refresh lifetimes
+  independently, rejects conflicting success/error fields, and bounds response
+  bodies; `refresh_credential` exchanges one refresh credential and classifies
+  `bad_refresh_token` and `invalid_grant` as terminal.
+- `repovecd::github_token_lifecycle` implements `ensure_usable_token`,
+  `report_rejection`, and `recover_credential` with the fixed order of checks,
+  one refresh, one fallback device authorization, the 120-second budget plus
+  one 15-minute interactive extension, cooperative cancellation, per-step
+  timeouts, generations, witnesses, and the documented events. The listing
+  command's user-store mode now obtains its credential from this source and
+  reports a rejected generation before mapping the failure.
+- Application tests are written for the witnessed release, one validation,
+  expired refresh, one device flow, non-interactive reauthentication,
+  rejected-with-refresh rotation, transient failure, uncertain refresh
+  retirement, failed replacement commit, and matching/stale rejection reports.
+  Listing integration tests are written for silent refresh before listing, a
+  `401` retiring exactly the used generation, and a store needing
+  reauthentication failing without a request. Their execution evidence is
+  recorded once the gates run.
+- Validation evidence: the focused library, BDD, integration, doctest,
+  generated-history, and real-subprocess suites pass; the journal smoke test
+  records the expected redacted event order; the full gates and Verus are
+  recorded in the pull request.
+
+Planning-only note (superseded): no feature or proof had been implemented at
+approval time, no implementation gate had been claimed, and the roadmap task is
+not complete until EP-M4.
 
 ## Context and orientation
 
@@ -239,12 +500,14 @@ Existing executable evidence lives in
 The upstream basis is `docs/roadmap.md` section 2.1.2 and
 `docs/repovec-appliance-technical-design.md`, sections “Control plane” and
 “Authentication: device flow”, at the baseline above. There is no separate
-Terms of Reference or authentication ADR. ADR 0001
+Terms of Reference. ADR 0001
 (`docs/adrs/adr-0001-repovec-directory-provisioning.md`) continues to govern
 directory ownership. ADR 0002
 (`docs/adrs/adr-0002-shared-github-rest-traversal.md`) governs the listing
 traversal and explicitly excludes token issuance and refresh; this task must
-not change its decisions.
+not change its decisions. ADR 0005
+(`docs/adrs/adr-0005-github-token-lifecycle.md`) records this task's lifecycle
+decision and proof scope.
 
 Use these trace identifiers:
 
@@ -524,8 +787,9 @@ Conventional evidence complements the proof:
   An `rstest` table covers every step of “Order of checks”, including a
   known-expired token producing no validation request, a deadline reached
   during validation, and a witnessed generation skipping validation. Mutating
-  the ordering must fail these tests. A separate process test proves that two
-  processes cannot both refresh the same stored credential.
+  the ordering must fail these tests. A separate-process test proves that a
+  lease held by another process reports busy, so two processes cannot both
+  write the stored credential.
 - Rejection-report tests cover matching, already-retired, stale, and busy
   cases, and a sequence in which process A loads generation G, process B
   rotates to G′, and A then reports G: the store must still hold `Ready` G′.

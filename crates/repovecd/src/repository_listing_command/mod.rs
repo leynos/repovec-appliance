@@ -28,21 +28,29 @@
 //!         CredentialError,
 //!         ListingMode,
 //!         ListingRun,
-//!         UserTokenLoader,
+//!         UserCredentialSource,
 //!         run_listing,
 //!     },
 //! };
 //!
 //! struct NoUserStore;
 //!
-//! impl UserTokenLoader for NoUserStore {
-//!     fn load_user_token(
+//! impl UserCredentialSource for NoUserStore {
+//!     fn acquire(
 //!         &self,
 //!         _root: &camino::Utf8Path,
-//!     ) -> Result<repovec_core::github_oauth::AccessToken, CredentialError> {
+//!     ) -> Result<repovecd::repository_listing_command::IssuedUserToken, CredentialError>
+//!     {
 //!         Err(CredentialError::UserStore {
 //!             reason: "not configured in this example".to_owned(),
 //!         })
+//!     }
+//!
+//!     fn report_rejection(
+//!         &self,
+//!         _root: &camino::Utf8Path,
+//!         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
+//!     ) {
 //!     }
 //! }
 //!
@@ -53,7 +61,7 @@
 //!     mode: ListingMode::InstallationStdin,
 //!     endpoint: GitHubApiEndpoint::github(),
 //!     limits: ListingLimits::defaults(),
-//!     load_user_token: &NoUserStore,
+//!     credential_source: &NoUserStore,
 //!     stdin: &mut stdin,
 //!     stdout: &mut stdout,
 //!     stderr: &mut stderr,
@@ -78,7 +86,12 @@ use std::{
 };
 
 use camino::Utf8PathBuf;
-pub use credential::{CredentialError, MAX_INSTALLATION_TOKEN_BYTES, UserTokenLoader};
+pub use credential::{
+    CredentialError,
+    IssuedUserToken,
+    MAX_INSTALLATION_TOKEN_BYTES,
+    UserCredentialSource,
+};
 use repovec_core::repository_listing::{
     RepositoryListing,
     RepositoryListingError,
@@ -139,8 +152,9 @@ pub struct ListingRun<'a> {
     pub endpoint: GitHubApiEndpoint,
     /// Budgets bounding the traversal.
     pub limits: ListingLimits,
-    /// Loads a provisioned user credential when the mode names one.
-    pub load_user_token: &'a dyn UserTokenLoader,
+    /// Obtains and reports on a provisioned user credential when the mode
+    /// names one.
+    pub credential_source: &'a dyn UserCredentialSource,
     /// Standard input the installation mode reads its token from.
     pub stdin: &'a mut dyn Read,
     /// Stream that receives one `owner/name` line per observation.
@@ -280,9 +294,32 @@ fn record_completion(context: &RunContext<'_>, records: usize) {
 
 /// Acquires the credential and runs the adapter for its principal.
 fn attempt(run: &mut ListingRun<'_>) -> Result<Vec<RepositorySummary>, RunFailure> {
-    let credential = credential::acquire(&run.mode, run.load_user_token, run.stdin)
+    let acquired = credential::acquire(&run.mode, run.credential_source, run.stdin)
         .map_err(RunFailure::Credential)?;
-    list(&run.endpoint, credential, run.limits).map_err(RunFailure::Listing)
+    let credential::AcquiredCredential {
+        credential,
+        generation,
+    } = acquired;
+    match list(&run.endpoint, credential, run.limits) {
+        Ok(repositories) => Ok(repositories),
+        Err(RepositoryListingError::AuthenticationRejected) => {
+            report_rejection(run, generation);
+            Err(RunFailure::Listing(
+                RepositoryListingError::AuthenticationRejected,
+            ))
+        }
+        Err(error) => Err(RunFailure::Listing(error)),
+    }
+}
+
+/// Reports a rejected user credential before the failure is mapped.
+fn report_rejection(
+    run: &ListingRun<'_>,
+    reported: Option<repovec_core::github_oauth::lifecycle::CredentialGeneration>,
+) {
+    if let (ListingMode::UserStore { root }, Some(generation)) = (&run.mode, reported) {
+        run.credential_source.report_rejection(root, generation);
+    }
 }
 
 /// Runs the adapter for the credential's principal and returns its observations.

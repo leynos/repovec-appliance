@@ -1,0 +1,8 @@
+# Examples
+
+```
+use repovecd::github_device_flow::{FlowControl, NeverAbort};
+
+assert!(!NeverAbort.should_abort());
+assert!(NeverAbort.step_limit().is_some());
+```

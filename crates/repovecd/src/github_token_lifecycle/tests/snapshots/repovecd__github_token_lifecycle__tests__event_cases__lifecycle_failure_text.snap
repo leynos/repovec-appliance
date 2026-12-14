@@ -1,0 +1,13 @@
+---
+source: crates/repovecd/src/github_token_lifecycle/tests/event_cases.rs
+expression: rendered
+---
+another GitHub credential operation holds the lease
+the stored GitHub credential requires reauthentication
+the GitHub credential could not be validated; retry later
+the GitHub credential could not be stored
+the GitHub device flow ended without a token
+the GitHub device-flow request failed
+the GitHub credential configuration is unusable
+the operation was cancelled
+the operation budget was exhausted

@@ -99,7 +99,7 @@ where
 ///
 /// # Errors
 ///
-/// Returns a typed error when the record cannot be serialised or would exceed
+/// Returns a typed error when the record cannot be serialized or would exceed
 /// the plaintext limit.
 pub(super) fn encode<E>(record: &StoredRecord) -> Result<Vec<u8>, TokenStoreError<E>>
 where

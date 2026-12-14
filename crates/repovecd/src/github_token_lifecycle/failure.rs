@@ -94,3 +94,133 @@ where
     #[error("the operation budget was exhausted")]
     BudgetExceeded,
 }
+
+impl<StoreError, OAuthError> LifecycleFailure<StoreError, OAuthError>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
+    /// Returns the stable, bounded category recorded in diagnostics.
+    ///
+    /// The category is what a journal reader correlates; unlike [`Display`], it
+    /// never varies with an adapter's internal message. Operators use it to
+    /// tell "retry later" apart from "log in again".
+    ///
+    /// [`Display`]: std::fmt::Display
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use repovecd::github_token_lifecycle::{LifecycleCategory, LifecycleFailure};
+    ///
+    /// let failure: LifecycleFailure<Infallible, Infallible> = LifecycleFailure::Busy;
+    ///
+    /// assert_eq!(failure.category(), LifecycleCategory::Busy);
+    /// ```
+    #[must_use]
+    pub const fn category(&self) -> LifecycleCategory {
+        match self {
+            Self::Busy => LifecycleCategory::Busy,
+            Self::ReauthenticationRequired => LifecycleCategory::ReauthenticationRequired,
+            Self::Retryable => LifecycleCategory::Retryable,
+            Self::Storage(_) => LifecycleCategory::Storage,
+            Self::Policy(_) => LifecycleCategory::Policy,
+            Self::Terminal(_) => LifecycleCategory::Terminal,
+            Self::DeviceFlowOAuth(_) => LifecycleCategory::DeviceFlowOAuth,
+            Self::Configuration(_) => LifecycleCategory::Configuration,
+            Self::Cancelled => LifecycleCategory::Cancelled,
+            Self::BudgetExceeded => LifecycleCategory::BudgetExceeded,
+        }
+    }
+}
+
+/// Bounded failure categories of one lifecycle invocation.
+///
+/// A category is a stable, low-cardinality label safe to put in a journal
+/// field or a `metrics` label. It carries no adapter text, token, or path.
+///
+/// # Examples
+///
+/// ```
+/// use repovecd::github_token_lifecycle::LifecycleCategory;
+///
+/// assert_eq!(LifecycleCategory::Busy.as_str(), "busy");
+/// assert!(LifecycleCategory::Retryable.is_retryable());
+/// assert!(!LifecycleCategory::ReauthenticationRequired.is_retryable());
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum LifecycleCategory {
+    /// Another operation holds the exclusive lease.
+    Busy,
+    /// The stored credential requires a fresh device authorization.
+    ReauthenticationRequired,
+    /// A transient failure changed nothing; retry later.
+    Retryable,
+    /// The durable record could not be read or written.
+    Storage,
+    /// The pure policy failed closed.
+    Policy,
+    /// The device flow ended without a token.
+    Terminal,
+    /// The device-flow adapter failed.
+    DeviceFlowOAuth,
+    /// An injected adapter is unusable.
+    Configuration,
+    /// The caller's cancellation signal fired.
+    Cancelled,
+    /// The operation budget was exhausted.
+    BudgetExceeded,
+}
+
+impl LifecycleCategory {
+    /// Returns the stable slug recorded in diagnostics and the journal.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovecd::github_token_lifecycle::LifecycleCategory;
+    ///
+    /// assert_eq!(
+    ///     LifecycleCategory::ReauthenticationRequired.as_str(),
+    ///     "reauthentication_required",
+    /// );
+    /// ```
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::ReauthenticationRequired => "reauthentication_required",
+            Self::Retryable => "retryable",
+            Self::Storage => "storage",
+            Self::Policy => "policy",
+            Self::Terminal => "terminal",
+            Self::DeviceFlowOAuth => "device_flow_oauth",
+            Self::Configuration => "configuration",
+            Self::Cancelled => "cancelled",
+            Self::BudgetExceeded => "budget_exceeded",
+        }
+    }
+
+    /// Returns whether retrying later, without logging in again, may succeed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovecd::github_token_lifecycle::LifecycleCategory;
+    ///
+    /// assert!(LifecycleCategory::Busy.is_retryable());
+    /// assert!(!LifecycleCategory::Storage.is_retryable());
+    /// ```
+    #[must_use]
+    pub const fn is_retryable(self) -> bool {
+        matches!(self, Self::Busy | Self::Retryable | Self::DeviceFlowOAuth)
+    }
+}
+
+impl std::fmt::Display for LifecycleCategory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}

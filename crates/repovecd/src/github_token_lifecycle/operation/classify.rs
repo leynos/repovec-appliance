@@ -44,6 +44,19 @@ pub(super) struct Step {
     pub(super) time: TimeEvidence,
 }
 
+/// A candidate and the recovery-family decision it must act on.
+///
+/// Grouping these keeps the shared recovery dispatch to one argument beyond
+/// the session, and names the retire reason the evidence path supplies.
+pub(super) struct RecoveryStep {
+    /// Candidate the decision concerns.
+    pub(super) candidate: Candidate,
+    /// Recovery-family decision to perform.
+    pub(super) decision: LifecycleDecision,
+    /// Journal reason recorded when the credential is retired.
+    pub(super) retire_reason: &'static str,
+}
+
 /// Classifies a loaded record into a candidate or a recovery action.
 pub(super) fn classify_loaded<H, A, S, StoreError>(
     runtime: &LifecycleRuntime<'_, H, A, S>,

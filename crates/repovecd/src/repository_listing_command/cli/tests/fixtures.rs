@@ -14,7 +14,7 @@ use std::{
 use camino::Utf8Path;
 
 use super::super::{CliRun, run};
-use crate::repository_listing_command::{CredentialError, UserCredentialSource};
+use crate::repository_listing_command::{CredentialError, LifecycleCategory, UserCredentialSource};
 
 /// Standard input holding nothing at all.
 pub(super) const EMPTY_INPUT: &[u8] = &[];
@@ -192,6 +192,7 @@ impl UserCredentialSource for CountingUserStore {
         self.calls.set(self.calls.get().saturating_add(1));
         Err(CredentialError::UserStore {
             reason: "not configured".to_owned(),
+            category: LifecycleCategory::ReauthenticationRequired,
         })
     }
 
@@ -199,7 +200,8 @@ impl UserCredentialSource for CountingUserStore {
         &self,
         _root: &Utf8Path,
         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
-    ) {
+    ) -> Result<(), LifecycleCategory> {
+        Ok(())
     }
 }
 

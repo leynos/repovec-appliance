@@ -120,62 +120,86 @@ pub(super) fn write_root_file(
     crate::github_token_store::atomic_write::write_atomically(&writable, name, contents)
 }
 
-/// Builds an issued credential with one access token and no refresh token.
-pub(super) fn issued(secret: &str) -> IssuedCredential {
-    IssuedCredential {
-        access_token: AccessToken::new(secret, ["repo"]),
-        refresh_token: None,
-        lifetime: CredentialLifetime {
-            access: Some(Duration::from_secs(60)),
-            refresh: None,
-        },
-    }
+/// The shared shape of a fixture credential: its identity and lifetime.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RecordShape<'a> {
+    /// Access secret the fixture stores.
+    pub(super) secret: &'a str,
+    /// Credential generation the fixture labels.
+    pub(super) generation: u128,
+    /// Issuance time the fixture records.
+    pub(super) issued_at: i64,
+    /// Whether the credential carries a refresh token.
+    pub(super) has_refresh: bool,
 }
 
-/// Builds issued metadata with the supplied generation and issuance time.
-pub(super) fn metadata(generation: u128, issued_at: i64, has_refresh: bool) -> CredentialMetadata {
-    CredentialMetadata::new(
-        CredentialGeneration::from_u128(generation),
-        UnixSeconds::new(issued_at),
+impl<'a> RecordShape<'a> {
+    /// A shape with no refresh credential, issued at `issued_at`.
+    pub(super) const fn plain(secret: &'a str, generation: u128, issued_at: i64) -> Self {
+        Self {
+            secret,
+            generation,
+            issued_at,
+            has_refresh: false,
+        }
+    }
+
+    /// Returns the fixture's advertised lifetimes.
+    fn lifetime(&self) -> CredentialLifetime {
         CredentialLifetime {
             access: Some(Duration::from_secs(60)),
-            refresh: has_refresh.then(|| Duration::from_secs(600)),
-        },
-        has_refresh,
-    )
+            refresh: self.has_refresh.then(|| Duration::from_secs(600)),
+        }
+    }
+
+    /// Returns the fixture's metadata.
+    fn metadata(&self) -> CredentialMetadata {
+        CredentialMetadata::new(
+            CredentialGeneration::from_u128(self.generation),
+            UnixSeconds::new(self.issued_at),
+            self.lifetime(),
+            self.has_refresh,
+        )
+    }
+
+    /// Returns the fixture's issued credential.
+    fn credential(&self) -> IssuedCredential {
+        IssuedCredential {
+            access_token: AccessToken::new(self.secret, ["repo"]),
+            refresh_token: self.has_refresh.then(|| RefreshToken::new("ghr_secret")),
+            lifetime: self.lifetime(),
+        }
+    }
 }
 
 /// Builds a `Ready` credential for commit tests.
 pub(super) fn ready(secret: &str, generation: u128, issued_at: i64) -> ReadyCredential {
+    let shape = RecordShape::plain(secret, generation, issued_at);
     ReadyCredential {
-        credential: issued(secret),
-        metadata: metadata(generation, issued_at, false),
+        credential: shape.credential(),
+        metadata: shape.metadata(),
     }
 }
 
 /// Builds a stored record with an explicit status for persistence tests.
-pub(super) fn stored(
-    status: CredentialStatus,
-    secret: &str,
-    generation: u128,
-    issued_at: i64,
-) -> StoredRecord {
+pub(super) fn stored(status: CredentialStatus, shape: RecordShape<'_>) -> StoredRecord {
     StoredRecord {
         status,
-        access_token: AccessToken::new(secret, std::iter::empty::<String>()),
-        refresh_token: None,
-        metadata: metadata(generation, issued_at, false),
+        access_token: AccessToken::new(shape.secret, std::iter::empty::<String>()),
+        refresh_token: shape.has_refresh.then(|| RefreshToken::new("ghr_secret")),
+        metadata: shape.metadata(),
     }
 }
 
 /// Builds a committed record with a refresh credential.
 pub(super) fn stored_with_refresh(secret: &str, generation: u128) -> StoredRecord {
-    StoredRecord {
-        status: CredentialStatus::Ready,
-        access_token: AccessToken::new(secret, std::iter::empty::<String>()),
-        refresh_token: Some(RefreshToken::new("ghr_secret")),
-        metadata: metadata(generation, 100, true),
-    }
+    let shape = RecordShape {
+        secret,
+        generation,
+        issued_at: 100,
+        has_refresh: true,
+    };
+    stored(CredentialStatus::Ready, shape)
 }
 
 /// Records every command invocation and returns fixed output.

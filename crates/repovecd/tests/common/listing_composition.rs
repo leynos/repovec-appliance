@@ -46,6 +46,7 @@ use repovecd::{
     github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore},
     repository_listing_command::{
         CredentialError,
+        LifecycleCategory,
         ListingMode,
         ListingRun,
         RunStatus,
@@ -116,26 +117,25 @@ impl<'a> EncryptedUserTokens<'a> {
 impl UserCredentialSource for EncryptedUserTokens<'_> {
     fn acquire(&self, root: &Utf8Path) -> Result<IssuedUserToken, CredentialError> {
         let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)
-            .map_err(|error| user(error.to_string()))?;
+            .map_err(|error| user(error.to_string(), LifecycleCategory::Storage))?;
         let lease = store
             .acquire_lease()
-            .map_err(|error| user(error.to_string()))?;
+            .map_err(|error| user(error.to_string(), LifecycleCategory::Busy))?;
         let endpoints = self
             .oauth
             .clone()
             .unwrap_or_else(|| DeviceFlowEndpoints::new(UNUSED_ENDPOINT, UNUSED_ENDPOINT));
-        let oauth =
-            GitHubOAuthClient::new(endpoints.clone()).map_err(|error| user(error.to_string()))?;
-        let second_oauth =
-            GitHubOAuthClient::new(endpoints).map_err(|error| user(error.to_string()))?;
+        let oauth = GitHubOAuthClient::new(endpoints.clone())
+            .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?;
+        let second_oauth = GitHubOAuthClient::new(endpoints)
+            .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?;
         let identity_endpoint = match self.identity.clone() {
             Some(endpoint) => endpoint,
-            None => {
-                GitHubApiEndpoint::new(UNUSED_IDENTITY).map_err(|error| user(error.to_string()))?
-            }
+            None => GitHubApiEndpoint::new(UNUSED_IDENTITY)
+                .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?,
         };
         let identity = GitHubIdentityClient::new(identity_endpoint)
-            .map_err(|error| user(error.to_string()))?;
+            .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?;
         let http = GitHubCredentialHttp::new(oauth, identity);
         let clock = repovecd::github_device_flow::StdMonotonicClock;
         let wall = SystemWallClock;
@@ -157,18 +157,26 @@ impl UserCredentialSource for EncryptedUserTokens<'_> {
             scopes: Vec::new(),
         };
         ensure_usable_token(&runtime, &lease, &request, &EnsureMode::NonInteractive)
-            .map_err(|error| user(error.to_string()))
+            .map_err(|failure| user(failure.to_string(), failure.category()))
     }
 
-    fn report_rejection(&self, root: &Utf8Path, generation: CredentialGeneration) {
-        if let Ok(store) = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor) {
-            let _ignored = report_rejection_for_store(&store, self.witnesses, generation);
-        }
+    fn report_rejection(
+        &self,
+        root: &Utf8Path,
+        generation: CredentialGeneration,
+    ) -> Result<(), LifecycleCategory> {
+        let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)
+            .map_err(|_| LifecycleCategory::Storage)?;
+        report_rejection_for_store(&store, self.witnesses, generation)
+            .map(|_decision| ())
+            .map_err(|failure| failure.category())
     }
 }
 
-/// Converts a failure message into the credential failure reason.
-const fn user(reason: String) -> CredentialError { CredentialError::UserStore { reason } }
+/// Converts a failure message into the credential failure with its category.
+const fn user(reason: String, category: LifecycleCategory) -> CredentialError {
+    CredentialError::UserStore { reason, category }
+}
 
 /// Commits one `Ready` user credential below `root` and witnesses it.
 ///

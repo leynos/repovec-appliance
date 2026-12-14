@@ -13,6 +13,8 @@ fn emit_all_events(generation: CredentialGeneration) {
     events::token_loaded(generation, "ready");
     events::token_expired(generation, "known_deadline");
     events::token_rejected(generation);
+    events::validation_accepted(generation);
+    events::validation_uncertain("uncertain_transport");
     events::refresh_started(generation);
     events::refresh_succeeded(generation);
     events::refresh_failed(generation, "refresh_uncertain");

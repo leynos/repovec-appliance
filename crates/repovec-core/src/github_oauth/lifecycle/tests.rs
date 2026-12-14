@@ -56,6 +56,47 @@ fn ready(metadata: CredentialMetadata, witness: Witness) -> LifecycleState {
     LifecycleState::Ready { metadata, witness }
 }
 
+/// One decision scenario: a stored `Ready` state and one observation.
+struct Scenario {
+    /// In-process evidence for the stored generation.
+    witness: Witness,
+    /// Seconds at which the decision is evaluated.
+    now: i64,
+    /// Live validation evidence presented to the decision.
+    validation: ValidationEvidence,
+    /// Whether the invocation may prompt.
+    prompting: Prompting,
+}
+
+impl Scenario {
+    /// A scenario over the standard 60-second lifetime, no refresh.
+    const fn new(now: i64, validation: ValidationEvidence, prompting: Prompting) -> Self {
+        Self {
+            witness: Witness::Unwitnessed,
+            now,
+            validation,
+            prompting,
+        }
+    }
+
+    /// Returns this scenario with the supplied witness.
+    const fn witnessed(mut self, witness: Witness) -> Self {
+        self.witness = witness;
+        self
+    }
+
+    /// Decides this scenario and asserts the outcome.
+    fn assert_decides(&self, expected: LifecycleDecision, expectation: &str) {
+        let state = ready(metadata(Some(60), None, false), self.witness);
+        let evidence = observation(self.now, self.validation, self.prompting);
+        assert_eq!(
+            decide_lifecycle(&state, &evidence),
+            expected,
+            "{expectation}"
+        );
+    }
+}
+
 #[rstest]
 #[case::witnessed(120, Witness::Witnessed, LifecycleDecision::Use)]
 #[case::unwitnessed(120, Witness::Unwitnessed, LifecycleDecision::Validate)]
@@ -64,17 +105,15 @@ fn a_usable_unvalidated_credential_uses_a_witness(
     #[case] witness: Witness,
     #[case] expected: LifecycleDecision,
 ) {
-    let state = ready(metadata(Some(60), None, false), witness);
-    let evidence = observation(
+    Scenario::new(
         now,
         ValidationEvidence::NotAttempted,
         Prompting::Interactive,
-    );
-
-    assert_eq!(
-        decide_lifecycle(&state, &evidence),
+    )
+    .witnessed(witness)
+    .assert_decides(
         expected,
-        "witness {witness:?} at {now} seconds should decide {expected:?}"
+        &format!("witness {witness:?} at {now} seconds should decide {expected:?}"),
     );
 }
 
@@ -88,13 +127,9 @@ fn an_accepted_credential_is_rechecked_before_release(
     #[case] now: i64,
     #[case] expected: LifecycleDecision,
 ) {
-    let state = ready(metadata(Some(60), None, false), Witness::Unwitnessed);
-    let evidence = observation(now, ValidationEvidence::Accepted, Prompting::NonInteractive);
-
-    assert_eq!(
-        decide_lifecycle(&state, &evidence),
+    Scenario::new(now, ValidationEvidence::Accepted, Prompting::NonInteractive).assert_decides(
         expected,
-        "an accepted credential at {now} seconds should decide {expected:?}"
+        &format!("an accepted credential at {now} seconds should decide {expected:?}"),
     );
 }
 
@@ -106,17 +141,14 @@ fn the_deadline_comparison_treats_equality_as_expiry(
     #[case] now: i64,
     #[case] expected: LifecycleDecision,
 ) {
-    let state = ready(metadata(Some(60), None, false), Witness::Unwitnessed);
-    let evidence = observation(
+    Scenario::new(
         now,
         ValidationEvidence::NotAttempted,
         Prompting::NonInteractive,
-    );
-
-    assert_eq!(
-        decide_lifecycle(&state, &evidence),
+    )
+    .assert_decides(
         expected,
-        "the deadline is 160 seconds, so {now} should decide {expected:?}"
+        &format!("the deadline is 160 seconds, so {now} should decide {expected:?}"),
     );
 }
 

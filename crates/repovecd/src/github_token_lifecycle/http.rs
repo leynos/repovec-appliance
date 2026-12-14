@@ -12,6 +12,7 @@ use reqwest::{
     header::{ACCEPT, AUTHORIZATION, HeaderValue},
     redirect::Policy,
 };
+use tracing::{Span, info, info_span};
 
 use super::session::{CredentialHttp, HttpError, RefreshOutcome, ValidationOutcome};
 use crate::{
@@ -69,6 +70,20 @@ impl GitHubIdentityClient {
         token: &AccessToken,
         timeout: Duration,
     ) -> Result<ValidationOutcome, HttpError> {
+        let span = info_span!("github_token_lifecycle.identity_check");
+        let _entered = span.enter();
+        let started_at = std::time::Instant::now();
+        let result = self.send_check(token, timeout);
+        record_check(&span, &result, started_at);
+        result
+    }
+
+    /// Sends the request and classifies its response, with no tracing of its own.
+    fn send_check(
+        &self,
+        token: &AccessToken,
+        timeout: Duration,
+    ) -> Result<ValidationOutcome, HttpError> {
         let url =
             self.endpoint
                 .request_url(USER_PATH, &[])
@@ -98,6 +113,29 @@ impl GitHubIdentityClient {
         drain(response)?;
         Ok(outcome)
     }
+}
+
+/// Emits one bounded status or outcome event with the request's duration.
+///
+/// The slug distinguishes accepted, rejected, uncertain, and configuration
+/// failures without ever naming a header, status text, or response body.
+fn record_check(
+    span: &Span,
+    result: &Result<ValidationOutcome, HttpError>,
+    started_at: std::time::Instant,
+) {
+    let outcome = match result {
+        Ok(ValidationOutcome::Accepted) => "accepted",
+        Ok(ValidationOutcome::Rejected) => "rejected",
+        Err(HttpError::Uncertain) => "uncertain",
+        Err(HttpError::Configuration { .. }) => "configuration",
+    };
+    info!(
+        parent: span,
+        outcome,
+        elapsed_ms = started_at.elapsed().as_millis(),
+        "metric.github_token_lifecycle_identity_check_total",
+    );
 }
 
 /// Reads and discards a bounded identity response body.

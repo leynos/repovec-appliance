@@ -17,15 +17,15 @@ use tracing::info_span;
 use super::{
     CredentialError,
     IssuedUserToken,
+    LifecycleCategory,
     ListingMode,
     ListingRun,
-    RunContext,
     RunStatus,
     UserCredentialSource,
     credential::{MAX_INSTALLATION_TOKEN_BYTES, read_installation_token},
     output::write_observations,
-    write_output,
 };
+use crate::repository_listing_command::run::{RunContext, write_output};
 
 /// A token value that is header-safe and unmistakably fake.
 const TOKEN: &str = "ghs_fake_installation_token";
@@ -211,6 +211,7 @@ impl UserCredentialSource for NoUserStore {
     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
         Err(CredentialError::UserStore {
             reason: "not used by this test".to_owned(),
+            category: LifecycleCategory::ReauthenticationRequired,
         })
     }
 
@@ -218,7 +219,8 @@ impl UserCredentialSource for NoUserStore {
         &self,
         _root: &camino::Utf8Path,
         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
-    ) {
+    ) -> Result<(), LifecycleCategory> {
+        Ok(())
     }
 }
 

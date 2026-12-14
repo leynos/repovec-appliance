@@ -98,14 +98,18 @@ fn systemd_creds_decrypt_uses_the_credential_name_binding() {
     }));
 }
 
-#[test]
-fn systemd_creds_error_display_redacts_token() {
-    let error = SystemdCredsError::<Infallible>::CommandFailed {
+/// Builds the `systemd-creds` failure whose stderr carries a token.
+fn failing_encrypt_error() -> SystemdCredsError<Infallible> {
+    SystemdCredsError::CommandFailed {
         operation: "encrypt",
         status: Some(1),
         stderr: super::LossyStderr("failure for gho_secret".to_owned()),
-    };
-    let message = error.to_string();
+    }
+}
+
+#[test]
+fn systemd_creds_error_display_redacts_token() {
+    let message = failing_encrypt_error().to_string();
 
     assert!(!message.contains("gho_secret"));
     assert!(message.contains("[redacted]"));
@@ -117,12 +121,7 @@ fn systemd_creds_error_display_redacts_token() {
 
 #[test]
 fn systemd_creds_error_debug_redacts_token() {
-    let error = SystemdCredsError::<Infallible>::CommandFailed {
-        operation: "encrypt",
-        status: Some(1),
-        stderr: super::LossyStderr("failure for gho_secret".to_owned()),
-    };
-    let message = format!("{error:?}");
+    let message = format!("{:?}", failing_encrypt_error());
 
     assert!(!message.contains("gho_secret"));
     assert!(message.contains("[redacted]"));

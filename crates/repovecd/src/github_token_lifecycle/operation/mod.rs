@@ -15,7 +15,7 @@ mod rejection;
 mod request;
 mod support;
 
-use classify::{Classified, Recovery, Step, classify_loaded, is_recovery};
+use classify::{Classified, Recovery, RecoveryStep, Step, classify_loaded, is_recovery};
 use commit::retire;
 pub use rejection::{rejection_unrecorded, report_rejection};
 use repovec_core::github_oauth::lifecycle::{
@@ -140,6 +140,32 @@ where
         match step.decision {
             LifecycleDecision::Use => self.release(session, candidate),
             LifecycleDecision::Validate => self.validate(session, candidate),
+            decision => self.act_on_recovery(
+                session,
+                RecoveryStep {
+                    candidate,
+                    decision,
+                    retire_reason: "reauthentication_required",
+                },
+            ),
+        }
+    }
+
+    /// Performs the recovery-or-terminal branches both decision points share.
+    fn act_on_recovery<St>(
+        &mut self,
+        session: &St,
+        step: RecoveryStep,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        let RecoveryStep {
+            candidate,
+            decision,
+            retire_reason,
+        } = step;
+        match decision {
             LifecycleDecision::Refresh => self.refresh(session, &candidate),
             LifecycleDecision::BeginDeviceFlow => self.recover(
                 session,
@@ -149,15 +175,17 @@ where
                 },
             ),
             LifecycleDecision::ReauthenticationRequired => {
-                retire(
-                    session,
-                    Some(&candidate.retirement()),
-                    "reauthentication_required",
-                )?;
+                retire(session, Some(&candidate.retirement()), retire_reason)?;
                 Err(LifecycleFailure::ReauthenticationRequired)
             }
             LifecycleDecision::Retryable => Err(LifecycleFailure::Retryable),
             LifecycleDecision::FailClosed(error) => Err(LifecycleFailure::Policy(error)),
+            // `Use` is dispatched by both callers before this helper, and a
+            // repeated `Validate` after a validation would make no progress.
+            // Treating both as retryable keeps this helper total.
+            LifecycleDecision::Use | LifecycleDecision::Validate => {
+                Err(LifecycleFailure::Retryable)
+            }
         }
     }
 
@@ -180,14 +208,20 @@ where
             .http
             .validate(&candidate.credential.access_token, timeout)
         {
-            Ok(ValidationOutcome::Accepted) => ValidationEvidence::Accepted,
+            Ok(ValidationOutcome::Accepted) => {
+                events::validation_accepted(candidate.metadata.generation);
+                ValidationEvidence::Accepted
+            }
             Ok(ValidationOutcome::Rejected) => ValidationEvidence::Rejected,
             Err(HttpError::Configuration { reason }) => {
                 return Err(LifecycleFailure::Configuration(
                     ConfigurationError::Request { reason },
                 ));
             }
-            Err(HttpError::Uncertain) => return Err(LifecycleFailure::Retryable),
+            Err(HttpError::Uncertain) => {
+                events::validation_uncertain("uncertain_transport");
+                return Err(LifecycleFailure::Retryable);
+            }
         };
         if evidence == ValidationEvidence::Accepted {
             self.runtime
@@ -240,26 +274,14 @@ where
         }
         match step.decision {
             LifecycleDecision::Use => self.release(session, candidate),
-            LifecycleDecision::Refresh => self.refresh(session, &candidate),
-            LifecycleDecision::BeginDeviceFlow => self.recover(
+            decision => self.act_on_recovery(
                 session,
-                &Recovery {
-                    retirement: Some(candidate.retirement()),
-                    generation: Some(candidate.metadata.generation),
+                RecoveryStep {
+                    candidate,
+                    decision,
+                    retire_reason: "validation_rejected",
                 },
             ),
-            LifecycleDecision::ReauthenticationRequired => {
-                retire(
-                    session,
-                    Some(&candidate.retirement()),
-                    "validation_rejected",
-                )?;
-                Err(LifecycleFailure::ReauthenticationRequired)
-            }
-            LifecycleDecision::Retryable | LifecycleDecision::Validate => {
-                Err(LifecycleFailure::Retryable)
-            }
-            LifecycleDecision::FailClosed(error) => Err(LifecycleFailure::Policy(error)),
         }
     }
 

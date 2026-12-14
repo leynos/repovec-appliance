@@ -16,7 +16,7 @@ use super::{
     StoredRecord,
     TokenStoreError,
     record::{decode, encode},
-    support::{stored, stored_with_refresh},
+    support::{RecordShape, stored, stored_with_refresh},
 };
 
 /// Builds a well-formed versioned plaintext with the supplied JSON body.
@@ -148,7 +148,10 @@ fn corrupt_json_never_falls_back_to_legacy() {
 
 #[test]
 fn an_oversized_record_is_rejected_on_encode() {
-    let mut record = stored(CredentialStatus::Ready, "gho_secret", 1, 100);
+    let mut record = stored(
+        CredentialStatus::Ready,
+        RecordShape::plain("gho_secret", 1, 100),
+    );
     record.access_token =
         repovec_core::github_oauth::AccessToken::new("x".repeat(70 * 1024), ["repo"]);
 
@@ -206,7 +209,10 @@ fn a_refresh_lifetime_without_a_token_is_inconsistent() {
 
 #[test]
 fn a_refreshing_record_without_a_refresh_token_is_inconsistent() {
-    let record = stored(CredentialStatus::Refreshing, "gho_secret", 1, 100);
+    let record = stored(
+        CredentialStatus::Refreshing,
+        RecordShape::plain("gho_secret", 1, 100),
+    );
 
     let plaintext = encode::<Infallible>(&record).expect("the record should encode");
 

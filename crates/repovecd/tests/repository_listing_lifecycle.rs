@@ -63,30 +63,7 @@ pub fn store_expired_refreshable_token(
     root: &Utf8Path,
     secret: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
-    let now = SystemWallClock.now()?;
-    let issued_at = UnixSeconds::new(now.get().saturating_sub(120));
-    let lifetime = CredentialLifetime {
-        access: Some(EXPIRED_ACCESS_LIFETIME),
-        refresh: Some(TEST_REFRESH_LIFETIME),
-    };
-    let credential = IssuedCredential {
-        access_token: AccessToken::new(secret, ["repo"]),
-        refresh_token: Some(RefreshToken::new("ghr_old")),
-        lifetime,
-    };
-    let metadata = CredentialMetadata::new(
-        CredentialGeneration::from_u128(2),
-        issued_at,
-        lifetime,
-        true,
-    );
-    let lease = store.acquire_lease()?;
-    lease.store(&ReadyCredential {
-        credential,
-        metadata,
-    })?;
-    Ok(())
+    store_expired(root, secret, ExpiredFixture::refreshable())
 }
 
 /// Commits an expired credential with no refresh capability.
@@ -98,27 +75,80 @@ pub fn store_expired_unrefreshable_token(
     root: &Utf8Path,
     secret: &str,
 ) -> Result<(), Box<dyn Error>> {
+    store_expired(root, secret, ExpiredFixture::unrefreshable())
+}
+
+/// The distinguishing values of the two expired-credential fixtures.
+#[derive(Clone, Copy)]
+struct ExpiredFixture {
+    /// Generation the fixture commits.
+    generation: u128,
+    /// Refresh lifetime, or `None` when the credential cannot refresh.
+    refresh_lifetime: Option<Duration>,
+    /// Refresh secret, or `None` when the credential cannot refresh.
+    refresh_secret: Option<&'static str>,
+}
+
+impl ExpiredFixture {
+    /// A fixture whose credential can still refresh.
+    const fn refreshable() -> Self {
+        Self {
+            generation: 2,
+            refresh_lifetime: Some(TEST_REFRESH_LIFETIME),
+            refresh_secret: Some("ghr_old"),
+        }
+    }
+
+    /// A fixture whose credential cannot refresh.
+    const fn unrefreshable() -> Self {
+        Self {
+            generation: 3,
+            refresh_lifetime: None,
+            refresh_secret: None,
+        }
+    }
+
+    /// Builds the fixture's issued credential.
+    fn credential(&self, secret: &str) -> IssuedCredential {
+        IssuedCredential {
+            access_token: AccessToken::new(secret, ["repo"]),
+            refresh_token: self.refresh_secret.map(RefreshToken::new),
+            lifetime: self.lifetime(),
+        }
+    }
+
+    /// Returns the fixture's advertised lifetimes.
+    const fn lifetime(&self) -> CredentialLifetime {
+        CredentialLifetime {
+            access: Some(EXPIRED_ACCESS_LIFETIME),
+            refresh: self.refresh_lifetime,
+        }
+    }
+}
+
+/// Commits one expired fixture and its matching metadata.
+///
+/// # Errors
+///
+/// Returns the store, lease, or clock failure that prevented the commit.
+fn store_expired(
+    root: &Utf8Path,
+    secret: &str,
+    fixture: ExpiredFixture,
+) -> Result<(), Box<dyn Error>> {
     let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
     let now = SystemWallClock.now()?;
     let issued_at = UnixSeconds::new(now.get().saturating_sub(120));
-    let lifetime = CredentialLifetime {
-        access: Some(EXPIRED_ACCESS_LIFETIME),
-        refresh: None,
-    };
-    let credential = IssuedCredential {
-        access_token: AccessToken::new(secret, ["repo"]),
-        refresh_token: None,
-        lifetime,
-    };
+    let lifetime = fixture.lifetime();
     let metadata = CredentialMetadata::new(
-        CredentialGeneration::from_u128(3),
+        CredentialGeneration::from_u128(fixture.generation),
         issued_at,
         lifetime,
-        false,
+        fixture.refresh_secret.is_some(),
     );
     let lease = store.acquire_lease()?;
     lease.store(&ReadyCredential {
-        credential,
+        credential: fixture.credential(secret),
         metadata,
     })?;
     Ok(())
@@ -287,4 +317,67 @@ fn a_store_needing_reauthentication_fails_without_a_request() {
         0,
         "no listing or device request may be attempted"
     );
+}
+
+#[test]
+fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write() {
+    let (_directory, root) = store_root();
+    let witnesses = WitnessRegistry::new();
+    store_user_token(&root, USER_TOKEN, &witnesses).expect("the token should be stored");
+    let server = RecordingServer::start(vec![ScriptedResponse::new(200).with_body(bare_page(&[
+        repository_json(Repository {
+            id: 1,
+            owner: "octocat",
+            name: "hello-world",
+        }),
+    ]))])
+    .expect("the scripted server should start");
+    let origin = server.origin();
+    let source = EncryptedUserTokens::new(
+        &witnesses,
+        None,
+        // An OAuth endpoint that would fail if a refresh were attempted.
+        Some(DeviceFlowEndpoints::new(
+            format!("{origin}/device"),
+            format!("{origin}/oauth"),
+        )),
+        None,
+    );
+    let mut stdin = io::empty();
+
+    let observed = observe(
+        &server,
+        ListingMode::UserStore { root: root.clone() },
+        &mut stdin,
+        &source,
+    )
+    .expect("the composition fixture should run");
+
+    observed.assert_succeeded("octocat/hello-world\n");
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "a witnessed credential must send only the listing request"
+    );
+    let Some(listing) = requests.first() else {
+        panic!("the listing request should be recorded");
+    };
+    assert_eq!(
+        listing.path(),
+        "/user/repos",
+        "the only request must be the listing traversal"
+    );
+    let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
+        .expect("the token store should open");
+    let lease = store.acquire_lease().expect("the lease should be free");
+    let loaded = lease.load().expect("the record should load");
+    match loaded {
+        LoadedCredential::Versioned { status, .. } => assert_eq!(
+            status,
+            CredentialStatus::Ready,
+            "a successful listing must not change the stored status"
+        ),
+        other => panic!("the record should stay versioned, got {other:?}"),
+    }
 }

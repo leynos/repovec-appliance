@@ -96,6 +96,11 @@ pub struct World {
     pub witness_present: bool,
     /// Formatted failure text, when one was produced.
     pub failure_text: Option<String>,
+    /// Generation a consumer is holding, when a scenario scripts one.
+    held_generation: Option<u128>,
+    /// Sentinel a secret-bearing source error carries, when a scenario scripts
+    /// one.
+    pub secret_sentinel: Option<&'static str>,
 }
 
 impl World {
@@ -207,6 +212,48 @@ impl World {
     /// Sets the interactive mode for the next run.
     pub const fn interactive(&mut self) { self.interactive = true; }
 
+    /// Records the generation a consumer is holding.
+    pub const fn consumer_holds(&mut self, generation: u128) {
+        self.held_generation = Some(generation);
+    }
+
+    /// Returns whether the scripted record carries a refresh credential.
+    pub const fn has_refresh_credential(&self) -> bool {
+        matches!(
+            &self.initial,
+            Some(LoadedCredential::Versioned { credential, .. })
+                if credential.refresh_token.is_some()
+        )
+    }
+
+    /// Reports a rejection of the generation the scripted consumer holds.
+    ///
+    /// The stored generation is supplied separately, because the interesting
+    /// case is exactly that the run's generation and the stored one differ.
+    /// A scenario that did not script a held generation records no rejection,
+    /// which its `Then` steps catch.
+    pub fn report_held(&mut self, stored: u128) {
+        if let Some(held) = self.held_generation {
+            self.report(stored, held);
+        }
+    }
+
+    /// Records the sentinel a secret-bearing failure would expose.
+    ///
+    /// This arranges the scenario: the sentinel is fixed here so the assertion
+    /// can look for the exact value, and a later step formats a failure whose
+    /// source contains it.
+    pub const fn prime_secret_failure(&mut self) { self.secret_sentinel = Some(SENTINEL_SECRET); }
+
+    /// Formats a storage failure whose source message carries a sentinel.
+    ///
+    /// The operation's `Display` must drop the source text; if it ever
+    /// forwarded it, the diagnostic would contain the sentinel secret.
+    pub fn format_secret_bearing_failure(&mut self) {
+        let failure = SentinelFailure::Storage(SentinelStoreError);
+        self.failure_text = Some(failure.to_string());
+    }
+
     /// Reports a rejection of `reported` against a ready record at `stored`.
     pub fn report(&mut self, stored: u128, reported: u128) {
         self.ready_at(stored, 100, true);
@@ -243,6 +290,9 @@ use fakes::{
     FakeHttp,
     FakeSession,
     NoSleep,
+    SENTINEL_SECRET,
+    SentinelFailure,
+    SentinelStoreError,
     TestClock,
     TestWall,
     category,

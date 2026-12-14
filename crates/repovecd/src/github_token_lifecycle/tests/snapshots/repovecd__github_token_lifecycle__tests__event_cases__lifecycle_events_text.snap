@@ -1,0 +1,14 @@
+---
+source: crates/repovecd/src/github_token_lifecycle/tests/event_cases.rs
+expression: text
+---
+ INFO repovecd::github_token_lifecycle::events: loaded a stored GitHub credential event="token_loaded" credential_generation=00000000000000000000000000000007 status="ready"
+ INFO repovecd::github_token_lifecycle::events: the stored GitHub credential reached its known deadline event="token_expired" credential_generation=00000000000000000000000000000007 reason="known_deadline"
+ WARN repovecd::github_token_lifecycle::events: GitHub rejected the stored credential event="token_rejected" credential_generation=00000000000000000000000000000007 reason="authentication_rejected"
+ INFO repovecd::github_token_lifecycle::events: exchanging the stored refresh credential event="refresh_started" credential_generation=00000000000000000000000000000007
+ INFO repovecd::github_token_lifecycle::events: GitHub returned a replacement credential event="refresh_succeeded" credential_generation=00000000000000000000000000000007 outcome="committed"
+ WARN repovecd::github_token_lifecycle::events: the refresh exchange did not produce a replacement event="refresh_failed" credential_generation=00000000000000000000000000000007 reason="refresh_uncertain"
+ INFO repovecd::github_token_lifecycle::events: a fresh GitHub device authorization is required event="reauthentication_required" credential_generation=00000000000000000000000000000007 reason="device_flow_required"
+ INFO repovecd::github_token_lifecycle::events: committed a usable GitHub credential event="token_stored" credential_generation=00000000000000000000000000000007 outcome="refreshed"
+ INFO repovecd::github_token_lifecycle::events: ignored a rejection of a superseded GitHub credential event="token_rejection_stale" credential_generation=00000000000000000000000000000007 current_generation="none"
+ WARN repovecd::github_token_lifecycle::events: a GitHub credential rejection could not be recorded event="token_rejection_unrecorded" credential_generation=00000000000000000000000000000007 reason="lease_busy"

@@ -47,6 +47,9 @@
 - [ADR 0009: Rationalize secret persistence](adrs/adr-0009-rationalize-secret-persistence.md):
   separates systemd credential delivery, protection codecs, durable storage,
   and Podman secret synchronization.
+- [ADR 0010: GitHub token lifecycle](adrs/adr-0010-github-token-lifecycle.md):
+  one serialized credential source, generations, durable retirement, and the
+  proof scope for stored user tokens.
 
 ## Plans and execution
 

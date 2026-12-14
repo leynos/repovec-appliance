@@ -10,17 +10,12 @@ mod listing_composition;
 #[path = "common/listing_observation.rs"]
 mod listing_observation;
 
-use std::io;
+use std::io::{self, Write};
 
-use camino::Utf8PathBuf;
-use listing_composition::{
-    ByteBudgetWriter,
-    EncryptedUserTokens,
-    ReversibleEncryptor,
-    UnusedUserTokens,
-};
+use camino::{Utf8Path, Utf8PathBuf};
+use listing_composition::{EncryptedUserTokens, store_user_token};
 use listing_observation::observe;
-use repovec_core::github_oauth::AccessToken;
+use repovec_core::github_oauth::lifecycle::CredentialGeneration;
 use repovec_test_helpers::{
     recording_http::{RecordingServer, ScriptedResponse},
     repository_listing_wire::{
@@ -37,16 +32,65 @@ use repovec_test_helpers::{
 };
 use repovecd::{
     github_repository_client::{GitHubApiEndpoint, ListingLimits},
-    github_token_store::EncryptedGitHubTokenStore,
+    github_token_lifecycle::WitnessRegistry,
     repository_listing_command::{
+        CredentialError,
+        IssuedUserToken,
         ListingMode,
         ListingRun,
         MAX_INSTALLATION_TOKEN_BYTES,
         RunStatus,
+        UserCredentialSource,
         run_listing,
     },
 };
 use rstest::rstest;
+
+/// A source whose call would mean installation mode read a user credential.
+#[derive(Clone, Copy, Debug)]
+pub struct UnusedUserTokens;
+
+impl UserCredentialSource for UnusedUserTokens {
+    fn acquire(&self, _root: &Utf8Path) -> Result<IssuedUserToken, CredentialError> {
+        Err(CredentialError::UserStore {
+            reason: "installation mode must not read the user store".to_owned(),
+        })
+    }
+
+    fn report_rejection(&self, _root: &Utf8Path, _generation: CredentialGeneration) {}
+}
+
+/// A writer that refuses every byte past a fixed budget.
+#[derive(Debug)]
+pub struct ByteBudgetWriter {
+    /// Bytes accepted so far.
+    pub written: Vec<u8>,
+    /// Total bytes the writer will accept.
+    budget: usize,
+}
+
+impl ByteBudgetWriter {
+    /// Creates a writer that accepts exactly `budget` bytes.
+    #[must_use]
+    pub const fn new(budget: usize) -> Self {
+        Self {
+            written: Vec::new(),
+            budget,
+        }
+    }
+}
+
+impl Write for ByteBudgetWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if self.written.len().saturating_add(buffer.len()) > self.budget {
+            return Err(io::Error::other("the stream is closed"));
+        }
+        self.written.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
 
 #[test]
 fn installation_mode_writes_every_observation_after_success() {
@@ -95,11 +139,8 @@ fn user_store_mode_loads_the_encrypted_credential() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let root = Utf8PathBuf::from_path_buf(directory.path().to_path_buf())
         .expect("the temporary path is UTF-8");
-    let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
-        .expect("the token store should open");
-    store
-        .store_token(&AccessToken::new(USER_TOKEN, ["repo"]))
-        .expect("the token should be stored");
+    let witnesses = WitnessRegistry::new();
+    store_user_token(&root, USER_TOKEN, &witnesses).expect("the token should be stored");
     let server = RecordingServer::start(vec![ScriptedResponse::new(200).with_body(bare_page(&[
         repository_json(Repository {
             id: 1,
@@ -114,7 +155,7 @@ fn user_store_mode_loads_the_encrypted_credential() {
         &server,
         ListingMode::UserStore { root },
         &mut stdin,
-        &EncryptedUserTokens,
+        &EncryptedUserTokens::new(&witnesses, None, None, None),
     )
     .expect("the composition fixture should run");
 
@@ -249,7 +290,7 @@ fn an_output_failure_keeps_the_lines_it_already_wrote() {
         endpoint: GitHubApiEndpoint::new(server.origin())
             .expect("a loopback origin should be accepted"),
         limits: ListingLimits::defaults(),
-        load_user_token: &UnusedUserTokens,
+        credential_source: &UnusedUserTokens,
         stdin: &mut stdin.as_slice(),
         stdout: &mut stdout,
         stderr: &mut stderr,
@@ -278,10 +319,8 @@ fn a_whitespace_user_credential_fails_before_any_request() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let root = Utf8PathBuf::from_path_buf(directory.path().to_path_buf())
         .expect("the temporary path is UTF-8");
-    let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
-        .expect("the token store should open");
-    store
-        .store_token(&AccessToken::new("gho_bad token", ["repo"]))
+    let witnesses = WitnessRegistry::new();
+    store_user_token(&root, "gho_bad token", &witnesses)
         .expect("the store persists any bearer value it is given");
     let server = RecordingServer::start(Vec::new()).expect("the scripted server should start");
     let mut stdin = io::empty();
@@ -290,7 +329,7 @@ fn a_whitespace_user_credential_fails_before_any_request() {
         &server,
         ListingMode::UserStore { root },
         &mut stdin,
-        &EncryptedUserTokens,
+        &EncryptedUserTokens::new(&witnesses, None, None, None),
     )
     .expect("the composition fixture should run");
 
@@ -307,6 +346,7 @@ fn an_unreadable_user_store_fails_before_any_request() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let root = Utf8PathBuf::from_path_buf(directory.path().join("absent"))
         .expect("the temporary path is UTF-8");
+    let witnesses = WitnessRegistry::new();
     let server = RecordingServer::start(Vec::new()).expect("the scripted server should start");
     let mut stdin = io::empty();
 
@@ -314,7 +354,7 @@ fn an_unreadable_user_store_fails_before_any_request() {
         &server,
         ListingMode::UserStore { root },
         &mut stdin,
-        &EncryptedUserTokens,
+        &EncryptedUserTokens::new(&witnesses, None, None, None),
     )
     .expect("the composition fixture should run");
 

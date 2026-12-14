@@ -1,4 +1,4 @@
-.PHONY: help all clean test prepare-nested-builds prepare-core-compile-time prepare-daemon-compile-time prepare-mcpd-compile-time build release lint lint-clippy lint-whitaker whitaker-lint typecheck fmt check-fmt markdownlint docs docs-lint docs-check ensure-cargo nixie spelling build-docs-gate-helper validate-systemd integration-test integration-command-test test-workflow-contracts script-test install-build-tools check-build-tools _check-python _check-integration-prereqs _check-command-test-prereqs interrogate
+.PHONY: help all clean test prepare-nested-builds prepare-core-compile-time prepare-daemon-compile-time prepare-mcpd-compile-time build release lint lint-clippy lint-whitaker whitaker-lint typecheck fmt check-fmt markdownlint docs docs-lint docs-check ensure-cargo nixie spelling build-docs-gate-helper validate-systemd integration-test integration-command-test test-workflow-contracts script-test install-build-tools check-build-tools install-verus install-z3 check-z3 verus _check-python _check-integration-prereqs _check-command-test-prereqs interrogate
 
 
 CARGO ?= $(or $(shell command -v cargo 2>/dev/null),$(HOME)/.cargo/bin/cargo)
@@ -197,6 +197,47 @@ prepare-nested-builds: prepare-core-compile-time prepare-daemon-compile-time pre
 
 test: ensure-cargo check-build-tools script-test prepare-nested-builds ## Run tests with warnings treated as errors
 	NESTED_BUILDS_PREPARED=1 $(RUST_TEST_RUNNER) --cargo="$(CARGO)" --rust-flags=$(call shell_quote,$(GATE_RUSTFLAG_VALUE)) --test-flags="$(TEST_FLAGS)" --doctest-flags="$(DOCTEST_FLAGS)" --build-jobs="$(BUILD_JOBS)"
+
+# --- Verus formal verification -------------------------------------------------
+# The proof set runs through the pinned rust-prover-tools runner. The REF file
+# is fixed with `override :=` because it is interpolated into a `$(shell ...)`
+# call, where an environment-supplied path could inject shell text; the guard
+# rejects a missing or malformed ref before the source can be left unpinned.
+override PROVER_TOOLS_REF_FILE := tools/rust-prover-tools/REF
+override PROVER_TOOLS_REF := $(shell awk '/^ref:/ { print $$2 }' $(PROVER_TOOLS_REF_FILE))
+ifeq ($(shell printf '%s' '$(PROVER_TOOLS_REF)' | grep -Ec '^[0-9a-f]{40}$$'),0)
+$(error PROVER_TOOLS_REF missing or malformed; expected "ref: <40-hex>" in $(PROVER_TOOLS_REF_FILE))
+endif
+override PROVER_TOOLS_SOURCE := git+https://github.com/leynos/rust-prover-tools.git@$(PROVER_TOOLS_REF)
+# Contract tests substitute a recording fake only when both variables are
+# supplied on the make command line; environment values never unlock it.
+PROVER_TOOLS_ORIGINS := $(origin PROVER_TOOLS_CONTRACT_TEST),$(origin PROVER_TOOLS)
+ifeq ($(PROVER_TOOLS_ORIGINS),command line,command line)
+else
+override PROVER_TOOLS = $(UV_ENV) $(UV) tool run --from "$(PROVER_TOOLS_SOURCE)" prover-tools
+endif
+VERUS_PROOF_FILE ?= verus/github_token_lifecycle.rs
+VERUS_FLAGS ?=
+# The Verus release archive does not bundle a solver. The pinned `z3-solver`
+# distribution is the smallest reproducible source of the Z3 version the Verus
+# build expects, and it keeps the solver under the same uv-tool pinning rather
+# than adding a raw downloader. `make install-z3` creates the environment once.
+Z3_SOLVER_VERSION ?= 4.16.0.0
+Z3_SOLVER_ENV ?= .uv-tools/z3-solver-$(Z3_SOLVER_VERSION)
+Z3_BIN ?= $(CURDIR)/$(Z3_SOLVER_ENV)/bin/z3
+
+install-z3: ## Install the pinned Z3 solver used by the Verus proofs
+	$(UV_ENV) $(UV) venv --python 3.13 "$(Z3_SOLVER_ENV)"
+	$(UV_ENV) $(UV) pip install --python "$(Z3_SOLVER_ENV)/bin/python" "z3-solver==$(Z3_SOLVER_VERSION)"
+
+check-z3: ## Verify the pinned Z3 solver is installed
+	@test -x "$(Z3_BIN)" || { echo "z3 solver missing at $(Z3_BIN); run make install-z3"; exit 1; }
+
+install-verus: install-z3 ## Install the pinned Verus release and its solver
+	$(PROVER_TOOLS) verus install --repo-root .
+
+verus: check-z3 ## Run the Verus proof entry point
+	VERUS_Z3_PATH="$(Z3_BIN)" $(PROVER_TOOLS) verus run --repo-root . --proof-file "$(VERUS_PROOF_FILE)" $(VERUS_FLAGS)
 
 # Interrogate measures docstring presence over every Python file the repository
 # owns. Add a new Python directory to INTERROGATE_TARGETS. No `--python` pin: a

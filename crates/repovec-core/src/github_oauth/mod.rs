@@ -2,6 +2,10 @@
 
 use std::{fmt, time::Duration};
 
+pub mod lifecycle;
+
+pub use lifecycle::{IssuedCredential, ReadyCredential};
+
 /// Minimum extra delay required by RFC 8628 after a `slow_down` response.
 pub const SLOW_DOWN_EXTRA_DELAY: Duration = Duration::from_secs(5);
 
@@ -193,8 +197,8 @@ impl fmt::Debug for AccessToken {
 /// Outcome returned after polling the token endpoint once.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TokenPollOutcome {
-    /// The operator approved the flow and GitHub returned an access token.
-    Authorized(AccessToken),
+    /// The operator approved the flow and GitHub returned a credential pair.
+    Authorized(IssuedCredential),
     /// The operator has not approved the flow yet.
     AuthorizationPending,
     /// The server asked the client to poll less frequently.
@@ -229,7 +233,7 @@ pub enum PollDecision {
         next_interval: Duration,
     },
     /// Finish the flow successfully.
-    Complete(AccessToken),
+    Complete(IssuedCredential),
     /// Finish the flow without a token.
     Failed(TerminalDeviceFlowError),
 }
@@ -275,7 +279,7 @@ impl std::error::Error for TerminalDeviceFlowError {}
 #[must_use]
 pub fn apply_poll_outcome(outcome: TokenPollOutcome, active_interval: Duration) -> PollDecision {
     match outcome {
-        TokenPollOutcome::Authorized(token) => PollDecision::Complete(token),
+        TokenPollOutcome::Authorized(credential) => PollDecision::Complete(credential),
         TokenPollOutcome::AuthorizationPending => PollDecision::Continue {
             next_interval: active_interval,
         },

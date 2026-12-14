@@ -9,6 +9,7 @@ use super::{
     AccessToken,
     DeviceCode,
     DeviceFlowErrorCode,
+    IssuedCredential,
     PollDecision,
     SLOW_DOWN_EXTRA_DELAY,
     TerminalDeviceFlowError,
@@ -16,7 +17,17 @@ use super::{
     UserCode,
     apply_poll_outcome,
     classify_device_flow_error,
+    lifecycle::CredentialLifetime,
 };
+
+/// Builds one issued credential for outcome tests.
+fn issued(secret: &str) -> IssuedCredential {
+    IssuedCredential {
+        access_token: AccessToken::new(secret, ["repo"]),
+        refresh_token: None,
+        lifetime: CredentialLifetime::default(),
+    }
+}
 
 #[rstest]
 #[case(
@@ -85,9 +96,10 @@ fn terminal_outcomes_stop_polling(
 
 #[test]
 fn authorized_outcome_returns_redacted_token() {
-    let token = AccessToken::new("gho_secret", ["repo"]);
-
-    let decision = apply_poll_outcome(TokenPollOutcome::Authorized(token), Duration::from_secs(5));
+    let decision = apply_poll_outcome(
+        TokenPollOutcome::Authorized(issued("gho_secret")),
+        Duration::from_secs(5),
+    );
 
     assert!(matches!(decision, PollDecision::Complete(_)));
     assert!(!format!("{decision:?}").contains("gho_secret"));

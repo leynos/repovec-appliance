@@ -1,7 +1,7 @@
 //! Credential acquisition for one listing run.
 //!
 //! A run acquires exactly one credential before any request: either a
-//! provisioned user credential loaded from its encrypted store, or an
+//! provisioned user credential obtained from the lifecycle operation, or an
 //! already-issued installation token read from standard input. The kind is
 //! chosen by the caller, never inferred from the token.
 //!
@@ -13,11 +13,15 @@
 use std::io::Read;
 
 use camino::Utf8Path;
-use repovec_core::{github_oauth::AccessToken, repository_listing::RepositoryListingError};
+use repovec_core::{
+    github_oauth::lifecycle::CredentialGeneration,
+    repository_listing::RepositoryListingError,
+};
 use thiserror::Error;
 
 use super::ListingMode;
 use crate::github_repository_client::{GitHubCredential, InstallationAccessToken};
+pub use crate::github_token_lifecycle::IssuedUserToken;
 
 /// Largest installation token accepted from standard input, in bytes.
 ///
@@ -45,31 +49,54 @@ pub enum CredentialError {
     },
 }
 
-/// Loads a provisioned user credential from its store directory.
+/// Obtains and reports on one provisioned user credential.
 ///
-/// The composition root supplies the implementation so the encrypted store and
-/// its `systemd-creds` encryptor stay a composition-root concern. Tests supply
-/// a store backed by a reversible in-memory encryptor.
-pub trait UserTokenLoader {
-    /// Loads the stored user credential below `root`.
+/// The composition root supplies the implementation, so the lifecycle
+/// operation and its encrypted store stay composition-root concerns. The
+/// listing command never reads the store itself.
+pub trait UserCredentialSource {
+    /// Obtains a usable stored user credential below `root`.
     ///
     /// # Errors
     ///
-    /// Returns [`CredentialError::UserStore`] when the credential cannot be
-    /// read or decrypted.
-    fn load_user_token(&self, root: &Utf8Path) -> Result<AccessToken, CredentialError>;
+    /// Returns [`CredentialError::UserStore`] with a stable reason when no
+    /// usable credential can be obtained.
+    fn acquire(&self, root: &Utf8Path) -> Result<IssuedUserToken, CredentialError>;
+
+    /// Reports an authoritative rejection of the generation the run used.
+    ///
+    /// The report is best-effort: a failure to record it is logged but does not
+    /// change the listing outcome.
+    fn report_rejection(&self, root: &Utf8Path, generation: CredentialGeneration);
+}
+
+/// The credential one run acquired, with its generation when it has one.
+pub(super) struct AcquiredCredential {
+    /// Credential presented to the adapter.
+    pub(super) credential: GitHubCredential,
+    /// Generation to report on a rejection, for user credentials only.
+    pub(super) generation: Option<CredentialGeneration>,
 }
 
 /// Acquires the credential the mode names, before any request is attempted.
 pub(super) fn acquire(
     mode: &ListingMode,
-    loader: &dyn UserTokenLoader,
+    source: &dyn UserCredentialSource,
     stdin: &mut dyn Read,
-) -> Result<GitHubCredential, CredentialError> {
+) -> Result<AcquiredCredential, CredentialError> {
     match mode {
-        ListingMode::UserStore { root } => loader.load_user_token(root).map(GitHubCredential::User),
+        ListingMode::UserStore { root } => {
+            let issued = source.acquire(root)?;
+            Ok(AcquiredCredential {
+                credential: GitHubCredential::User(issued.token),
+                generation: Some(issued.generation),
+            })
+        }
         ListingMode::InstallationStdin => {
-            read_installation_token(stdin).map(GitHubCredential::Installation)
+            read_installation_token(stdin).map(|token| AcquiredCredential {
+                credential: GitHubCredential::Installation(token),
+                generation: None,
+            })
         }
     }
 }

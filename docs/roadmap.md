@@ -257,7 +257,7 @@ flow without requiring a browser on the VM.
     a valid token.
   - Status: operator capability is complete. Roadmap item 1.4.2 retires the
     duplicate RFC 8628 and wire implementation while preserving this behaviour.
-- [ ] 2.1.2. Implement token refresh and expiry handling
+- [x] 2.1.2. Implement token refresh and expiry handling
   - Detect token expiry and re-initiate the device flow when refresh is not
     available.
   - Log token lifecycle events to journald.

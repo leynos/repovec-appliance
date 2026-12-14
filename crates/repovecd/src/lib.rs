@@ -6,18 +6,22 @@
 //! small call-boundary adapters here.
 //!
 //! The `github_oauth_client` module implements the blocking HTTP client for
-//! GitHub-compatible OAuth device-flow endpoints. The `github_token_store`
-//! module persists encrypted GitHub tokens through the `systemd-creds` adapter
-//! boundary. The `github_device_flow` module ties those ports together to run
-//! the RFC 8628 flow until a token is stored or a terminal outcome is reached.
-//! Intended consumers are `repovecd::main`, runnable examples, and integration
-//! tests that need the daemon's runtime boundary without duplicating adapter
-//! code.
+//! GitHub-compatible OAuth device-flow and refresh endpoints. The
+//! `github_token_store` module persists versioned encrypted credential records
+//! through the `systemd-creds` boundary and owns the exclusive writer lease.
+//! The `github_device_flow` module runs the RFC 8628 flow until a credential is
+//! stored or a terminal outcome is reached. The `github_token_lifecycle`
+//! module is the one serialized credential source: it evaluates the pure policy
+//! from `repovec_core`, refreshes or reauthorizes once, and reports rejections
+//! against the generation they name. Intended consumers are `repovecd::main`,
+//! runnable examples, and integration tests that need the daemon's runtime
+//! boundary without duplicating adapter code.
 
 pub mod github_device_flow;
 pub mod github_oauth_client;
 pub mod github_repository_client;
 mod github_rest;
+pub mod github_token_lifecycle;
 pub mod github_token_store;
 pub mod repository_listing_command;
 

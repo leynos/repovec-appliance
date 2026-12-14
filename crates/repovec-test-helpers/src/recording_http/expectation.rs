@@ -16,6 +16,8 @@ pub struct RecordedRequest {
     pub target: String,
     /// Header name/value pairs in received order, with names lowercased.
     pub headers: Vec<(String, String)>,
+    /// Request body bytes, bounded by the declared content length.
+    pub body: Vec<u8>,
 }
 
 impl RecordedRequest {
@@ -30,6 +32,7 @@ impl RecordedRequest {
     ///     method: "GET".to_owned(),
     ///     target: "/user/repos".to_owned(),
     ///     headers: vec![("accept".to_owned(), "application/json".to_owned())],
+    ///     body: Vec::new(),
     /// };
     ///
     /// assert_eq!(request.header("Accept"), Some("application/json"));
@@ -54,6 +57,7 @@ impl RecordedRequest {
     ///     method: "GET".to_owned(),
     ///     target: "/user/repos?page=2&per_page=100".to_owned(),
     ///     headers: Vec::new(),
+    ///     body: Vec::new(),
     /// };
     ///
     /// assert_eq!(request.path(), "/user/repos");
@@ -64,6 +68,25 @@ impl RecordedRequest {
             .split_once('?')
             .map_or(self.target.as_str(), |(path, _)| path)
     }
+
+    /// Returns the request body decoded as UTF-8, replacing invalid bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_test_helpers::recording_http::RecordedRequest;
+    ///
+    /// let request = RecordedRequest {
+    ///     method: "POST".to_owned(),
+    ///     target: "/oauth".to_owned(),
+    ///     headers: Vec::new(),
+    ///     body: b"grant_type=refresh_token".to_vec(),
+    /// };
+    ///
+    /// assert_eq!(request.body_text(), "grant_type=refresh_token");
+    /// ```
+    #[must_use]
+    pub fn body_text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
 }
 
 /// One scripted response the server sends.

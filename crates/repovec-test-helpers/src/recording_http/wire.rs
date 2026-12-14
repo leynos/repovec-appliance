@@ -6,7 +6,7 @@
 //! [`ScriptedResponse`] values into bytes.
 
 use std::{
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::TcpStream,
 };
 
@@ -36,10 +36,21 @@ pub(super) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Recorded
     let mut parts = request_line.split_whitespace();
     let method = parts.next()?.to_owned();
     let target = parts.next()?.to_owned();
+    let headers = read_headers(reader)?;
+    let content_length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut body).ok()?;
+    }
     Some(RecordedRequest {
         method,
         target,
-        headers: read_headers(reader)?,
+        headers,
+        body,
     })
 }
 

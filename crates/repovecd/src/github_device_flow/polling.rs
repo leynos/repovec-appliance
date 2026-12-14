@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use repovec_core::github_oauth::{
-    AccessToken,
     DeviceAuthorization,
+    IssuedCredential,
     PollDecision,
     TerminalDeviceFlowError,
     apply_poll_outcome,
@@ -31,7 +31,7 @@ pub(super) fn poll_until_token<A, T, S>(
     runtime: &DeviceFlowRuntime<'_, A, T, S>,
     request: &DeviceFlowLoginRequest,
     authorization: &DeviceAuthorization,
-) -> Result<AccessToken, DeviceFlowRunError<A::Error, T::Error>>
+) -> Result<IssuedCredential, DeviceFlowRunError<A::Error, T::Error>>
 where
     A: DeviceFlowApi,
     T: TokenStore,
@@ -41,11 +41,17 @@ where
     info_polling_started(&polling, authorization.expires_in);
 
     loop {
+        if runtime.control.should_abort() {
+            // The check runs at an interval boundary, so an abort never
+            // interrupts a request already in progress; it ends the loop
+            // before the next sleep and poll.
+            return Err(DeviceFlowRunError::Aborted);
+        }
         ensure_polling_not_expired(runtime.clock, &polling, authorization.expires_in)
             .map_err(DeviceFlowRunError::Terminal)?;
         let decision = poll_once(runtime, request, authorization, &mut polling)?;
-        if let Some(token) = apply_poll_decision(decision, &mut polling)? {
-            return Ok(token);
+        if let Some(credential) = apply_poll_decision(decision, &mut polling)? {
+            return Ok(credential);
         }
     }
 }
@@ -89,9 +95,13 @@ where
         attempt = polling.attempt,
         "metric.github_device_flow_poll_attempt_total"
     );
+    let timeout = runtime
+        .control
+        .step_limit()
+        .ok_or(DeviceFlowRunError::Aborted)?;
     runtime
         .api
-        .poll_token(&request.client_id, authorization)
+        .poll_token(&request.client_id, authorization, timeout)
         .map(|outcome| apply_poll_outcome(outcome, polling.interval))
         .map_err(DeviceFlowRunError::OAuth)
 }
@@ -103,7 +113,7 @@ where
 fn apply_poll_decision<O, S>(
     decision: PollDecision,
     polling: &mut ActivePolling,
-) -> Result<Option<AccessToken>, DeviceFlowRunError<O, S>>
+) -> Result<Option<IssuedCredential>, DeviceFlowRunError<O, S>>
 where
     O: std::error::Error + Send + Sync + 'static,
     S: std::error::Error + Send + Sync + 'static,
@@ -113,7 +123,7 @@ where
             polling.update_interval(next_interval);
             Ok(None)
         }
-        PollDecision::Complete(token) => Ok(Some(token)),
+        PollDecision::Complete(credential) => Ok(Some(credential)),
         PollDecision::Failed(error) => fail_poll_decision(error, polling.attempt),
     }
 }
@@ -166,7 +176,7 @@ impl ActivePolling {
 fn fail_poll_decision<O, S>(
     error: TerminalDeviceFlowError,
     attempt: u64,
-) -> Result<Option<AccessToken>, DeviceFlowRunError<O, S>>
+) -> Result<Option<IssuedCredential>, DeviceFlowRunError<O, S>>
 where
     O: std::error::Error + Send + Sync + 'static,
     S: std::error::Error + Send + Sync + 'static,

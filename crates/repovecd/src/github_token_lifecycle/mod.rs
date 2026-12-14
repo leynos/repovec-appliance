@@ -1,0 +1,87 @@
+//! Application module for the GitHub token lifecycle.
+//!
+//! The pure policy lives in `repovec_core::github_oauth::lifecycle`. This
+//! module supplies the runtime adapters, the application ports, and the one
+//! serialized operation that turns a stored record into a usable credential or
+//! a typed failure. It also owns the in-process witness registry and the
+//! operation budget.
+
+mod adapters;
+mod budget;
+mod events;
+mod failure;
+mod http;
+mod operation;
+mod session;
+mod witness;
+
+pub use adapters::{OsGenerationSource, SystemWallClock};
+pub use budget::{DEVICE_FLOW_EXTENSION_LIMIT, NON_INTERACTIVE_BUDGET};
+pub use failure::{ConfigurationError, LifecycleFailure};
+pub use http::{GitHubCredentialHttp, GitHubIdentityClient};
+pub use operation::{
+    EnsureMode,
+    IssuedUserToken,
+    LifecycleRequest,
+    LifecycleRuntime,
+    ensure_usable_token,
+    recover_credential,
+    rejection_unrecorded,
+    report_rejection,
+};
+use repovec_core::github_oauth::lifecycle::{CredentialGeneration, RejectionDecision};
+pub use session::{
+    Cancellation,
+    CommittedCredential,
+    CredentialHttp,
+    CredentialSession,
+    HttpError,
+    LoadedCredential,
+    NeverCancelled,
+    RefreshOutcome,
+    ValidationOutcome,
+};
+pub use witness::WitnessRegistry;
+
+use crate::github_token_store::{
+    CredentialEncryptor,
+    EncryptedGitHubTokenStore,
+    LeaseError,
+    TokenStoreError,
+};
+
+/// Reports a rejection through the store, taking the lease without waiting.
+///
+/// A busy lease emits `token_rejection_unrecorded`; the next invocation's
+/// validation still detects a genuinely revoked credential.
+///
+/// # Errors
+///
+/// Returns [`LifecycleFailure::Busy`] when another operation holds the lease,
+/// and a storage or configuration failure otherwise.
+pub fn report_rejection_for_store<E>(
+    store: &EncryptedGitHubTokenStore<E>,
+    witnesses: &WitnessRegistry,
+    reported: CredentialGeneration,
+) -> Result<RejectionDecision, LifecycleFailure<TokenStoreError<E::Error>, std::convert::Infallible>>
+where
+    E: CredentialEncryptor,
+{
+    match store.acquire_lease() {
+        Ok(lease) => {
+            report_rejection(&lease, witnesses, reported).map_err(LifecycleFailure::Storage)
+        }
+        Err(LeaseError::Busy) => {
+            rejection_unrecorded(reported);
+            Err(LifecycleFailure::Busy)
+        }
+        Err(_) => Err(LifecycleFailure::Configuration(
+            ConfigurationError::Request {
+                reason: "credential lease unavailable",
+            },
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

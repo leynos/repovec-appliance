@@ -156,6 +156,9 @@ keying the path by identifier without design approval.
   `pretty_assertions`, the assertion-message and abstraction policies, and the
   telemetry collection requirement. Replaced the example-subprocess smoke test
   with an in-process `cli::run` test.
+- [x] (2026-12-15) Replayed all three planning commits onto `origin/main` at
+  `d2f4d59` without conflicts. Checked the toolchain schedule and serial test
+  execution against the updated baseline.
 - [ ] Obtain explicit plan approval.
 - [ ] M1: establish contracts, identity model, and executable test seams.
 - [ ] M2: implement safe initial mirror publication.
@@ -192,16 +195,17 @@ lands before M2, reassess under the abstraction policy before writing a second.
 CodeGraph was requested and its skill loaded, but no CodeGraph tools were
 exposed in this session, including after tool discovery. Wyvern used focused
 source reads; no graph-indexing success is claimed. The pinned toolchain was
-`nightly-2026-03-12` when this plan was drafted and is `nightly-2026-12-02` at
-the 2026-12-09 rebased baseline; Dependabot advances it regularly, so read
-`rust-toolchain.toml` rather than this note. Borrow-checker posture is unknown
-and no design decision here depends on a particular borrow-checker mode.
+`nightly-2026-03-12` when this plan was drafted. At the 2026-12-15 baseline,
+`rust-toolchain.toml` pins `nightly-2026-12-02`. Dependabot checks for updates
+on Thursdays at 09:00 UTC. Read the pin again before implementation. No design
+decision depends on a particular borrow-checker mode.
 
-The actual Makefile runs `interrogate`, documentation generation, Clippy, and
-Whitaker through `make lint`, and the gate-runner script tests plus Rust tests
-and doctests through `make test`. `make typecheck` runs `cargo check` with the
-gate flags. Follow these targets rather than substituting the shorter command
-examples in repository guidance.
+`make lint` runs `interrogate`, `yamllint`, `actionlint`, documentation
+generation, Clippy, and Whitaker. `make typecheck` runs `cargo check` with the
+gate flags. `make test` runs the Python runner tests serially to collect
+coverage in one process, prepares nested builds, then runs the Rust tests and
+doctests. Keep the offline Git fixture in the Rust integration suite so this
+gate exercises it without the separate container provisioning targets.
 
 Between drafting and the 2026-11-18 rebase, `main` adopted the development
 build standard (pinned mold linker, `make check-build-tools`, composed gate
@@ -300,11 +304,11 @@ fixtures stay beside mirror tests.
 
 ## Conformance basis
 
-Baseline: commit `c7e90cb0a64e7e431fde5d65b574848a9020a199`, the `main` head
-this branch was rebased onto on 2026-12-09. Earlier baselines were `df8c445`
-(2026-11-18 rebase) and `7763a99` (drafting). No separate terms of reference or
-mirror-specific ADR exists at any of them. Local labels below provide
-traceability; they are not invented upstream requirement IDs.
+The 2026-12-15 baseline is `origin/main` at
+`d2f4d590a3d90f1ea4ab6e0d11d7b9388b75c4aa`. Earlier baselines were `c7e90cb`
+(2026-12-09), `df8c445` (2026-11-18), and `7763a99` (drafting). There is no
+separate terms of reference document or mirror-specific ADR. The labels below
+trace the requirements within this plan.
 
 - C1: `docs/roadmap.md`, task 2.3.1, and
   `docs/repovec-appliance-technical-design.md`, “Worktrees and checkout
@@ -687,7 +691,7 @@ claim that this task provisions a complete appliance.
 
 Update `docs/repovec-appliance-technical-design.md` and add the next available
 `docs/adrs/adr-nnnn-git-mirror-synchronization.md` (`adr-0005` at the
-2026-12-09 baseline, following the documentation style guide's ADR template)
+2026-12-15 baseline, following the documentation style guide's ADR template)
 for transport, publication, credentials, ref ownership, rename handling (R6),
 and verification boundaries. Reference the ADR from the design and
 `docs/contents.md`. Document internal interfaces in the technical design's
@@ -817,3 +821,7 @@ conventions, replacing the example-subprocess smoke test with an in-process
 abstraction-policy constraints, and the telemetry collection requirement. The
 mirror contracts, verification obligations V1 to V5, and milestone sequence are
 otherwise unchanged.
+
+Revision note (2026-12-15). The rebase incorporates the weekly toolchain update
+schedule and the rationale for serial pytest runs. The toolchain pin, mirror
+contracts, and implementation milestones remain unchanged.

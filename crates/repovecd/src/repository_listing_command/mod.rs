@@ -102,9 +102,16 @@ pub use crate::github_rest::credential::PrincipalKind;
 /// Where one listing run acquires its single credential.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ListingMode {
-    /// Load the encrypted user credential stored below this directory.
+    /// Obtain the stored user credential below this directory through the
+    /// lifecycle operation.
+    ///
+    /// This is a command, not a read: the operation may take the writer lease,
+    /// refresh over the network, validate once against GitHub, migrate a legacy
+    /// record, or retire a rejected generation in the encrypted store before it
+    /// returns a usable token. A run that presents a rejected token also
+    /// reports the rejection, which retires it.
     UserStore {
-        /// Directory the encrypted credential is read from.
+        /// Directory the encrypted credential is read and written under.
         root: Utf8PathBuf,
     },
     /// Read an already-issued installation token from standard input.

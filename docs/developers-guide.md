@@ -1524,7 +1524,21 @@ bundle a solver, so `make install-z3` creates the pinned `z3-solver` 4.16.0
 environment and `make verus` points `VERUS_Z3_PATH` at it. The proof command is
 kept out of `make test`, `make lint`, and `make all`; run it as its own gate
 and record the reported verification counts. A missing solver or a skipped run
-is not a pass.
+is not a pass. The `verus` and `install-verus` recipes validate the pinned
+`tools/rust-prover-tools/REF` before running, so an unpinned source fails
+closed; the check is deferred to those recipes rather than evaluated at parse
+time, so an unrelated target never fails because the ref file is missing or the
+Makefile is invoked from another directory.
+
+`crates/repovecd/examples/token-lifecycle-test.rs` is the local demonstrator
+for this lifecycle. It runs the real operation and encrypted store over
+scripted in-memory HTTP and device-flow adapters and never reaches GitHub.
+`--scenario journal` commits a refresh success and a fallback device
+authorization and emits the lifecycle events through `tracing`, so running it
+under `systemd-run --user` lands them in the journal;
+`--scenario corrupt-recovery` preserves a corrupt record and runs one explicit
+recovery login. It is a diagnostics example, not a supported administration
+command, so do not build operational tooling on it.
 
 ### 7.2 The lifecycle operation and its ports
 

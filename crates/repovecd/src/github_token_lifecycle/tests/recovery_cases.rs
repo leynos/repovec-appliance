@@ -9,8 +9,10 @@ use crate::github_token_lifecycle::recover_credential;
 
 /// A session whose corrupt-record preservation always fails.
 struct FailingPreservation {
-    /// Whether the preserved record was actually renamed.
-    preserved: Cell<bool>,
+    /// Number of times preservation was attempted.
+    preserve_attempts: Cell<u32>,
+    /// Number of times a device-flow record was committed.
+    commits: Cell<u32>,
 }
 
 impl CredentialSession for FailingPreservation {
@@ -19,16 +21,22 @@ impl CredentialSession for FailingPreservation {
     fn load(&self) -> Result<LoadedCredential, Self::Error> { Err(FakeStoreError) }
 
     fn commit(&self, _record: &CommittedCredential) -> Result<(), Self::Error> {
+        self.commits.set(self.commits.get().saturating_add(1));
         Err(FakeStoreError)
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { Err(FakeStoreError) }
+    fn preserve_corrupt(&self) -> Result<(), Self::Error> {
+        self.preserve_attempts
+            .set(self.preserve_attempts.get().saturating_add(1));
+        Err(FakeStoreError)
+    }
 }
 
 #[test]
 fn a_failed_preservation_starts_no_device_flow() {
     let session = FailingPreservation {
-        preserved: Cell::new(false),
+        preserve_attempts: Cell::new(0),
+        commits: Cell::new(0),
     };
     let harness = Harness::new(LoadedCredential::Missing, 120);
     let prompted = Cell::new(false);
@@ -46,15 +54,21 @@ fn a_failed_preservation_starts_no_device_flow() {
         "a failed preservation must be a storage failure, got {result:?}"
     );
     assert_eq!(
+        session.preserve_attempts.get(),
+        1,
+        "recovery must attempt preservation exactly once"
+    );
+    assert_eq!(
+        session.commits.get(),
+        0,
+        "a failed preservation must commit nothing, including no retirement"
+    );
+    assert_eq!(
         harness.device.requests.get(),
         0,
         "a failed preservation must start no device authorization"
     );
     assert!(!prompted.get(), "a failed preservation must not prompt");
-    assert!(
-        !session.preserved.get(),
-        "the failure must be reported before anything is written"
-    );
 }
 
 /// The same fake session shape, but preservation succeeds and the flow runs.

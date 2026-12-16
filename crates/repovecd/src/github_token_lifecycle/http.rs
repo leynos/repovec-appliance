@@ -192,3 +192,89 @@ impl CredentialHttp for GitHubCredentialHttp {
         self.identity.check(token, timeout)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Status classification for the identity-validation request.
+    //!
+    //! Only a `200` accepts and only a `401` rejects the credential; every other
+    //! status, including `403`, `429`, and `5xx`, is uncertain and releases
+    //! nothing. These cases drive the real client against a loopback server so a
+    //! change that widened the reject branch would fail here.
+
+    use std::time::Duration;
+
+    use repovec_core::github_oauth::AccessToken;
+    use repovec_test_helpers::recording_http::{RecordingServer, ScriptedResponse};
+
+    use super::{GitHubIdentityClient, HttpError, ValidationOutcome};
+    use crate::github_repository_client::GitHubApiEndpoint;
+
+    /// A credential value that is header-safe and unmistakably fake.
+    const TOKEN: &str = "gho_identity_probe";
+
+    /// Builds a client pointed at `server` and sends one identity request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the endpoint or client construction failure, or the request's
+    /// [`HttpError`], so a broken fixture is reported as a failed test rather
+    /// than a panic.
+    fn check_against(
+        server: &RecordingServer,
+    ) -> Result<Result<ValidationOutcome, HttpError>, Box<dyn std::error::Error>> {
+        let endpoint = GitHubApiEndpoint::new(server.origin())?;
+        let client = GitHubIdentityClient::new(endpoint)?;
+        Ok(client.check(&AccessToken::new(TOKEN, ["repo"]), Duration::from_secs(5)))
+    }
+
+    #[test]
+    fn a_200_accepts_the_credential() -> Result<(), Box<dyn std::error::Error>> {
+        let server = RecordingServer::start(vec![ScriptedResponse::new(200)])?;
+
+        let outcome = check_against(&server)?;
+
+        assert_eq!(
+            outcome.ok(),
+            Some(ValidationOutcome::Accepted),
+            "a 200 must accept the credential"
+        );
+        assert_eq!(
+            server.request_count(),
+            1,
+            "the check must make exactly one request"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_401_rejects_the_credential() -> Result<(), Box<dyn std::error::Error>> {
+        let server = RecordingServer::start(vec![ScriptedResponse::new(401)])?;
+
+        let outcome = check_against(&server)?;
+
+        assert_eq!(
+            outcome.ok(),
+            Some(ValidationOutcome::Rejected),
+            "a 401 must reject the credential"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_401_error_status_is_uncertain_and_never_rejects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for status in [403, 429, 500, 502, 503] {
+            let server = RecordingServer::start(vec![ScriptedResponse::new(status)])?;
+
+            let outcome = check_against(&server)?;
+
+            assert_eq!(
+                outcome.unwrap_err(),
+                HttpError::Uncertain,
+                "status {status} must be uncertain, never a rejection"
+            );
+        }
+        Ok(())
+    }
+}

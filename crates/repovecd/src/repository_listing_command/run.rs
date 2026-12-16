@@ -49,6 +49,13 @@ impl RunContext<'_> {
 
 /// Acquires one credential, runs one completed traversal, and writes it out.
 ///
+/// Acquisition is a command with external effects, not a read: in `UserStore`
+/// mode it may take the writer lease, refresh over the network, validate once
+/// against GitHub, migrate a legacy record, or retire a rejected generation in
+/// the encrypted store; presenting a rejected token also reports the rejection.
+/// `InstallationStdin` mode only reads the supplied token. The traversal that
+/// follows is a read of repositories and writes nothing to the store.
+///
 /// A failed traversal writes nothing to stdout. An output failure can leave a
 /// prefix of the observations on stdout, because a stream cannot be rolled
 /// back once a line has been written.

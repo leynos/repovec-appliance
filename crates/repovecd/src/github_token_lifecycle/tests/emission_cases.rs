@@ -81,55 +81,62 @@ fn an_interactive_device_flow_emits_reauthentication_and_stored_events() {
     );
 }
 
-#[test]
-fn a_rejection_report_emits_a_stale_event() {
-    let harness = Harness::new(
-        ready(issued_with_refresh("gho_current"), metadata(8, 100, true)),
-        120,
-    );
-
+/// Reports a rejection of `reported` and returns the events it emitted.
+fn rejection_events(
+    harness: &Harness,
+    reported: u128,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let (decision, logs) = capture_info_logs(|| {
         report_rejection(
             &harness.session,
             &harness.witnesses,
-            CredentialGeneration::from_u128(7),
+            CredentialGeneration::from_u128(reported),
         )
-    })
-    .expect("capturing logs should succeed");
-    decision.expect("the stale report should be superseded");
-    let events = emitted_events(&logs);
+    })?;
+    decision?;
+    Ok(emitted_events(&logs)
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+}
 
+/// Builds a ready generation-8 record over one harness.
+fn ready_eight() -> Harness {
+    Harness::new(
+        ready(issued_with_refresh("gho_current"), metadata(8, 100, true)),
+        120,
+    )
+}
+
+/// Asserts `events` contains `expected`.
+fn assert_emitted(events: &[String], expected: &str) {
     assert!(
-        position(&events, "token_rejection_stale").is_some(),
-        "a superseded report must emit token_rejection_stale: {events:?}"
+        events.iter().any(|event| event == expected),
+        "the report must emit {expected}: {events:?}"
     );
 }
 
 #[test]
-fn a_matching_rejection_emits_a_rejected_event() {
-    let harness = Harness::new(
-        ready(issued_with_refresh("gho_current"), metadata(8, 100, true)),
-        120,
-    );
+fn a_rejection_report_emits_a_stale_event() -> Result<(), Box<dyn std::error::Error>> {
+    let harness = ready_eight();
+
+    let events = rejection_events(&harness, 7)?;
+
+    assert_emitted(&events, "token_rejection_stale");
+    Ok(())
+}
+
+#[test]
+fn a_matching_rejection_emits_a_rejected_event() -> Result<(), Box<dyn std::error::Error>> {
+    let harness = ready_eight();
     harness
         .witnesses
         .mark(CredentialGeneration::from_u128(8), harness.clock.now());
 
-    let (decision, logs) = capture_info_logs(|| {
-        report_rejection(
-            &harness.session,
-            &harness.witnesses,
-            CredentialGeneration::from_u128(8),
-        )
-    })
-    .expect("capturing logs should succeed");
-    decision.expect("the matching report should retire the record");
-    let events = emitted_events(&logs);
+    let events = rejection_events(&harness, 8)?;
 
-    assert!(
-        position(&events, "token_rejected").is_some(),
-        "a matching rejection must emit token_rejected: {events:?}"
-    );
+    assert_emitted(&events, "token_rejected");
+    Ok(())
 }
 
 #[test]

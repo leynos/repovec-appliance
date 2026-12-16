@@ -201,13 +201,17 @@ test: ensure-cargo check-build-tools script-test prepare-nested-builds ## Run te
 # --- Verus formal verification -------------------------------------------------
 # The proof set runs through the pinned rust-prover-tools runner. The REF file
 # is fixed with `override :=` because it is interpolated into a `$(shell ...)`
-# call, where an environment-supplied path could inject shell text; the guard
-# rejects a missing or malformed ref before the source can be left unpinned.
-override PROVER_TOOLS_REF_FILE := tools/rust-prover-tools/REF
+# call, where an environment-supplied path could inject shell text. The path is
+# anchored to this Makefile's directory rather than the process CWD, so a
+# `make --file <repo>/Makefile` invocation from another directory (as the
+# workflow-contract tests do) still resolves it. The ref is validated inside
+# the `verus`/`install-verus` recipes, not at parse time, so an unrelated
+# target never fails because the REF file is absent.
+override PROVER_TOOLS_REF_FILE := $(dir $(lastword $(MAKEFILE_LIST)))tools/rust-prover-tools/REF
 override PROVER_TOOLS_REF := $(shell awk '/^ref:/ { print $$2 }' $(PROVER_TOOLS_REF_FILE))
-ifeq ($(shell printf '%s' '$(PROVER_TOOLS_REF)' | grep -Ec '^[0-9a-f]{40}$$'),0)
-$(error PROVER_TOOLS_REF missing or malformed; expected "ref: <40-hex>" in $(PROVER_TOOLS_REF_FILE))
-endif
+# Run in the Verus recipes: reject a missing or malformed ref before the source
+# can be left unpinned.
+override CHECK_PROVER_TOOLS_REF = printf '%s' '$(PROVER_TOOLS_REF)' | grep -Eq '^[0-9a-f]{40}$$' || { echo "PROVER_TOOLS_REF missing or malformed; expected \"ref: <40-hex>\" in $(PROVER_TOOLS_REF_FILE)"; exit 1; }
 override PROVER_TOOLS_SOURCE := git+https://github.com/leynos/rust-prover-tools.git@$(PROVER_TOOLS_REF)
 # Contract tests substitute a recording fake only when both variables are
 # supplied on the make command line; environment values never unlock it.
@@ -234,9 +238,11 @@ check-z3: ## Verify the pinned Z3 solver is installed
 	@test -x "$(Z3_BIN)" || { echo "z3 solver missing at $(Z3_BIN); run make install-z3"; exit 1; }
 
 install-verus: install-z3 ## Install the pinned Verus release and its solver
+	@$(CHECK_PROVER_TOOLS_REF)
 	$(PROVER_TOOLS) verus install --repo-root .
 
 verus: check-z3 ## Run the Verus proof entry point
+	@$(CHECK_PROVER_TOOLS_REF)
 	VERUS_Z3_PATH="$(Z3_BIN)" $(PROVER_TOOLS) verus run --repo-root . --proof-file "$(VERUS_PROOF_FILE)" $(VERUS_FLAGS)
 
 # Interrogate measures docstring presence over every Python file the repository

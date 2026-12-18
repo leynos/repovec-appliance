@@ -3,6 +3,8 @@
 //! These cases exercise the adapter's classification of durably unreleasable
 //! records and the preconditions of the refresh exchange.
 
+use rstest::rstest;
+
 use super::*;
 use crate::{github_token_lifecycle::ConfigurationError, tracing_test::capture_info_logs};
 
@@ -80,53 +82,68 @@ fn a_configuration_error_on_refresh_restores_the_ready_record() {
     }
 }
 
-#[test]
-fn a_wall_clock_failure_before_refresh_leaves_no_intent() {
-    let mut harness = Harness::new(
-        ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
-        200,
-    );
-    harness.fail_wall();
-
-    let result = harness.run();
-
-    assert!(
-        matches!(
-            result,
-            Err(LifecycleFailure::Configuration(ConfigurationError::Clock(
-                _
-            )))
-        ),
-        "an unusable wall clock must be a configuration failure, got {result:?}"
-    );
-    assert!(
-        harness.session.commits.borrow().is_empty(),
-        "local preparation failure must not record a refresh intent"
-    );
+/// An adapter failure a preparation test injects before the refresh exchange.
+#[derive(Clone, Copy, Debug)]
+enum PreparationFailure {
+    /// The wall clock fails to produce a representable instant.
+    WallClock,
+    /// The generation source fails to produce a generation.
+    Generation,
 }
 
-#[test]
-fn a_generation_failure_before_refresh_leaves_no_intent() {
+impl PreparationFailure {
+    /// Makes the harness fail at this preparation step.
+    fn apply(self, harness: &mut Harness) {
+        match self {
+            Self::WallClock => harness.fail_wall(),
+            Self::Generation => harness.fail_generation(),
+        }
+    }
+
+    /// Returns whether `failure` is the configuration error this case expects.
+    fn is_expected(self, failure: &Failure) -> bool {
+        match self {
+            Self::WallClock => matches!(
+                failure,
+                LifecycleFailure::Configuration(ConfigurationError::Clock(_))
+            ),
+            Self::Generation => matches!(
+                failure,
+                LifecycleFailure::Configuration(ConfigurationError::Generation(_))
+            ),
+        }
+    }
+
+    /// Returns the diagnostic phrase naming the failed preparation step.
+    const fn description(self) -> &'static str {
+        match self {
+            Self::WallClock => "an unusable wall clock",
+            Self::Generation => "an unusable generation source",
+        }
+    }
+}
+
+#[rstest]
+#[case::wall_clock(PreparationFailure::WallClock)]
+#[case::generation(PreparationFailure::Generation)]
+fn a_preparation_failure_before_refresh_leaves_no_intent(#[case] failure: PreparationFailure) {
     let mut harness = Harness::new(
         ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
         200,
     );
-    harness.fail_generation();
+    failure.apply(&mut harness);
 
     let result = harness.run();
 
     assert!(
-        matches!(
-            result,
-            Err(LifecycleFailure::Configuration(
-                ConfigurationError::Generation(_)
-            ))
-        ),
-        "an unusable generation source must be a configuration failure, got {result:?}"
+        matches!(&result, Err(actual) if failure.is_expected(actual)),
+        "{} must be a configuration failure, got {result:?}",
+        failure.description()
     );
     assert!(
         harness.session.commits.borrow().is_empty(),
-        "a generation failure must not record a refresh intent"
+        "{} must not record a refresh intent",
+        failure.description()
     );
 }
 

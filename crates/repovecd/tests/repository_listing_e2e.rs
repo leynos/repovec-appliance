@@ -5,21 +5,18 @@
 //! credential acquisition, the real adapter, and output ordering together. No
 //! test reaches GitHub, and every credential is a fake.
 
-#![expect(
-    clippy::panic_in_result_fn,
-    reason = "a shared assertion helper returns Result for its fallible setup but still asserts \
-              on the observable outcome; the assertion is the failure report"
-)]
-
+#[path = "common/listing_budget.rs"]
+mod listing_budget;
 #[path = "common/listing_composition.rs"]
 mod listing_composition;
 #[path = "common/listing_observation.rs"]
 mod listing_observation;
 
-use std::io::{self, Write};
+use std::io;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use listing_composition::{EncryptedUserTokens, store_user_token};
+use listing_budget::ByteBudgetWriter;
+use listing_composition::{SourceWiring, store_user_token, user_tokens};
 use listing_observation::observe;
 use repovec_core::github_oauth::lifecycle::CredentialGeneration;
 use repovec_test_helpers::{
@@ -72,38 +69,6 @@ impl UserCredentialSource for UnusedUserTokens {
     ) -> Result<(), LifecycleCategory> {
         Ok(())
     }
-}
-
-/// A writer that refuses every byte past a fixed budget.
-#[derive(Debug)]
-pub struct ByteBudgetWriter {
-    /// Bytes accepted so far.
-    pub written: Vec<u8>,
-    /// Total bytes the writer will accept.
-    budget: usize,
-}
-
-impl ByteBudgetWriter {
-    /// Creates a writer that accepts exactly `budget` bytes.
-    #[must_use]
-    pub const fn new(budget: usize) -> Self {
-        Self {
-            written: Vec::new(),
-            budget,
-        }
-    }
-}
-
-impl Write for ByteBudgetWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if self.written.len().saturating_add(buffer.len()) > self.budget {
-            return Err(io::Error::other("the stream is closed"));
-        }
-        self.written.extend_from_slice(buffer);
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
 #[test]
@@ -165,11 +130,13 @@ fn user_store_mode_loads_the_encrypted_credential() {
     .expect("the scripted server should start");
     let mut stdin = io::empty();
 
+    let source =
+        user_tokens(&witnesses, SourceWiring::default()).expect("the test source should build");
     let observed = observe(
         &server,
         ListingMode::UserStore { root },
         &mut stdin,
-        &EncryptedUserTokens::new(&witnesses, None, None, None),
+        &source,
     )
     .expect("the composition fixture should run");
 
@@ -381,6 +348,10 @@ fn an_unreadable_user_store_fails_before_any_request() -> Result<(), Box<dyn std
 ///
 /// Returns the fixture's construction or decoding failure rather than
 /// panicking, so a broken fixture is reported as a failed test.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "the assertion is the failure report for a fixture that propagates setup errors"
+)]
 fn assert_user_store_refused_before_any_request(
     root: &Utf8Path,
     witnesses: &WitnessRegistry,
@@ -388,6 +359,7 @@ fn assert_user_store_refused_before_any_request(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = RecordingServer::start(Vec::new())?;
     let mut stdin = io::empty();
+    let source = user_tokens(witnesses, SourceWiring::default())?;
 
     let observed = observe(
         &server,
@@ -395,7 +367,7 @@ fn assert_user_store_refused_before_any_request(
             root: root.to_path_buf(),
         },
         &mut stdin,
-        &EncryptedUserTokens::new(witnesses, None, None, None),
+        &source,
     )?;
 
     observed.assert_refused(expectation.status, expectation.cause);

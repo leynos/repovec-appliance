@@ -17,7 +17,8 @@ use std::{fmt, time::Duration};
 /// ```
 /// use repovec_core::github_oauth::lifecycle::UnixSeconds;
 ///
-/// assert_eq!(UnixSeconds::new(1_700_000_000).get(), 1_700_000_000);
+/// let value = UnixSeconds::new(1_700_000_000);
+/// assert_eq!(value.get(), 1_700_000_000, "the seconds must round-trip");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct UnixSeconds(i64);
@@ -30,7 +31,7 @@ impl UnixSeconds {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::UnixSeconds;
     ///
-    /// assert_eq!(UnixSeconds::new(0).get(), 0);
+    /// assert_eq!(UnixSeconds::new(0).get(), 0, "the value must match");
     /// ```
     #[must_use]
     pub const fn new(seconds: i64) -> Self { Self(seconds) }
@@ -42,7 +43,7 @@ impl UnixSeconds {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::UnixSeconds;
     ///
-    /// assert_eq!(UnixSeconds::new(42).get(), 42);
+    /// assert_eq!(UnixSeconds::new(42).get(), 42, "the value must match");
     /// ```
     #[must_use]
     pub const fn get(self) -> i64 { self.0 }
@@ -59,10 +60,8 @@ impl UnixSeconds {
     ///
     /// use repovec_core::github_oauth::lifecycle::UnixSeconds;
     ///
-    /// assert_eq!(
-    ///     UnixSeconds::new(10).checked_add(Duration::from_secs(5)),
-    ///     Some(UnixSeconds::new(15)),
-    /// );
+    /// let later = UnixSeconds::new(10).checked_add(Duration::from_secs(5));
+    /// assert_eq!(later, Some(UnixSeconds::new(15)), "adding must extend");
     /// ```
     #[must_use]
     pub fn checked_add(self, duration: Duration) -> Option<Self> {
@@ -82,10 +81,8 @@ impl UnixSeconds {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::CredentialGeneration;
 ///
-/// assert_eq!(
-///     CredentialGeneration::from_u128(1).to_string(),
-///     "00000000000000000000000000000001",
-/// );
+/// let text = CredentialGeneration::from_u128(1).to_string();
+/// assert_eq!(text, "00000000000000000000000000000001", "32 digits");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct CredentialGeneration(u128);
@@ -98,7 +95,8 @@ impl CredentialGeneration {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::CredentialGeneration;
     ///
-    /// assert_eq!(CredentialGeneration::from_u128(7).to_u128(), 7);
+    /// let value = CredentialGeneration::from_u128(7);
+    /// assert_eq!(value.to_u128(), 7, "the generation must round-trip");
     /// ```
     #[must_use]
     pub const fn from_u128(value: u128) -> Self { Self(value) }
@@ -110,10 +108,8 @@ impl CredentialGeneration {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::CredentialGeneration;
     ///
-    /// assert_eq!(
-    ///     CredentialGeneration::from_u128(u128::MAX).to_u128(),
-    ///     u128::MAX,
-    /// );
+    /// let value = CredentialGeneration::from_u128(u128::MAX);
+    /// assert_eq!(value.to_u128(), u128::MAX, "the maximum must round-trip");
     /// ```
     #[must_use]
     pub const fn to_u128(self) -> u128 { self.0 }
@@ -134,8 +130,12 @@ impl fmt::Display for CredentialGeneration {
 ///
 /// let token = RefreshToken::new("ghr_secret");
 ///
-/// assert_eq!(token.secret(), "ghr_secret");
-/// assert_eq!(format!("{token:?}"), "RefreshToken(REDACTED)");
+/// assert_eq!(token.secret(), "ghr_secret", "the value must match");
+/// assert_eq!(
+///     format!("{token:?}"),
+///     "RefreshToken(REDACTED)",
+///     "must redact"
+/// );
 /// ```
 #[derive(Clone, Eq, PartialEq)]
 pub struct RefreshToken(String);
@@ -148,7 +148,7 @@ impl RefreshToken {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::RefreshToken;
     ///
-    /// assert_eq!(RefreshToken::new("value").secret(), "value");
+    /// assert_eq!(RefreshToken::new("value").secret(), "value", "reads back");
     /// ```
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self { Self(value.into()) }
@@ -160,7 +160,7 @@ impl RefreshToken {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::RefreshToken;
     ///
-    /// assert_eq!(RefreshToken::new("value").secret(), "value");
+    /// assert_eq!(RefreshToken::new("value").secret(), "value", "reads back");
     /// ```
     #[must_use]
     pub fn secret(&self) -> &str { &self.0 }
@@ -189,7 +189,12 @@ impl fmt::Debug for RefreshToken {
 ///     refresh: None,
 /// };
 ///
-/// assert_eq!(lifetime.access, Some(Duration::from_secs(28_800)));
+/// let access = lifetime.access;
+/// assert_eq!(
+///     access,
+///     Some(Duration::from_secs(28_800)),
+///     "access must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CredentialLifetime {
@@ -218,7 +223,7 @@ pub struct CredentialLifetime {
 ///     ..TimeEvidence::at(UnixSeconds::new(100))
 /// };
 ///
-/// assert_eq!(evidence.now, UnixSeconds::new(100));
+/// assert_eq!(evidence.now, UnixSeconds::new(100), "the value must match");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TimeEvidence {
@@ -236,10 +241,8 @@ impl TimeEvidence {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::{TimeEvidence, UnixSeconds};
     ///
-    /// assert_eq!(
-    ///     TimeEvidence::at(UnixSeconds::new(1)).elapsed_since_issue,
-    ///     None,
-    /// );
+    /// let evidence = TimeEvidence::at(UnixSeconds::new(1));
+    /// assert_eq!(evidence.elapsed_since_issue, None, "must start absent");
     /// ```
     #[must_use]
     pub const fn at(now: UnixSeconds) -> Self {
@@ -261,7 +264,8 @@ impl TimeEvidence {
     /// let evidence =
     ///     TimeEvidence::at(UnixSeconds::new(1)).with_elapsed_since_issue(Duration::from_secs(2));
     ///
-    /// assert_eq!(evidence.elapsed_since_issue, Some(Duration::from_secs(2)));
+    /// let elapsed = evidence.elapsed_since_issue;
+    /// assert_eq!(elapsed, Some(Duration::from_secs(2)), "elapsed must match");
     /// ```
     #[must_use]
     pub const fn with_elapsed_since_issue(self, elapsed: Duration) -> Self {
@@ -295,7 +299,7 @@ impl TimeEvidence {
 ///     true,
 /// );
 ///
-/// assert!(metadata.has_refresh);
+/// assert!(metadata.has_refresh, "the documented value must match");
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CredentialMetadata {
@@ -334,7 +338,7 @@ impl CredentialMetadata {
     ///     false,
     /// );
     ///
-    /// assert_eq!(metadata.observed_at, UnixSeconds::new(100));
+    /// assert_eq!(metadata.observed_at, UnixSeconds::new(100), "must match");
     /// ```
     #[must_use]
     pub const fn new(
@@ -372,7 +376,7 @@ impl CredentialMetadata {
     /// )
     /// .with_observed_at(UnixSeconds::new(200));
     ///
-    /// assert_eq!(metadata.observed_at, UnixSeconds::new(200));
+    /// assert_eq!(metadata.observed_at, UnixSeconds::new(200), "must match");
     /// ```
     #[must_use]
     pub const fn with_observed_at(self, observed_at: UnixSeconds) -> Self {

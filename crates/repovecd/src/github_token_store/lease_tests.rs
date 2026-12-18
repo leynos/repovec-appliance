@@ -1,12 +1,6 @@
 //! Rejection reporting and the real `systemd-creds` boundary.
 
-#![expect(
-    clippy::panic_in_result_fn,
-    reason = "rstest supplies fallible store fixtures; assertion failures are this suite's \
-              diagnostics"
-)]
-
-use std::error::Error;
+use std::{error::Error, time::Instant};
 
 #[cfg(unix)]
 use cap_std::fs_utf8::PermissionsExt;
@@ -49,11 +43,16 @@ fn store_fixture() -> Result<StoreFixture, FixtureError> {
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn a_busy_lease_leaves_a_rejection_unrecorded(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
     let fixture = store_fixture?;
     let witnesses = WitnessRegistry::new();
+    witnesses.mark(CredentialGeneration::from_u128(1), Instant::now());
     let held = fixture.store.acquire_lease()?;
 
     let result = report_rejection_for_store(
@@ -65,6 +64,12 @@ fn a_busy_lease_leaves_a_rejection_unrecorded(
     assert!(
         matches!(result, Err(LifecycleFailure::Busy)),
         "a report while another operation holds the lease must be classified busy"
+    );
+    assert!(
+        witnesses
+            .witnessed_at(CredentialGeneration::from_u128(1))
+            .is_none(),
+        "a busy report must still clear the in-process witness"
     );
     drop(held);
     Ok(())
@@ -102,12 +107,22 @@ fn the_real_systemd_creds_boundary_round_trips_or_fails_closed() {
                 "systemd-creds diagnostics must stay redacted: {diagnostic}"
             );
         }
+        Err(TokenStoreError::Encrypt(SystemdCredsError::Run(error)))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            // A host without `systemd-creds` cannot exercise the real boundary;
+            // this is an explicit unsupported-host outcome, not a failure.
+        }
         Err(other) => panic!("unexpected systemd-creds failure: {other:?}"),
     }
 }
 
 #[cfg(unix)]
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn the_credential_file_is_owner_only_and_encrypted(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -138,6 +153,10 @@ fn the_credential_file_is_owner_only_and_encrypted(
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn preserving_a_corrupt_record_renames_it_and_keeps_the_original_name_free(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -160,6 +179,10 @@ fn preserving_a_corrupt_record_renames_it_and_keeps_the_original_name_free(
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn a_second_corrupt_record_uses_the_next_free_backup_name(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -184,6 +207,10 @@ fn a_second_corrupt_record_uses_the_next_free_backup_name(
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn an_exhausted_backup_namespace_fails_closed(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {

@@ -12,6 +12,9 @@ use rstest_bdd_macros::{given, then, when};
 
 use super::lifecycle_world::{self, World};
 
+#[path = "github_token_lifecycle_secret_steps.rs"]
+mod secret_steps;
+
 #[given("a stored expired access token and a usable refresh credential")]
 fn an_expired_token_with_refresh(world: &mut World) {
     world.ready_at(7, 100, true);
@@ -186,21 +189,6 @@ fn refreshed() -> RefreshOutcome {
     })
 }
 
-#[when("the failure is formatted")]
-fn format_failure(world: &mut World) { world.format_secret_bearing_failure(); }
-
-#[then("the source secret does not appear in the text")]
-fn source_secret_absent(world: &World) {
-    let text = world.failure_text.as_deref().unwrap_or_default();
-    let Some(sentinel) = world.secret_sentinel else {
-        panic!("the scenario must script the sentinel first");
-    };
-    assert!(
-        !text.contains(sentinel),
-        "a failure must not forward its source's secret: {text}"
-    );
-}
-
 /// Asserts the run released a token, naming the run's failure otherwise.
 fn assert_released_a_token(world: &World, expectation: &str) {
     assert!(
@@ -274,6 +262,16 @@ fn storage_error(world: &World) {
 
 #[then("no refresh success event is emitted")]
 fn no_refresh_success(world: &World) {
+    assert!(
+        world.event_log.contains("refresh_started"),
+        "the refresh must have started so the capture precondition holds: {}",
+        world.event_log
+    );
+    assert!(
+        !world.event_log.contains("refresh_succeeded"),
+        "a failed replacement commit must not emit refresh_succeeded: {}",
+        world.event_log
+    );
     assert_eq!(
         world.commits,
         [CredentialStatus::Refreshing],
@@ -384,14 +382,5 @@ fn witness_cleared(world: &World) {
     assert!(
         !world.witness_present,
         "the rejection must clear the in-process witness"
-    );
-}
-
-#[then("no access token or refresh token appears in the text")]
-fn no_secret_in_text(world: &World) {
-    let text = world.failure_text.as_deref().unwrap_or_default();
-    assert!(
-        !text.contains("gho_") && !text.contains("ghr_"),
-        "a failure must not reveal a credential: {text}"
     );
 }

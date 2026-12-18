@@ -33,7 +33,10 @@ use crate::github_oauth::AccessToken;
 ///     },
 /// };
 ///
-/// assert!(issued.refresh_token.is_some());
+/// assert!(
+///     issued.refresh_token.is_some(),
+///     "the issued credential must expose the documented field"
+/// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IssuedCredential {
@@ -90,7 +93,8 @@ pub struct IssuedCredential {
 ///
 /// assert_eq!(
 ///     ready.metadata.generation,
-///     CredentialGeneration::from_u128(1)
+///     CredentialGeneration::from_u128(1),
+///     "the issued credential must expose the documented field",
 /// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]

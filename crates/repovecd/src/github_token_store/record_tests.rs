@@ -236,11 +236,17 @@ fn a_refreshing_record_without_a_refresh_token_is_inconsistent() {
 )]
 #[case::unknown_field(valid_json().replace('}', ",\"extra\":1}"))]
 fn malformed_or_inconsistent_fields_fail_closed(#[case] json: String) {
+    let baseline =
+        decode::<Infallible>(versioned(&valid_json())).expect("the unmodified fixture must decode");
+    assert!(
+        matches!(baseline, LoadedRecord::Versioned(_)),
+        "the unmodified fixture must be a valid versioned record"
+    );
     assert!(
         matches!(
             decode::<Infallible>(versioned(&json)),
             Err(TokenStoreError::RecordDecode(_) | TokenStoreError::RecordInconsistent)
         ),
-        "a malformed or inconsistent record must fail closed"
+        "a malformed or inconsistent record must fail closed: {json}"
     );
 }

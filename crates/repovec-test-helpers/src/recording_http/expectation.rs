@@ -35,8 +35,16 @@ impl RecordedRequest {
     ///     body: Vec::new(),
     /// };
     ///
-    /// assert_eq!(request.header("Accept"), Some("application/json"));
-    /// assert_eq!(request.header("authorization"), None);
+    /// assert_eq!(
+    ///     request.header("Accept"),
+    ///     Some("application/json"),
+    ///     "the recorded HTTP expectation must match"
+    /// );
+    /// assert_eq!(
+    ///     request.header("authorization"),
+    ///     None,
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -60,7 +68,11 @@ impl RecordedRequest {
     ///     body: Vec::new(),
     /// };
     ///
-    /// assert_eq!(request.path(), "/user/repos");
+    /// assert_eq!(
+    ///     request.path(),
+    ///     "/user/repos",
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub fn path(&self) -> &str {
@@ -83,7 +95,11 @@ impl RecordedRequest {
     ///     body: b"grant_type=refresh_token".to_vec(),
     /// };
     ///
-    /// assert_eq!(request.body_text(), "grant_type=refresh_token");
+    /// assert_eq!(
+    ///     request.body_text(),
+    ///     "grant_type=refresh_token",
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub fn body_text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
@@ -112,7 +128,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(404);
     ///
-    /// assert_eq!(response.status_code(), 404);
+    /// assert_eq!(
+    ///     response.status_code(),
+    ///     404,
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn new(status: u16) -> Self {
@@ -133,7 +153,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(200).with_body("[]");
     ///
-    /// assert_eq!(response.body_text(), "[]");
+    /// assert_eq!(
+    ///     response.body_text(),
+    ///     "[]",
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub fn with_body(mut self, body: impl Into<String>) -> Self {
@@ -153,7 +177,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(200).with_header("Link", "</x>; rel=\"next\"");
     ///
-    /// assert_eq!(response.header_count("link"), 1);
+    /// assert_eq!(
+    ///     response.header_count("link"),
+    ///     1,
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
@@ -175,7 +203,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(200).with_delay(Duration::from_millis(50));
     ///
-    /// assert_eq!(response.delay(), Duration::from_millis(50));
+    /// assert_eq!(
+    ///     response.delay(),
+    ///     Duration::from_millis(50),
+    ///     "the recorded HTTP expectation must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn with_delay(mut self, delay: Duration) -> Self {

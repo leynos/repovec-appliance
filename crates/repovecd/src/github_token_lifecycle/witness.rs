@@ -6,15 +6,22 @@
 //! the same process. It never survives a restart, and losing it only causes a
 //! fresh validation.
 
-use std::{collections::HashMap, sync::Mutex, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use repovec_core::github_oauth::lifecycle::CredentialGeneration;
 
 /// Tracks the generations this process committed or validated.
-#[derive(Debug, Default)]
+///
+/// Clones share the same registry, so a source that owns the registry and a
+/// caller that checks its state observe the same witnesses.
+#[derive(Clone, Debug, Default)]
 pub struct WitnessRegistry {
     /// Monotonic instant at which each generation became witnessed.
-    witnessed: Mutex<HashMap<CredentialGeneration, Instant>>,
+    witnessed: Arc<Mutex<HashMap<CredentialGeneration, Instant>>>,
 }
 
 impl WitnessRegistry {

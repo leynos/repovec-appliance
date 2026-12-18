@@ -243,13 +243,17 @@ pub open spec fn recovery_decision(view: CredentialView, obs: Obs, decision: Dec
 }
 
 /// The release guard: exactly what a `Use` decision must establish.
+///
+/// Rejection and transient validation never permit release, even with a
+/// witness; an unattempted validation permits release only with a witness.
 pub open spec fn release_guard(store: Store, obs: Obs) -> bool {
     is_ready(store.view.status)
         && obs.clock_consistent
         && deadline_ok(store.view.access_deadline, obs.now)
         && (match obs.validation {
-            Validation::Rejected => false,
-            _ => true,
+            Validation::Accepted => true,
+            Validation::NotAttempted => obs.witnessed,
+            Validation::Rejected | Validation::Transient => false,
         })
 }
 

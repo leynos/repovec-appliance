@@ -34,46 +34,111 @@ use crate::{
         ensure_usable_token,
         report_rejection_for_store,
     },
-    github_token_store::{EncryptedGitHubTokenStore, SystemCommandRunner, SystemdCredsEncryptor},
+    github_token_store::{
+        CredentialEncryptor,
+        EncryptedGitHubTokenStore,
+        LeaseError,
+        SystemCommandRunner,
+        SystemdCredsEncryptor,
+    },
     repository_listing_command::{CredentialError, UserCredentialSource},
 };
 
+/// Encryptor the production source uses when none is injected.
+pub type ProductionEncryptor = SystemdCredsEncryptor<SystemCommandRunner>;
+
+/// Adapter boundaries injected into [`EncryptedUserTokens`].
+///
+/// Tests and embedding callers supply these instead of the production
+/// defaults, driving the same composition path rather than a reimplementation.
+pub struct UserTokenAdapters<E> {
+    /// OAuth endpoints used for refresh and device authorization.
+    pub endpoints: DeviceFlowEndpoints,
+    /// Identity endpoint used to validate an unwitnessed credential.
+    pub identity: GitHubApiEndpoint,
+    /// Encryptor applied to the stored credential record.
+    pub encryptor: E,
+}
+
 /// Obtains the stored user credential through the lifecycle operation.
-pub struct EncryptedUserTokens {
+///
+/// The default source wires the production adapters. [`Self::with_adapters`]
+/// replaces the encryptor and endpoints so tests and embedding callers drive
+/// this same composition path rather than a reimplementation.
+pub struct EncryptedUserTokens<E = ProductionEncryptor> {
     /// In-process witnesses for this run.
     witnesses: WitnessRegistry,
     /// OAuth client identifier, when the operator configured one.
     client_id: Option<ClientId>,
+    /// OAuth endpoints used for refresh and device authorization.
+    endpoints: DeviceFlowEndpoints,
+    /// Identity endpoint used to validate an unwitnessed credential.
+    identity: GitHubApiEndpoint,
+    /// Encryptor applied to the stored credential record.
+    encryptor: E,
 }
 
-impl EncryptedUserTokens {
+impl EncryptedUserTokens<ProductionEncryptor> {
     /// Creates the production source.
     ///
     /// `client_id` comes from `REPOVEC_GITHUB_CLIENT_ID` at the process
-    /// boundary. Without it a stored credential is still validated, but an
-    /// expired one reports reauthentication required instead of refreshing.
+    /// boundary. Without it a stored credential is still validated and an
+    /// unrefreshable expired one reports reauthentication required; a
+    /// refreshable expired one reports a configuration failure and keeps its
+    /// refresh record intact for a corrected retry.
     #[must_use]
-    pub const fn new(witnesses: WitnessRegistry, client_id: Option<ClientId>) -> Self {
+    pub fn new(witnesses: WitnessRegistry, client_id: Option<ClientId>) -> Self {
+        Self::with_adapters(
+            witnesses,
+            client_id,
+            UserTokenAdapters {
+                endpoints: DeviceFlowEndpoints::github(),
+                identity: GitHubApiEndpoint::github(),
+                encryptor: SystemdCredsEncryptor::new(SystemCommandRunner),
+            },
+        )
+    }
+}
+
+impl<E> EncryptedUserTokens<E>
+where
+    E: CredentialEncryptor + Clone,
+{
+    /// Creates a source with explicitly injected adapters.
+    ///
+    /// This is the same composition the production constructor uses; only the
+    /// adapter boundaries differ, so tests exercise the shipped wiring.
+    #[must_use]
+    pub fn with_adapters(
+        witnesses: WitnessRegistry,
+        client_id: Option<ClientId>,
+        adapters: UserTokenAdapters<E>,
+    ) -> Self {
         Self {
             witnesses,
             client_id,
+            endpoints: adapters.endpoints,
+            identity: adapters.identity,
+            encryptor: adapters.encryptor,
         }
     }
 }
 
-impl UserCredentialSource for EncryptedUserTokens {
+impl<E> UserCredentialSource for EncryptedUserTokens<E>
+where
+    E: CredentialEncryptor + Clone,
+{
     fn acquire(&self, root: &Utf8Path) -> Result<IssuedUserToken, CredentialError> {
-        let encryptor = SystemdCredsEncryptor::new(SystemCommandRunner);
-        let store = EncryptedGitHubTokenStore::open(root, encryptor)
+        let store = EncryptedGitHubTokenStore::open(root, self.encryptor.clone())
             .map_err(|error| user_store(error.to_string(), LifecycleCategory::Storage))?;
         let lease = store
             .acquire_lease()
-            .map_err(|error| user_store(error.to_string(), LifecycleCategory::Busy))?;
-        let oauth = GitHubOAuthClient::new(DeviceFlowEndpoints::github())
+            .map_err(|error| user_store(error.to_string(), lease_category(&error)))?;
+        let oauth = GitHubOAuthClient::new(self.endpoints.clone())
             .map_err(|error| user_store(error.to_string(), LifecycleCategory::Configuration))?;
-        let device_api = GitHubOAuthClient::new(DeviceFlowEndpoints::github())
+        let device_api = GitHubOAuthClient::new(self.endpoints.clone())
             .map_err(|error| user_store(error.to_string(), LifecycleCategory::Configuration))?;
-        let identity = GitHubIdentityClient::new(GitHubApiEndpoint::github())
+        let identity = GitHubIdentityClient::new(self.identity.clone())
             .map_err(|error| user_store(error.to_string(), LifecycleCategory::Configuration))?;
         let http = GitHubCredentialHttp::new(oauth, identity);
         let clock = StdMonotonicClock;
@@ -104,12 +169,22 @@ impl UserCredentialSource for EncryptedUserTokens {
         root: &Utf8Path,
         generation: CredentialGeneration,
     ) -> Result<(), LifecycleCategory> {
-        let encryptor = SystemdCredsEncryptor::new(SystemCommandRunner);
-        let store = EncryptedGitHubTokenStore::open(root, encryptor)
+        let store = EncryptedGitHubTokenStore::open(root, self.encryptor.clone())
             .map_err(|_| LifecycleCategory::Storage)?;
         report_rejection_for_store(&store, &self.witnesses, generation)
             .map(|_decision| ())
             .map_err(|failure| failure.category())
+    }
+}
+
+/// Maps a lease failure onto its user-visible category.
+///
+/// Only contention is busy; a lock file that cannot be opened or locked is a
+/// storage failure.
+const fn lease_category(error: &LeaseError) -> LifecycleCategory {
+    match error {
+        LeaseError::Busy => LifecycleCategory::Busy,
+        LeaseError::Open(_) | LeaseError::Lock(_) => LifecycleCategory::Storage,
     }
 }
 

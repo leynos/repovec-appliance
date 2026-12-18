@@ -89,6 +89,15 @@ where
     T: TokenStore,
     S: Sleeper,
 {
+    // Refuse a wait that would carry the lease past the operation deadline;
+    // otherwise the poll would only discover the exhausted budget afterwards.
+    let wait_limit = runtime
+        .control
+        .sleep_limit()
+        .ok_or(DeviceFlowRunError::Aborted)?;
+    if wait_limit < polling.interval {
+        return Err(DeviceFlowRunError::Aborted);
+    }
     runtime.sleeper.sleep(polling.interval);
     polling.record_attempt();
     info!(

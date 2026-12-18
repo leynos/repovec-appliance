@@ -72,12 +72,10 @@ pub(super) struct TokenResponseWire {
 }
 
 impl TokenResponseWire {
-    /// Parses the optional OAuth error into its raw and classified forms.
+    /// Classifies the optional OAuth error code.
     /// For example, `slow_down` is classified as the device-flow slowdown.
     pub(super) fn oauth_error(&self) -> Option<TokenErrorWire> {
-        self.error
-            .as_ref()
-            .map(|error| TokenErrorWire::new(error.clone()))
+        self.error.as_deref().map(TokenErrorWire::new)
     }
 
     /// Returns whether the body carries a success field alongside an error.
@@ -148,26 +146,24 @@ const fn lifetime(seconds: u64) -> Result<Duration, OAuthClientError> {
     Ok(Duration::from_secs(seconds))
 }
 
-/// Keeps the server error text alongside its device-flow classification.
+/// The classified device-flow error code, without the raw server text.
 pub(super) struct TokenErrorWire {
-    /// Original OAuth error text used when reporting unsupported codes.
-    pub(super) raw: String,
     /// Device-flow category used to select a polling outcome.
     pub(super) code: DeviceFlowErrorCode,
 }
 
 impl TokenErrorWire {
-    /// Classifies a raw OAuth error while preserving the original text.
+    /// Classifies a raw OAuth error code without retaining its text.
     /// For example, `authorization_pending` maps to its pending category.
-    fn new(raw: String) -> Self {
-        let code = match raw.as_str() {
+    fn new(raw: &str) -> Self {
+        let code = match raw {
             "authorization_pending" => DeviceFlowErrorCode::AuthorizationPending,
             "slow_down" => DeviceFlowErrorCode::SlowDown,
             "access_denied" => DeviceFlowErrorCode::AccessDenied,
             "expired_token" => DeviceFlowErrorCode::ExpiredToken,
             _ => DeviceFlowErrorCode::Unsupported,
         };
-        Self { raw, code }
+        Self { code }
     }
 }
 

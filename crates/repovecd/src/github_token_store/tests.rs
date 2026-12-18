@@ -1,20 +1,12 @@
 //! Tests for encrypted credential persistence and the writer lease.
 
-#![expect(
-    clippy::panic_in_result_fn,
-    reason = "rstest supplies fallible store fixtures; assertion failures are this suite's \
-              diagnostics"
-)]
-
-use std::{
-    error::Error,
-    sync::{Arc, Barrier},
-    thread,
-};
+use std::{error::Error, thread, time::Duration};
 
 use repovec_core::github_oauth::lifecycle::CredentialStatus;
 use rstest::{fixture, rstest};
 
+#[cfg(target_os = "linux")]
+use super::support::HolderProcess;
 use super::{
     CredentialEncryptor,
     EncryptedGitHubTokenStore,
@@ -46,6 +38,10 @@ fn store_fixture() -> Result<StoreFixture, FixtureError> {
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn a_committed_record_round_trips(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -79,6 +75,10 @@ fn a_committed_record_round_trips(
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn the_lease_is_busy_while_held(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -97,38 +97,64 @@ fn the_lease_is_busy_while_held(
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn the_lease_is_exclusive_across_threads(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
+    use std::sync::mpsc;
+
     let fixture = store_fixture?;
-    let held = Arc::new(Barrier::new(2));
-    let released = Arc::new(Barrier::new(2));
+    let (acquired_tx, acquired_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
     let store = &fixture.store;
 
     thread::scope(|scope| {
-        let held_in_thread = Arc::clone(&held);
-        let released_in_thread = Arc::clone(&released);
         let holder = scope.spawn(move || {
-            let lease = store.acquire_lease().expect("the holder should acquire");
-            held_in_thread.wait();
-            released_in_thread.wait();
+            let lease = match store.acquire_lease() {
+                Ok(lease) => lease,
+                Err(error) => {
+                    let _sent_error = acquired_tx.send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let _sent_acquired = acquired_tx.send(Ok(()));
+            // Bounded so a panicking contender cannot hang the holder forever.
+            let _waited = release_rx.recv_timeout(Duration::from_secs(10));
             drop(lease);
         });
 
-        held.wait();
+        let acquired = acquired_rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "the holder should report acquisition within the bound")?;
+        if acquired.is_err() {
+            let _released_on_error = release_tx.send(());
+            let _joined_on_error = holder.join();
+            return Err(format!("the holder should acquire the lease: {acquired:?}").into());
+        }
+        let contender = store.acquire_lease();
+        let _released = release_tx.send(());
+        let _joined = holder.join();
+        let outcome = match &contender {
+            Ok(_) => "acquired".to_owned(),
+            Err(error) => error.to_string(),
+        };
         assert!(
-            matches!(store.acquire_lease(), Err(LeaseError::Busy)),
-            "another thread must not acquire a held lease"
+            matches!(contender, Err(LeaseError::Busy)),
+            "another thread must not acquire a held lease, got {outcome}"
         );
-        released.wait();
-        holder.join().expect("the holder thread should finish");
-    });
-
-    Ok(())
+        Ok::<(), Box<dyn Error>>(())
+    })
 }
 
 #[cfg(target_os = "linux")]
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn a_second_process_cannot_hold_the_lease(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -137,35 +163,31 @@ fn a_second_process_cannot_hold_the_lease(
         let lease = fixture.store.acquire_lease()?;
         drop(lease);
     }
-    let mut holder = std::process::Command::new("sh")
-        .arg("-c")
-        .arg("exec 9>\"$1\"; flock -n 9 || exit 9; echo ready > ready; sleep 5 9>&-")
-        .arg("sh")
-        .arg(LOCK_FILE)
-        .current_dir(&fixture.root)
-        .spawn()?;
-    let mut acquired = false;
-    for _ in 0..100 {
-        if read_root_file(&fixture.root, "ready").is_ok() {
-            acquired = true;
-            break;
-        }
-        thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let mut holder = HolderProcess::spawn(&fixture.root)?;
+    let ready = holder.wait_ready()?;
     assert!(
-        acquired,
-        "the holder process should acquire the credential lock"
+        ready,
+        "the holder process should announce it acquired the credential lock"
     );
+
+    let contender = fixture.store.acquire_lease();
+    holder.release()?;
+    let outcome = match &contender {
+        Ok(_) => "acquired".to_owned(),
+        Err(error) => error.to_string(),
+    };
     assert!(
-        matches!(fixture.store.acquire_lease(), Err(LeaseError::Busy)),
-        "a lease held by another process must be reported busy"
+        matches!(contender, Err(LeaseError::Busy)),
+        "a lease held by another process must be reported busy, got {outcome}"
     );
-    holder.kill()?;
-    holder.wait()?;
     Ok(())
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn the_lock_file_is_a_stable_sibling(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -201,16 +223,27 @@ fn a_retired_record_keeps_its_retired_status(
         LoadedCredential::Versioned {
             status: loaded_status,
             ..
-        } => assert_eq!(
-            loaded_status, status,
-            "the retired status must round-trip through storage"
-        ),
-        other => panic!("a committed record must load as versioned, got {other:?}"),
+        } if loaded_status == status => Ok(()),
+        LoadedCredential::Versioned {
+            status: loaded_status,
+            ..
+        } => Err(format!(
+            concat!(
+                "the retired status must round-trip through storage: ",
+                "expected {:?}, got {:?}"
+            ),
+            status, loaded_status
+        )
+        .into()),
+        other => Err(format!("a committed record must load as versioned, got {other:?}").into()),
     }
-    Ok(())
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn a_missing_record_is_reported_separately(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -257,19 +290,28 @@ fn a_plaintext_record_decodes_or_fails_closed(
     let loaded = lease.load_record();
 
     match expected {
-        DecodeExpectation::Legacy => assert!(
-            matches!(loaded, Ok(LoadedRecord::Legacy(_))),
-            "an unprefixed bearer must decode as a legacy record"
-        ),
-        DecodeExpectation::Corrupt => assert!(
-            matches!(loaded, Err(TokenStoreError::RecordDecode(_))),
-            "a corrupt prefixed record must fail closed, not fall back to legacy"
-        ),
+        DecodeExpectation::Legacy => {
+            if matches!(loaded, Ok(LoadedRecord::Legacy(_))) {
+                Ok(())
+            } else {
+                Err("an unprefixed bearer must decode as a legacy record".into())
+            }
+        }
+        DecodeExpectation::Corrupt => {
+            if matches!(loaded, Err(TokenStoreError::RecordDecode(_))) {
+                Ok(())
+            } else {
+                Err("a corrupt prefixed record must fail closed, not fall back to legacy".into())
+            }
+        }
     }
-    Ok(())
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn an_unsupported_record_version_fails_closed(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {
@@ -288,6 +330,10 @@ fn an_unsupported_record_version_fails_closed(
 }
 
 #[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
 fn a_decrypt_failure_is_a_storage_error(
     store_fixture: Result<StoreFixture, FixtureError>,
 ) -> Result<(), Box<dyn Error>> {

@@ -97,6 +97,12 @@ pub trait FlowControl {
     /// Returns the limit for the next blocking request, or `None` when the
     /// operation budget is exhausted and no request may start.
     fn step_limit(&self) -> Option<Duration>;
+
+    /// Returns how long the caller may wait before the budget deadline, or
+    /// `None` when the budget is already exhausted.
+    ///
+    /// Polling uses this to refuse a wait that would end after the deadline.
+    fn sleep_limit(&self) -> Option<Duration>;
 }
 
 /// Abort signal that never fires.
@@ -107,6 +113,8 @@ impl FlowControl for NeverAbort {
     fn should_abort(&self) -> bool { false }
 
     fn step_limit(&self) -> Option<Duration> { Some(Duration::from_secs(30)) }
+
+    fn sleep_limit(&self) -> Option<Duration> { Some(Duration::MAX) }
 }
 
 /// Shared abort signal used when a runtime does not inject its own.

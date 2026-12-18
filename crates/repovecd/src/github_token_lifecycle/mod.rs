@@ -67,6 +67,10 @@ pub fn report_rejection_for_store<E>(
 where
     E: CredentialEncryptor,
 {
+    // The reporting process saw this generation rejected, so any witness it
+    // held stops being evidence of acceptance even when the lease cannot be
+    // taken.
+    witnesses.clear(reported);
     match store.acquire_lease() {
         Ok(lease) => {
             report_rejection(&lease, witnesses, reported).map_err(LifecycleFailure::Storage)

@@ -13,8 +13,11 @@ use std::{
 
 use camino::Utf8Path;
 
-use super::{CommandInvocation, MAX_STDERR_BYTES, MAX_STDOUT_BYTES};
-use crate::github_token_store::{CommandOutput, CommandRunner, SystemCommandRunner};
+use super::{
+    CommandInvocation,
+    streams::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES},
+};
+use crate::github_token_store::{CommandOutput, CommandRunner, StdoutCapture, SystemCommandRunner};
 
 /// Runs one shell script and returns its elapsed time and outcome.
 fn run_shell(
@@ -63,8 +66,9 @@ fn a_command_that_floods_standard_output_is_stopped_at_the_cap() {
     );
 
     let output = outcome.expect("the runner itself should not fail");
-    assert!(
-        output.stdout_overflow,
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Overflow,
         "a flooding command must report the output cap"
     );
     assert!(
@@ -123,10 +127,14 @@ fn standard_error_is_capped_and_drained() {
         !output.timed_out,
         "a noisy but exiting child must not report a timeout"
     );
+    assert_eq!(
+        output.stderr.len(),
+        MAX_STDERR_BYTES,
+        "standard error must retain exactly its capped prefix"
+    );
     assert!(
-        output.stderr.len() <= MAX_STDERR_BYTES,
-        "standard error must respect its cap, kept {} bytes",
-        output.stderr.len()
+        output.stderr.iter().all(|byte| *byte == b'e'),
+        "the retained standard-error prefix must come from the stream start"
     );
     assert!(
         elapsed < Duration::from_secs(5),
@@ -149,12 +157,35 @@ fn a_successful_command_returns_its_captured_output() {
         !output.timed_out,
         "a fast command must not report a timeout"
     );
-    assert!(
-        !output.stdout_overflow,
-        "a small response must not overflow"
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Complete,
+        "a small response must complete its standard-output capture"
     );
     assert!(
         elapsed < Duration::from_secs(5),
         "a fast command should finish promptly, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_timed_out_command_tree_releases_its_output_readers() {
+    // The shell waits for its child while both inherit the output pipe. Only
+    // killing the whole process group closes the pipe and releases the reader.
+    let (elapsed, outcome) = run_shell("sleep 30 & wait", b"", Duration::from_millis(150));
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert!(
+        output.timed_out,
+        "a command tree that outlives its deadline must report a timeout"
+    );
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Complete,
+        "the killed process tree must release the output pipe reader"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "terminating the process group must stay within the bound, took {elapsed:?}"
     );
 }

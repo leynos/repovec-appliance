@@ -211,24 +211,36 @@ impl MonotonicClock for TestClock {
     fn now(&self) -> Instant { self.now }
 }
 
-/// A fixed wall clock.
+/// A fixed wall clock that can be made to fail.
 struct TestWall {
     /// The instant every call returns.
     now: Cell<UnixSeconds>,
+    /// Whether the wall clock is unusable.
+    failing: bool,
 }
 
 impl WallClock for TestWall {
-    fn now(&self) -> Result<UnixSeconds, ClockError> { Ok(self.now.get()) }
+    fn now(&self) -> Result<UnixSeconds, ClockError> {
+        if self.failing {
+            return Err(ClockError::BeforeEpoch);
+        }
+        Ok(self.now.get())
+    }
 }
 
-/// A generation source returning successive values.
+/// A generation source returning successive values, optionally failing.
 struct CountingGenerations {
     /// Next value.
     next: Cell<u128>,
+    /// Whether generation allocation fails.
+    failing: bool,
 }
 
 impl GenerationSource for CountingGenerations {
     fn next_generation(&self) -> Result<CredentialGeneration, GenerationError> {
+        if self.failing {
+            return Err(GenerationError::Unavailable);
+        }
         let value = self.next.get();
         self.next.set(value.saturating_add(1));
         Ok(CredentialGeneration::from_u128(value))
@@ -318,9 +330,11 @@ impl Harness {
             },
             wall: TestWall {
                 now: Cell::new(UnixSeconds::new(now)),
+                failing: false,
             },
             generations: CountingGenerations {
                 next: Cell::new(1_000),
+                failing: false,
             },
             witnesses: WitnessRegistry::new(),
             cancellation: NeverCancelled,
@@ -349,14 +363,30 @@ impl Harness {
 
     /// Runs one invocation in the supplied mode.
     fn run_mode(&self, mode: &EnsureMode<'_>) -> Result<super::IssuedUserToken, Failure> {
+        self.run_request(mode, Some(ClientId::new("client")))
+    }
+
+    /// Runs one invocation with the supplied client identifier.
+    fn run_request(
+        &self,
+        mode: &EnsureMode<'_>,
+        client_id: Option<ClientId>,
+    ) -> Result<super::IssuedUserToken, Failure> {
         let request = LifecycleRequest {
-            client_id: Some(ClientId::new("client")),
+            client_id,
             scopes: vec!["repo".to_owned()],
         };
         ensure_usable_token(&self.runtime(), &self.session, &request, mode)
     }
+
+    /// Makes the next generation allocation fail.
+    fn fail_generation(&mut self) { self.generations.failing = true; }
+
+    /// Makes the next wall-clock read fail.
+    fn fail_wall(&mut self) { self.wall.failing = true; }
 }
 
+mod architecture_cases;
 mod emission_cases;
 mod operation_cases;
 mod recovery_cases;

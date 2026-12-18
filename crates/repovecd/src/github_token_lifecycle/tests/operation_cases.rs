@@ -50,7 +50,11 @@ fn an_unwitnessed_credential_is_validated_once_before_release() {
         .run()
         .expect("an accepted credential should be released");
 
-    assert_eq!(released.token.secret(), "gho_secret");
+    assert_eq!(
+        released.token.secret(),
+        "gho_secret",
+        "the validated credential should release the stored token"
+    );
     assert_eq!(
         harness.http.calls.borrow().as_slice(),
         ["validate"],
@@ -76,7 +80,11 @@ fn an_expired_credential_with_refresh_commits_intent_then_publishes() {
         .run()
         .expect("a refresh should produce a replacement");
 
-    assert_eq!(released.token.secret(), "gho_new");
+    assert_eq!(
+        released.token.secret(),
+        "gho_new",
+        "the refresh should release the replacement token"
+    );
     assert_eq!(
         harness.session.committed_statuses(),
         [CredentialStatus::Refreshing, CredentialStatus::Ready],
@@ -188,7 +196,11 @@ fn an_expired_credential_without_refresh_prompts_once_and_stores() {
         prompted.get(),
         "the prompt must be presented before polling"
     );
-    assert_eq!(released.token.secret(), "gho_new");
+    assert_eq!(
+        released.token.secret(),
+        "gho_new",
+        "the approved device flow should release the new token"
+    );
     assert_eq!(
         harness.device.requests.get(),
         1,
@@ -246,7 +258,11 @@ fn a_rejection_with_refresh_refreshes_the_pair() {
         .run()
         .expect("a rejected pair with refresh should refresh");
 
-    assert_eq!(released.token.secret(), "gho_new");
+    assert_eq!(
+        released.token.secret(),
+        "gho_new",
+        "the refresh after rejection should release the replacement token"
+    );
     assert_eq!(
         harness.http.calls.borrow().as_slice(),
         ["validate", "refresh"],

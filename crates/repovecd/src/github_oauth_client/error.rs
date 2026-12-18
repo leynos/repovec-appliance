@@ -34,13 +34,14 @@ pub enum OAuthClientError {
         endpoint: &'static str,
     },
     /// The response body did not decode into the expected contract.
-    #[error("GitHub OAuth {endpoint} response was malformed")]
+    #[error("GitHub OAuth {endpoint} response was malformed at line {line}, column {column}")]
     DecodeResponse {
         /// Logical endpoint name.
         endpoint: &'static str,
-        /// The decoding failure.
-        #[source]
-        source: serde_json::Error,
+        /// One-based line where decoding failed.
+        line: usize,
+        /// One-based column where decoding failed.
+        column: usize,
     },
     /// The server returned an unexpected non-success status.
     #[error("GitHub OAuth {endpoint} endpoint returned unexpected status {status}")]
@@ -74,10 +75,13 @@ pub enum OAuthClientError {
         /// Advertised lifetime, in seconds.
         seconds: u64,
     },
-    /// The OAuth server returned an error outside the contract.
-    #[error("GitHub OAuth returned unsupported error `{error}`")]
-    UnsupportedOAuthError {
-        /// OAuth error code.
-        error: String,
-    },
+    /// The OAuth server returned an error code outside the contract.
+    ///
+    /// The raw server value is deliberately omitted so a malformed or hostile
+    /// response cannot place credential text into diagnostics.
+    #[error("GitHub OAuth returned an unsupported error code")]
+    UnsupportedOAuthError,
+    /// A successful refresh that expires must return a new refresh token.
+    #[error("GitHub OAuth refresh response expired without a replacement refresh token")]
+    ExpiringRefreshWithoutToken,
 }

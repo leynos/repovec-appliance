@@ -184,9 +184,11 @@ Repository listing in `--user-store` mode uses the same lifecycle source as
 every other consumer. It may refresh silently, never prompts, and reports
 reauthentication required as a credential failure (exit status 3) when the
 stored credential needs a fresh login. Set `REPOVEC_GITHUB_CLIENT_ID` for the
-example to allow a refresh exchange; without it, an expired credential reports
-reauthentication required and an unexpired one is still validated against
-GitHub.
+example to allow a refresh exchange. Without it, an unexpired credential is
+still validated against GitHub; an expired credential that cannot refresh
+reports reauthentication required, while an expired credential with a refresh
+credential reports a configuration failure and keeps its stored record intact
+so it can be retried once the client identifier is supplied.
 
 Roadmap item `2.1.1` provided the runtime client, encrypted token-store
 adapter, and mock-server test binary; roadmap item `2.1.2` adds the lifecycle
@@ -217,7 +219,10 @@ Exactly one credential mode is required:
   It lists the repositories that user can see: owned, collaborator, and
   organization-member repositories. It may refresh an expired credential
   silently when `REPOVEC_GITHUB_CLIENT_ID` names the OAuth app, never prompts,
-  and reports reauthentication required as a credential failure (exit status 3).
+  and reports reauthentication required as a credential failure (exit status
+  3). Without that environment variable, an unexpired credential is validated
+  and an expired credential with refresh material fails as a configuration
+  error without retiring the stored record.
 - `--installation-token-stdin` reads an already-issued GitHub App installation
   access token from standard input. It lists the repositories that installation
   was granted. Issuing and refreshing installation tokens is separate work;

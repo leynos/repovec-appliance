@@ -92,7 +92,7 @@ pub use credential::{
     MAX_INSTALLATION_TOKEN_BYTES,
     UserCredentialSource,
 };
-pub use production::{EncryptedUserTokens, configured_client_id};
+pub use production::{EncryptedUserTokens, UserTokenAdapters, configured_client_id};
 use repovec_core::repository_listing::RepositoryListingError;
 pub use run::run_listing;
 

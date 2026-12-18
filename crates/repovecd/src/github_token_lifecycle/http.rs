@@ -16,7 +16,7 @@ use tracing::{Span, info, info_span};
 
 use super::session::{CredentialHttp, HttpError, RefreshOutcome, ValidationOutcome};
 use crate::{
-    github_oauth_client::{GitHubOAuthClient, OAuthClientError, RefreshResponse},
+    github_oauth_client::{GitHubOAuthClient, RefreshResponse},
     github_repository_client::GitHubApiEndpoint,
 };
 
@@ -177,9 +177,9 @@ impl CredentialHttp for GitHubCredentialHttp {
         {
             Ok(RefreshResponse::Refreshed(issued)) => Ok(RefreshOutcome::Refreshed(issued)),
             Ok(RefreshResponse::Rejected) => Ok(RefreshOutcome::Rejected),
-            Err(OAuthClientError::UnsupportedOAuthError { .. }) => Err(HttpError::Configuration {
-                reason: "unsupported OAuth error",
-            }),
+            // The token endpoint answered with an unrecognized error: the
+            // exchange may already have consumed the rotating refresh token,
+            // so conservatively treat it as uncertain.
             Err(_) => Err(HttpError::Uncertain),
         }
     }
@@ -229,6 +229,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "the assertion is the failure report for a test that propagates setup errors"
+    )]
     fn a_200_accepts_the_credential() -> Result<(), Box<dyn std::error::Error>> {
         let server = RecordingServer::start(vec![ScriptedResponse::new(200)])?;
 
@@ -248,6 +252,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "the assertion is the failure report for a test that propagates setup errors"
+    )]
     fn a_401_rejects_the_credential() -> Result<(), Box<dyn std::error::Error>> {
         let server = RecordingServer::start(vec![ScriptedResponse::new(401)])?;
 
@@ -262,6 +270,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "the assertion is the failure report for a test that propagates setup errors"
+    )]
     fn a_non_401_error_status_is_uncertain_and_never_rejects()
     -> Result<(), Box<dyn std::error::Error>> {
         for status in [403, 429, 500, 502, 503] {
@@ -269,10 +281,9 @@ mod tests {
 
             let outcome = check_against(&server)?;
 
-            assert_eq!(
-                outcome.unwrap_err(),
-                HttpError::Uncertain,
-                "status {status} must be uncertain, never a rejection"
+            assert!(
+                matches!(outcome, Err(HttpError::Uncertain)),
+                "status {status} must be uncertain, never a rejection, got {outcome:?}"
             );
         }
         Ok(())

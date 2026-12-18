@@ -72,8 +72,13 @@ pub proof fn use_is_safe(store: Store, obs: Obs)
         None => {},
     }
     match obs.validation {
+        Validation::Accepted => {},
+        Validation::NotAttempted => {
+            assert(is_releasable(obs));
+            assert(obs.witnessed);
+        },
         Validation::Rejected => assert(false),
-        _ => {},
+        Validation::Transient => assert(false),
     }
     assert(is_ready(store.view.status));
 }

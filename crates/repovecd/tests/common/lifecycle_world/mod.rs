@@ -96,6 +96,8 @@ pub struct World {
     pub witness_present: bool,
     /// Formatted failure text, when one was produced.
     pub failure_text: Option<String>,
+    /// Lifecycle log lines captured during the last invocation.
+    pub event_log: String,
     /// Generation a consumer is holding, when a scenario scripts one.
     held_generation: Option<u128>,
     /// Sentinel a secret-bearing source error carries, when a scenario scripts
@@ -189,8 +191,28 @@ impl World {
         } else {
             EnsureMode::NonInteractive
         };
-        let result = ensure_usable_token(&runtime, &session, &request, &mode);
-        let observed = match result {
+        let captured = repovec_test_helpers::capture_logs(|| {
+            ensure_usable_token(&runtime, &session, &request, &mode)
+        });
+        let Ok((result, logs)) = captured else {
+            self.event_log = String::new();
+            self.result = Some(RunResult::Failure("log_capture_failed"));
+            return;
+        };
+        self.event_log = logs;
+        let observed = self.observe_result(result);
+        self.calls.clone_from(&http.calls.borrow());
+        self.commits = session.committed_statuses();
+        self.prompts = prompts.get();
+        self.device_requests = device.requests.get();
+        self.final_status = session.status();
+        self.final_generation = session.generation();
+        self.result = Some(observed);
+    }
+
+    /// Maps one lifecycle outcome into the observed result and failure text.
+    fn observe_result(&mut self, result: Result<IssuedUserToken, Failure>) -> RunResult {
+        match result {
             Ok(IssuedUserToken { token, generation }) => RunResult::Token {
                 token: token.secret().to_owned(),
                 generation: generation.to_u128(),
@@ -199,14 +221,7 @@ impl World {
                 self.failure_text = Some(failure.to_string());
                 RunResult::Failure(category(&failure))
             }
-        };
-        self.calls.clone_from(&http.calls.borrow());
-        self.commits = session.committed_statuses();
-        self.prompts = prompts.get();
-        self.device_requests = device.requests.get();
-        self.final_status = session.status();
-        self.final_generation = session.generation();
-        self.result = Some(observed);
+        }
     }
 
     /// Sets the interactive mode for the next run.
@@ -286,6 +301,7 @@ impl World {
 mod fakes;
 use fakes::{
     CountingGenerations,
+    Failure,
     FakeDeviceApi,
     FakeHttp,
     FakeSession,

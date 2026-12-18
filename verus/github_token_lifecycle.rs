@@ -19,6 +19,12 @@
 //! - `Store` adds the credential generation and the retired generations the
 //!   application records. The generation is an opaque label; only equality and
 //!   freshness matter.
+//! - `TimeEvidence::elapsed_since_issue` has no separate `Obs` input. The proof
+//!   checks the wall-clock deadline only; production also treats a monotonic
+//!   elapsed time at or past the access lifetime as expired. That extra check
+//!   can only move a permitted release to recovery, never turn a forbidden
+//!   release into `Use`, so the guarded wall deadline remains necessary for any
+//!   production release.
 //!
 //! `allowed_decision` is the independent transition relation for one decision.
 //! `mirror_decide` is the executable mirror of the production kernel's branch

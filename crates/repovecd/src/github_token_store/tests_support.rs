@@ -1,6 +1,12 @@
 //! Shared fixtures for the token-store and record-codec tests.
 
-use std::{cell::RefCell, convert::Infallible, ffi::OsStr, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, convert::Infallible, ffi::OsStr, rc::Rc, time::Duration};
+#[cfg(target_os = "linux")]
+use std::{
+    error::Error,
+    io::{BufRead, BufReader},
+    process::{Child, ChildStdin, Command, Stdio},
+};
 
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use repovec_core::github_oauth::{
@@ -18,11 +24,14 @@ use repovec_core::github_oauth::{
 };
 use thiserror::Error;
 
+#[cfg(target_os = "linux")]
+use crate::github_token_store::LOCK_FILE;
 use crate::github_token_store::{
     CommandOutput,
     CommandRunner,
     CredentialEncryptor,
     EncryptedGitHubTokenStore,
+    StdoutCapture,
     StoredRecord,
     TokenStoreError,
 };
@@ -80,8 +89,8 @@ pub(super) enum FixtureError {
     #[error("tempdir should be created")]
     TempDir(#[from] std::io::Error),
     /// The temporary path was not UTF-8.
-    #[error("temporary path should be UTF-8: {0:?}")]
-    NonUtf8Path(PathBuf),
+    #[error("temporary path should be UTF-8")]
+    NonUtf8Path(#[source] camino::FromPathBufError),
     /// The store could not be opened.
     #[error("token store setup failed")]
     Store(#[from] TokenStoreError<Infallible>),
@@ -90,7 +99,7 @@ pub(super) enum FixtureError {
 /// Builds a store in a fresh temporary directory.
 pub(super) fn open_store() -> Result<StoreFixture, FixtureError> {
     let tempdir = tempfile::tempdir()?;
-    let root = camino::Utf8PathBuf::from_path_buf(tempdir.path().to_path_buf())
+    let root = camino::Utf8PathBuf::try_from(tempdir.path().to_path_buf())
         .map_err(FixtureError::NonUtf8Path)?;
     let store = EncryptedGitHubTokenStore::open(&root, PrefixEncryptor)?;
     Ok(StoreFixture {
@@ -255,7 +264,7 @@ impl CommandRunner for RecordingRunner {
                 stdout: Vec::new(),
                 timed_out: false,
                 reaped: true,
-                stdout_overflow: false,
+                stdout_capture: StdoutCapture::Complete,
             });
         }
         Ok(CommandOutput {
@@ -264,7 +273,75 @@ impl CommandRunner for RecordingRunner {
             stdout: b"ciphertext".to_vec(),
             timed_out: false,
             reaped: true,
-            stdout_overflow: false,
+            stdout_capture: StdoutCapture::Complete,
         })
+    }
+}
+
+/// A child process holding the credential lock whose cleanup is guaranteed.
+#[cfg(target_os = "linux")]
+pub(super) struct HolderProcess {
+    /// Spawned shell process.
+    child: Option<Child>,
+    /// Standard input used as the release signal.
+    stdin: Option<ChildStdin>,
+}
+
+#[cfg(target_os = "linux")]
+impl HolderProcess {
+    /// Spawns a lock holder that waits for a newline on standard input.
+    pub(super) fn spawn(root: &camino::Utf8Path) -> Result<Self, Box<dyn Error>> {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("exec 9>\"$1\"; flock -n 9 || exit 9; printf 'ready\\n'; read line; exit 0")
+            .arg("sh")
+            .arg(LOCK_FILE)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut spawned = child;
+        let stdin = spawned.stdin.take();
+        Ok(Self {
+            child: Some(spawned),
+            stdin,
+        })
+    }
+
+    /// Waits for the holder's readiness line.
+    pub(super) fn wait_ready(&mut self) -> Result<bool, Box<dyn Error>> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(false);
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return Ok(false);
+        };
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _read = reader.read_line(&mut line)?;
+        Ok(line.trim() == "ready")
+    }
+
+    /// Signals the holder to release and waits for it to exit.
+    pub(super) fn release(&mut self) -> Result<(), Box<dyn Error>> {
+        drop(self.stdin.take());
+        if let Some(mut child) = self.child.take() {
+            let status = child.wait()?;
+            if !status.success() {
+                return Err(format!("the holder process exited with {status}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for HolderProcess {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        if let Some(mut child) = self.child.take() {
+            let _kill = child.kill();
+            let _reap = child.wait();
+        }
     }
 }

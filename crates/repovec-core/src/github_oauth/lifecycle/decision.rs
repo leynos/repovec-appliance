@@ -20,7 +20,11 @@ use super::{CredentialGeneration, CredentialMetadata, TimeEvidence};
 /// ```
 /// use repovec_core::github_oauth::lifecycle::CredentialStatus;
 ///
-/// assert_eq!(CredentialStatus::Ready, CredentialStatus::Ready);
+/// assert_eq!(
+///     CredentialStatus::Ready,
+///     CredentialStatus::Ready,
+///     "must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialStatus {
@@ -39,7 +43,7 @@ pub enum CredentialStatus {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::Witness;
 ///
-/// assert_eq!(Witness::Witnessed, Witness::Witnessed);
+/// assert_eq!(Witness::Witnessed, Witness::Witnessed, "witness must match");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Witness {
@@ -56,7 +60,7 @@ pub enum Witness {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::Prompting;
 ///
-/// assert_eq!(Prompting::Interactive, Prompting::Interactive);
+/// assert_eq!(Prompting::Interactive, Prompting::Interactive, "must match");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Prompting {
@@ -73,7 +77,11 @@ pub enum Prompting {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::ValidationEvidence;
 ///
-/// assert_eq!(ValidationEvidence::Rejected, ValidationEvidence::Rejected);
+/// assert_eq!(
+///     ValidationEvidence::Rejected,
+///     ValidationEvidence::Rejected,
+///     "the value must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValidationEvidence {
@@ -106,7 +114,11 @@ pub enum ValidationEvidence {
 ///     prompting: Prompting::NonInteractive,
 /// };
 ///
-/// assert_eq!(observation.prompting, Prompting::NonInteractive);
+/// assert_eq!(
+///     observation.prompting,
+///     Prompting::NonInteractive,
+///     "must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LifecycleObservation {
@@ -127,7 +139,10 @@ pub struct LifecycleObservation {
 ///
 /// let state = LifecycleState::Empty;
 ///
-/// assert!(!matches!(state, LifecycleState::Ready { .. }));
+/// assert!(
+///     !matches!(state, LifecycleState::Ready { .. }),
+///     "the documented lifecycle decision or state must match"
+/// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LifecycleState {
@@ -157,6 +172,7 @@ impl LifecycleState {
     /// assert_eq!(
     ///     LifecycleState::from_status(CredentialStatus::NeedsDeviceFlow, None),
     ///     Some(LifecycleState::NeedsDeviceFlow),
+    ///     "the documented lifecycle decision or state must match",
     /// );
     /// ```
     #[must_use]
@@ -188,7 +204,7 @@ impl LifecycleState {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::LifecycleDecision;
 ///
-/// assert_eq!(LifecycleDecision::Use, LifecycleDecision::Use);
+/// assert_eq!(LifecycleDecision::Use, LifecycleDecision::Use, "must match");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LifecycleDecision {
@@ -218,6 +234,7 @@ pub enum LifecycleDecision {
 /// assert_eq!(
 ///     LifecycleError::ClockInconsistent.to_string(),
 ///     "the wall clock precedes recorded credential evidence",
+///     "the documented lifecycle decision or state must match",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -246,7 +263,10 @@ pub enum LifecycleError {
 ///
 /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(1));
 ///
-/// assert!(identity.is_ready());
+/// assert!(
+///     identity.is_ready(),
+///     "the documented lifecycle decision or state must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StoredIdentity {
@@ -273,7 +293,11 @@ impl StoredIdentity {
     ///     CredentialGeneration::from_u128(2),
     /// );
     ///
-    /// assert_eq!(identity.generation(), CredentialGeneration::from_u128(2));
+    /// assert_eq!(
+    ///     identity.generation(),
+    ///     CredentialGeneration::from_u128(2),
+    ///     "the documented lifecycle decision or state must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn new(status: CredentialStatus, generation: CredentialGeneration) -> Self {
@@ -296,7 +320,11 @@ impl StoredIdentity {
     ///     CredentialGeneration::from_u128(3),
     /// );
     ///
-    /// assert_eq!(identity.status(), CredentialStatus::NeedsDeviceFlow);
+    /// assert_eq!(
+    ///     identity.status(),
+    ///     CredentialStatus::NeedsDeviceFlow,
+    ///     "the value must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn status(self) -> CredentialStatus { self.status }
@@ -314,7 +342,11 @@ impl StoredIdentity {
     ///
     /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(4));
     ///
-    /// assert_eq!(identity.generation(), CredentialGeneration::from_u128(4));
+    /// assert_eq!(
+    ///     identity.generation(),
+    ///     CredentialGeneration::from_u128(4),
+    ///     "the documented lifecycle decision or state must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn generation(self) -> CredentialGeneration { self.generation }
@@ -332,7 +364,10 @@ impl StoredIdentity {
     ///
     /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(5));
     ///
-    /// assert!(identity.is_ready());
+    /// assert!(
+    ///     identity.is_ready(),
+    ///     "the documented lifecycle decision or state must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn is_ready(self) -> bool { matches!(self.status, CredentialStatus::Ready) }
@@ -345,7 +380,11 @@ impl StoredIdentity {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::RejectionDecision;
 ///
-/// assert_eq!(RejectionDecision::Superseded, RejectionDecision::Superseded,);
+/// assert_eq!(
+///     RejectionDecision::Superseded,
+///     RejectionDecision::Superseded,
+///     "the documented lifecycle decision or state must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RejectionDecision {

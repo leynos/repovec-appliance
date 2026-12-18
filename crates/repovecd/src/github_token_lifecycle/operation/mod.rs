@@ -16,7 +16,7 @@ mod request;
 mod support;
 
 use classify::{Classified, Recovery, RecoveryStep, Step, classify_loaded, is_recovery};
-use commit::retire;
+use commit::{require_reauthentication, retire};
 pub use rejection::{rejection_unrecorded, report_rejection};
 use repovec_core::github_oauth::lifecycle::{
     CredentialStatus,
@@ -98,9 +98,15 @@ where
         check_cancel(self.runtime.cancellation)?;
         let loaded = session.load().map_err(LifecycleFailure::Storage)?;
         record_loaded(&loaded);
-        let candidate = match classify_loaded(self.runtime, &loaded)? {
+        let candidate = match classify_loaded(self.runtime, &loaded, self.mode.prompting())? {
             Classified::Ready(candidate) => candidate,
-            Classified::Recovery(recovery) => return self.recover(session, &recovery),
+            Classified::Recovery(recovery) => {
+                return self.recover(session, &recovery, LifecycleDecision::BeginDeviceFlow);
+            }
+            Classified::Reauthenticate(recovery) => {
+                require_reauthentication(session, &recovery, "reauthentication_required")?;
+                return Err(LifecycleFailure::ReauthenticationRequired);
+            }
         };
         let now = wall_now(self.runtime.wall)?;
         let witness = witness_for(self.runtime, &candidate.metadata);
@@ -173,6 +179,7 @@ where
                     retirement: Some(candidate.retirement()),
                     generation: Some(candidate.metadata.generation),
                 },
+                LifecycleDecision::BeginDeviceFlow,
             ),
             LifecycleDecision::ReauthenticationRequired => {
                 retire(session, Some(&candidate.retirement()), retire_reason)?;
@@ -378,5 +385,6 @@ where
             retirement: None,
             generation: None,
         },
+        LifecycleDecision::BeginDeviceFlow,
     )
 }

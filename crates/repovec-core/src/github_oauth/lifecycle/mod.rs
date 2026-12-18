@@ -58,6 +58,7 @@
 //! assert_eq!(
 //!     decide_lifecycle(&state, &observation),
 //!     LifecycleDecision::ReauthenticationRequired,
+//!     "a known-expired credential without refresh requires a fresh login",
 //! );
 //! ```
 
@@ -153,6 +154,7 @@ pub use types::{
 ///         &observation,
 ///     ),
 ///     LifecycleDecision::Validate,
+///     "the documented lifecycle result must match",
 /// );
 /// ```
 #[must_use]
@@ -231,7 +233,29 @@ fn recover(metadata: &CredentialMetadata, observation: &LifecycleObservation) ->
 }
 
 /// Maps the prompting permission onto the device-authorization outcomes.
-const fn prompt_or_reauth(prompting: Prompting) -> LifecycleDecision {
+///
+/// Adapters that have already established a credential needs recovery use this
+/// to apply the same prompt-or-reauthentication choice as
+/// [`decide_lifecycle`], instead of duplicating the policy themselves.
+///
+/// # Examples
+///
+/// ```
+/// use repovec_core::github_oauth::lifecycle::{LifecycleDecision, Prompting, prompt_or_reauth};
+///
+/// assert_eq!(
+///     prompt_or_reauth(Prompting::Interactive),
+///     LifecycleDecision::BeginDeviceFlow,
+///     "an interactive invocation may start device authorization",
+/// );
+/// assert_eq!(
+///     prompt_or_reauth(Prompting::NonInteractive),
+///     LifecycleDecision::ReauthenticationRequired,
+///     "a non-interactive invocation must require a fresh login",
+/// );
+/// ```
+#[must_use]
+pub const fn prompt_or_reauth(prompting: Prompting) -> LifecycleDecision {
     match prompting {
         Prompting::Interactive => LifecycleDecision::BeginDeviceFlow,
         Prompting::NonInteractive => LifecycleDecision::ReauthenticationRequired,
@@ -280,10 +304,12 @@ const fn prompt_or_reauth(prompting: Prompting) -> LifecycleDecision {
 /// assert_eq!(
 ///     decide_publication(&metadata, TimeEvidence::at(UnixSeconds::new(120))),
 ///     Ok(()),
+///     "the documented lifecycle result must match",
 /// );
 /// assert_eq!(
 ///     decide_publication(&metadata, TimeEvidence::at(UnixSeconds::new(160))),
 ///     Err(LifecycleError::UnusableReplacement),
+///     "the documented lifecycle result must match",
 /// );
 /// ```
 pub fn decide_publication(
@@ -321,6 +347,7 @@ pub fn decide_publication(
 /// assert_eq!(
 ///     decide_rejection(Some(stored), CredentialGeneration::from_u128(1),),
 ///     RejectionDecision::Superseded,
+///     "the documented lifecycle result must match",
 /// );
 /// ```
 #[must_use]

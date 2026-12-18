@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use camino::Utf8Path;
 
-use super::{CommandInvocation, CommandRunner, LossyStderr, SystemdCredsError};
+use super::{CommandInvocation, CommandRunner, LossyStderr, StdoutCapture, SystemdCredsError};
 
 /// Borrows all inputs needed for one systemd credential transformation.
 pub(super) struct SystemdCredsTransform<'a, R>
@@ -55,11 +55,20 @@ where
             reaped: output.reaped,
         });
     }
-    if output.stdout_overflow {
-        return Err(SystemdCredsError::OutputTooLarge {
-            operation: transform.operation,
-            reaped: output.reaped,
-        });
+    match output.stdout_capture {
+        StdoutCapture::Complete => {}
+        StdoutCapture::Overflow => {
+            return Err(SystemdCredsError::OutputTooLarge {
+                operation: transform.operation,
+                reaped: output.reaped,
+            });
+        }
+        StdoutCapture::Incomplete => {
+            return Err(SystemdCredsError::CaptureIncomplete {
+                operation: transform.operation,
+                reaped: output.reaped,
+            });
+        }
     }
     if output.status_code != Some(0) {
         return Err(SystemdCredsError::CommandFailed {

@@ -27,6 +27,14 @@ fn token_response(access_token: Option<&str>, error: Option<&str>) -> TokenRespo
     }
 }
 
+/// Builds a complete rotating refresh response.
+fn refresh_response(access_token: Option<&str>, error: Option<&str>) -> TokenResponseWire {
+    TokenResponseWire {
+        refresh_token: access_token.map(|_| "ghr_replacement".to_owned()),
+        ..token_response(access_token, error)
+    }
+}
+
 #[test]
 fn scopes_are_joined_with_spaces() {
     assert_eq!(join_scopes(["repo", "read:org"]), "repo read:org");
@@ -85,9 +93,7 @@ enum ExpectedPollError {
 impl ExpectedPollError {
     fn assert_matches(self, error: &OAuthClientError) {
         let matches_expected = match self {
-            Self::UnsupportedError => {
-                matches!(error, OAuthClientError::UnsupportedOAuthError { .. })
-            }
+            Self::UnsupportedError => matches!(error, OAuthClientError::UnsupportedOAuthError),
             Self::MissingErrorField => {
                 matches!(error, OAuthClientError::ReadTokenErrorWithoutErrorField)
             }
@@ -223,16 +229,72 @@ fn a_refresh_credential_is_rejected_only_by_a_classifiable_status() {
         StatusCode::BAD_REQUEST,
         StatusCode::UNAUTHORIZED,
     ] {
-        let result = refresh_outcome(token_response(None, Some("invalid_grant")), status);
+        let result = refresh_outcome(refresh_response(None, Some("invalid_grant")), status);
         assert!(
             matches!(result, Ok(RefreshResponse::Rejected)),
             "{status} with invalid_grant must reject the refresh credential"
         );
     }
-    let refreshed = refresh_outcome(token_response(Some("gho_new"), None), StatusCode::OK);
+    let refreshed = refresh_outcome(refresh_response(Some("gho_new"), None), StatusCode::OK)
+        .expect("a complete rotating refresh body must publish the replacement");
+    let RefreshResponse::Refreshed(issued) = refreshed else {
+        panic!("a successful refresh body must publish the replacement");
+    };
+    assert_eq!(
+        issued.access_token.secret(),
+        "gho_new",
+        "the replacement carries the new access token"
+    );
+    assert_eq!(
+        issued
+            .refresh_token
+            .as_ref()
+            .map(repovec_core::github_oauth::lifecycle::RefreshToken::secret),
+        Some("ghr_replacement"),
+        "the replacement carries the newly issued refresh token"
+    );
+}
+
+#[test]
+fn an_expiring_refresh_response_requires_a_new_refresh_token() {
+    let missing = token_response(Some("gho_new"), None);
+    let missing_result = refresh_outcome(missing, StatusCode::OK);
     assert!(
-        matches!(refreshed, Ok(RefreshResponse::Refreshed(_))),
-        "a successful refresh body must publish the replacement"
+        matches!(
+            missing_result,
+            Err(OAuthClientError::ExpiringRefreshWithoutToken)
+        ),
+        "an expiring replacement without a refresh token must be rejected, got {missing_result:?}"
+    );
+
+    let mut empty = refresh_response(Some("gho_new"), None);
+    empty.refresh_token = Some(String::new());
+    let empty_result = refresh_outcome(empty, StatusCode::OK);
+    assert!(
+        matches!(
+            empty_result,
+            Err(OAuthClientError::ExpiringRefreshWithoutToken)
+        ),
+        "an empty replacement refresh token must be rejected, got {empty_result:?}"
+    );
+}
+
+#[test]
+fn a_non_expiring_refresh_response_needs_no_refresh_token() {
+    let mut non_expiring = token_response(Some("gho_static"), None);
+    non_expiring.expires_in = None;
+    let refreshed = refresh_outcome(non_expiring, StatusCode::OK)
+        .expect("a non-expiring refresh response is valid without a refresh token");
+    let RefreshResponse::Refreshed(issued) = refreshed else {
+        panic!("a successful non-expiring refresh must publish the replacement");
+    };
+    assert!(
+        issued.lifetime.access.is_none(),
+        "a non-expiring replacement keeps its absent access deadline"
+    );
+    assert!(
+        issued.refresh_token.is_none(),
+        "a non-expiring replacement does not invent a refresh token"
     );
 }
 

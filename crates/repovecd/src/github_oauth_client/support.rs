@@ -3,7 +3,7 @@
 use std::io::Read;
 
 use oauth2::reqwest::{StatusCode, blocking::Response};
-use repovec_core::github_oauth::{TokenPollOutcome, classify_device_flow_error};
+use repovec_core::github_oauth::{IssuedCredential, TokenPollOutcome, classify_device_flow_error};
 use serde::de::DeserializeOwned;
 use tracing::Span;
 
@@ -41,7 +41,7 @@ pub(super) fn token_poll_outcome(
     }
     if let Some(error) = body.oauth_error() {
         return classify_device_flow_error(error.code)
-            .ok_or(OAuthClientError::UnsupportedOAuthError { error: error.raw });
+            .ok_or(OAuthClientError::UnsupportedOAuthError);
     }
     if is_success {
         return body.into_issued().map(TokenPollOutcome::Authorized);
@@ -49,12 +49,44 @@ pub(super) fn token_poll_outcome(
     Err(OAuthClientError::ReadTokenErrorWithoutErrorField)
 }
 
+/// Returns whether `status` can carry a terminal refresh OAuth outcome.
+fn is_classifiable_refresh_status(status: StatusCode) -> bool {
+    status.is_success() || status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED
+}
+
+/// Maps a terminal refresh OAuth error code to its outcome.
+fn refresh_error_outcome(error: &str) -> Result<RefreshResponse, OAuthClientError> {
+    match error {
+        "bad_refresh_token" | "invalid_grant" => Ok(RefreshResponse::Rejected),
+        _ => Err(OAuthClientError::UnsupportedOAuthError),
+    }
+}
+
+/// Validates that an expiring replacement carries a new refresh token.
+fn validate_refresh_replacement(
+    issued: IssuedCredential,
+) -> Result<RefreshResponse, OAuthClientError> {
+    let has_refresh = issued
+        .refresh_token
+        .as_ref()
+        .is_some_and(|token| !token.secret().is_empty());
+    // GitHub's rotation contract invalidates the previous refresh token once a
+    // refresh succeeds; an expiring replacement without a new refresh token can
+    // never be refreshed again.
+    if issued.lifetime.access.is_some() && !has_refresh {
+        return Err(OAuthClientError::ExpiringRefreshWithoutToken);
+    }
+    Ok(RefreshResponse::Refreshed(issued))
+}
+
 /// Interprets a refresh body according to its status and OAuth outcome.
 ///
 /// A refresh credential is rejected only by a successful response carrying a
 /// terminal OAuth error, or by a `400`/`401` response that names one. Every
-/// other non-success status, including `403`, `429`, and `5xx`, is uncertain:
-/// it must not retire a credential that a later attempt could still use.
+/// other non-success status, including `403`, `429`, and `5xx`, is an adapter
+/// error. GitHub rotates the refresh token once an exchange succeeds, so an
+/// uncertain exchange may already have consumed the pair; the lifecycle treats
+/// it as unreplayable and retires it rather than risking a second exchange.
 pub(super) fn refresh_outcome(
     body: TokenResponseWire,
     status: StatusCode,
@@ -62,27 +94,19 @@ pub(super) fn refresh_outcome(
     if body.is_conflicting() {
         return Err(OAuthClientError::ConflictingTokenResponse);
     }
-    let classifiable = status.is_success()
-        || status == StatusCode::BAD_REQUEST
-        || status == StatusCode::UNAUTHORIZED;
-    if classifiable {
-        if let Some(error) = body.error.as_deref() {
-            return match error {
-                "bad_refresh_token" | "invalid_grant" => Ok(RefreshResponse::Rejected),
-                other => Err(OAuthClientError::UnsupportedOAuthError {
-                    error: other.to_owned(),
-                }),
-            };
-        }
-        if status.is_success() {
-            return body.into_issued().map(RefreshResponse::Refreshed);
-        }
-        return Err(OAuthClientError::ReadTokenErrorWithoutErrorField);
+    if !is_classifiable_refresh_status(status) {
+        return Err(OAuthClientError::UnexpectedStatus {
+            endpoint: "token",
+            status,
+        });
     }
-    Err(OAuthClientError::UnexpectedStatus {
-        endpoint: "token",
-        status,
-    })
+    if let Some(error) = body.error.as_deref() {
+        return refresh_error_outcome(error);
+    }
+    if status.is_success() {
+        return validate_refresh_replacement(body.into_issued()?);
+    }
+    Err(OAuthClientError::ReadTokenErrorWithoutErrorField)
 }
 
 /// Reads a response body through a hard cap.
@@ -113,8 +137,11 @@ pub(super) fn decode<T: DeserializeOwned>(
     body: &[u8],
     endpoint: &'static str,
 ) -> Result<T, OAuthClientError> {
-    serde_json::from_slice(body)
-        .map_err(|source| OAuthClientError::DecodeResponse { endpoint, source })
+    serde_json::from_slice(body).map_err(|error| OAuthClientError::DecodeResponse {
+        endpoint,
+        line: error.line(),
+        column: error.column(),
+    })
 }
 
 /// Counts non-empty whitespace-separated scope names for span metadata.

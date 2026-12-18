@@ -2,8 +2,11 @@
 
 ## Status and purpose
 
-Status: COMPLETE — implementation, focused validation, and the full local gate
-suite completed on 2026-12-14. Merge is recorded in the pull request.
+Status: COMPLETE — implementation and focused validation completed on
+2026-12-14. The full local sequential gate suite could not be completed on that
+host because the compiler-admission queue remained saturated; hosted CI results
+are recorded separately in the pull request. Merge is recorded in the pull
+request.
 
 This plan extends GitHub authentication so an expired credential is refreshed
 when possible and otherwise starts one new device authorization flow. Token
@@ -356,6 +359,10 @@ evidence must distinguish the two.
   unchanged. With an identifier, an expired credential refreshes; without one,
   an expired credential reports reauthentication required and an unexpired one
   is still validated. This stays inside the tolerated acquisition boundary.
+  Revised later during review: without an identifier, an expired credential
+  that still carries a refreshable pair reports a configuration failure and
+  keeps its record intact, so supplying the identifier can repair the run; only
+  an unrefreshable expired credential reports reauthentication required.
 - 2026-12-09: Identity validation is one minimal `GET /user` request with
   redirects disabled: `200` accepts, `401` rejects, and every other status,
   transport failure, or timeout is uncertain. The response is drained through a
@@ -388,6 +395,14 @@ evidence must distinguish the two.
   `403`, `429`, or `5xx` response is uncertain even if it carries an OAuth
   error body, so it retires the pair conservatively and never masquerades as
   proof that the credential expired.
+- 2026-12-17: Review repairs clarified three adapter contracts without changing
+  the policy: a refreshable record missing `REPOVEC_GITHUB_CLIENT_ID` is a
+  configuration failure that commits nothing; an HTTP `Configuration` failure
+  during refresh restores `Ready` before reporting; and an expiring refresh
+  replacement without a non-empty refresh token is rejected. An uncertain
+  refresh exchange still retires the pair, matching GitHub's rotation contract.
+  The command runner now spawns in a process group and reports whether stdout
+  capture completed, and the stdout cap is derived from the record limit.
 - 2026-12-09: EP-M3 removed the temporary token-returning store reader
   (`load_ready_token` and `CredentialReadError`). The store now exposes only
   the record codec, the exclusive lease, and the encryption boundary;
@@ -459,8 +474,9 @@ evidence must distinguish the two.
   tests; the focused BDD, listing-lifecycle, listing end-to-end, and OAuth
   client suites pass; the journal smoke test records the expected redacted
   event order in unit `repovec-token-lifecycle-proof-1796999333`; `make verus`
-  reports 19 verified, 0 errors; the full sequential gates and their results
-  are recorded in the pull request.
+  reports 19 verified, 0 errors. The full local sequential gate suite did not
+  complete because compiler admission stayed saturated; hosted CI results are
+  recorded separately in the pull request checks.
 
 Planning-only note (superseded): no feature or proof had been implemented at
 approval time, no implementation gate had been claimed, and the roadmap task is

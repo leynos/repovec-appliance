@@ -5,7 +5,13 @@ use std::time::{Duration, Instant};
 use monotony::MonotonicClock;
 use repovec_core::github_oauth::{
     ClientId,
-    lifecycle::{CredentialStatus, ReadyCredential, TimeEvidence, decide_publication},
+    lifecycle::{
+        CredentialStatus,
+        LifecycleDecision,
+        ReadyCredential,
+        TimeEvidence,
+        decide_publication,
+    },
 };
 
 use super::{
@@ -20,7 +26,7 @@ use super::{
     IssuedUserToken,
     Recovery,
     check_cancel,
-    commit::{map_device_flow_failure, retire},
+    commit::{map_device_flow_failure, require_reauthentication, retire},
     released,
     wall_now,
 };
@@ -70,6 +76,10 @@ impl FlowControl for ControlBridge<'_> {
         let remaining = self.deadline.checked_duration_since(self.clock.now())?;
         (remaining >= Duration::from_secs(1)).then(|| remaining.min(Duration::from_secs(30)))
     }
+
+    fn sleep_limit(&self) -> Option<Duration> {
+        self.deadline.checked_duration_since(self.clock.now())
+    }
 }
 
 /// The inputs one device-flow attempt needs.
@@ -91,7 +101,34 @@ where
     S: Sleeper,
 {
     /// Commits `NeedsDeviceFlow`, runs at most one device flow, and publishes it.
+    ///
+    /// The caller supplies the decision core selected from the prompting
+    /// permission, so this method only performs it. A missing OAuth client
+    /// identifier is a configuration failure reported before the stored pair is
+    /// retired, keeping a refreshable record intact for a corrected retry.
     pub(super) fn recover<St>(
+        &mut self,
+        session: &St,
+        recovery: &Recovery,
+        decision: LifecycleDecision,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        match decision {
+            LifecycleDecision::BeginDeviceFlow => self.begin_device_flow(session, recovery),
+            LifecycleDecision::ReauthenticationRequired => {
+                require_reauthentication(session, recovery, "reauthentication_required")?;
+                Err(LifecycleFailure::ReauthenticationRequired)
+            }
+            // Core selects recovery only for these two decisions; any other
+            // value would be a caller defect best surfaced as retryable.
+            _ => Err(LifecycleFailure::Retryable),
+        }
+    }
+
+    /// Retires the pair and runs one interactive device authorization.
+    fn begin_device_flow<St>(
         &mut self,
         session: &St,
         recovery: &Recovery,
@@ -99,23 +136,22 @@ where
     where
         St: CredentialSession,
     {
+        let EnsureMode::Interactive(present_prompt) = self.mode else {
+            require_reauthentication(session, recovery, "reauthentication_required")?;
+            return Err(LifecycleFailure::ReauthenticationRequired);
+        };
+        let Some(client_id) = self.request.client_id.clone() else {
+            return Err(LifecycleFailure::Configuration(
+                super::super::failure::ConfigurationError::Request {
+                    reason: "GitHub OAuth client identifier is not configured",
+                },
+            ));
+        };
         retire(
             session,
             recovery.retirement.as_ref(),
             "device_flow_required",
         )?;
-        let EnsureMode::Interactive(present_prompt) = self.mode else {
-            if let Some(generation) = recovery.generation {
-                events::reauthentication_required(generation, "non_interactive");
-            }
-            return Err(LifecycleFailure::ReauthenticationRequired);
-        };
-        let Some(client_id) = self.request.client_id.clone() else {
-            if let Some(generation) = recovery.generation {
-                events::reauthentication_required(generation, "client_id_missing");
-            }
-            return Err(LifecycleFailure::ReauthenticationRequired);
-        };
         check_cancel(self.runtime.cancellation)?;
         self.budget.extend(DEVICE_FLOW_EXTENSION_LIMIT);
         let plan = FlowPlan {

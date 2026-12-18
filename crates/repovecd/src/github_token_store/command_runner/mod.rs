@@ -8,22 +8,23 @@
 //! direction therefore runs on its own thread, every wait is bounded, and a
 //! killed child is reaped through the handle that owns it.
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     ffi::OsStr,
-    io::{self, Read},
+    io,
     process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::atomic::AtomicBool,
     thread,
     time::{Duration, Instant},
 };
 
 use camino::Utf8Path;
+use streams::{POLL_INTERVAL, snapshot, spawn_streams, wait_for_readers};
 
-use super::bounded_io::{has_overflowed, mark_overflow, write_all};
+use super::bounded_io::has_overflowed;
+
+mod streams;
 
 /// Command runner boundary for invoking `systemd-creds`.
 pub trait CommandRunner {
@@ -60,6 +61,17 @@ pub struct CommandInvocation<'a, I> {
     pub timeout: Duration,
 }
 
+/// How completely standard output was captured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StdoutCapture {
+    /// The reader reached EOF and captured every byte.
+    Complete,
+    /// The stream exceeded its cap; only the prefix was kept.
+    Overflow,
+    /// The reader did not reach EOF within the allowance; output may be partial.
+    Incomplete,
+}
+
 /// Output returned by a command runner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandOutput {
@@ -73,49 +85,22 @@ pub struct CommandOutput {
     pub timed_out: bool,
     /// Whether the child was reaped within the post-kill allowance.
     pub reaped: bool,
-    /// Whether standard output exceeded its cap.
-    pub stdout_overflow: bool,
+    /// State of the standard-output capture.
+    ///
+    /// A caller must not treat overflowed or partial output as a successful
+    /// transform result.
+    pub stdout_capture: StdoutCapture,
 }
 
 /// Production command runner backed by `std::process::Command`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemCommandRunner;
 
-/// Standard output cap: the 64 KiB plaintext record limit, an 8 KiB
-/// encryption-overhead allowance, and one sentinel byte.
-pub(super) const MAX_STDOUT_BYTES: usize = (64 * 1024) + (8 * 1024) + 1;
-
-/// Standard error cap; the remainder is drained and discarded.
-pub(super) const MAX_STDERR_BYTES: usize = 4 * 1024;
-
 /// Time allowed to reap a killed child before handing it to a detached reaper.
 const REAP_ALLOWANCE: Duration = Duration::from_secs(2);
 
-/// Poll interval for child exit, overflow, and reader completion.
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
-
-/// How long readers may take to reach EOF after the child is reaped.
-const READER_GRACE: Duration = Duration::from_millis(250);
-
 /// Fallback when a caller's timeout cannot be represented as an instant.
 const LONGEST_PRACTICAL_TIMEOUT: Duration = Duration::from_hours(24);
-
-/// A stream whose bytes are shared with the orchestrator as they arrive.
-struct StreamBuffer {
-    /// Bytes kept so far; bounded by the stream's limit.
-    data: Mutex<Vec<u8>>,
-    /// Whether the stream overflowed or failed while reading.
-    overflow: AtomicBool,
-}
-
-/// How a bounded stream treats excess bytes.
-#[derive(Clone, Copy)]
-enum StreamMode {
-    /// Keep the first limit bytes, then stop reading and mark overflow.
-    Fail,
-    /// Keep the first limit bytes and silently discard the rest.
-    Truncate,
-}
 
 /// The child's exit outcome.
 struct ChildOutcome {
@@ -142,16 +127,30 @@ impl CommandRunner for SystemCommandRunner {
             timeout,
         } = invocation;
         let mut child = spawn_child(command, args)?;
+        let process_group = child.id();
         let (stdout, stderr, readers) = spawn_streams(&mut child, stdin);
         let outcome = wait_for_child(child, timeout, &stdout.overflow)?;
-        wait_for_readers(&readers);
+        let stdout_complete = wait_for_readers(&readers) || {
+            // A descendant may still hold the pipe open. Kill the process
+            // group so the reader workers are released and the caller reports
+            // a bounded failure instead of partial output.
+            terminate_process_group(process_group);
+            wait_for_readers(&readers)
+        };
+        let stdout_capture = if has_overflowed(&stdout.overflow) {
+            StdoutCapture::Overflow
+        } else if stdout_complete {
+            StdoutCapture::Complete
+        } else {
+            StdoutCapture::Incomplete
+        };
         Ok(CommandOutput {
             status_code: outcome.status,
             stderr: snapshot(&stderr),
             stdout: snapshot(&stdout),
             timed_out: outcome.timed_out,
             reaped: outcome.reaped,
-            stdout_overflow: has_overflowed(&stdout.overflow),
+            stdout_capture,
         })
     }
 }
@@ -162,128 +161,19 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Command::new(command.as_str())
+    let mut process = Command::new(command.as_str());
+    process
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-}
-
-/// Starts the standard-input writer and both bounded output readers.
-fn spawn_streams(
-    child: &mut Child,
-    stdin: &[u8],
-) -> (Arc<StreamBuffer>, Arc<StreamBuffer>, Arc<AtomicUsize>) {
-    let remaining = Arc::new(AtomicUsize::new(0));
-    let stdout = Arc::new(new_buffer());
-    let stderr = Arc::new(new_buffer());
-    let payload = stdin.to_vec();
-    if let Some(handle) = child.stdin.take() {
-        let _writer = thread::spawn(move || write_all(handle, &payload));
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        // A private process group lets a timeout or overflow terminate the
+        // whole command tree, including any helper the command spawned.
+        process.process_group(0);
     }
-    if let Some(handle) = child.stdout.take() {
-        spawn_reader(
-            handle,
-            StreamPolicy {
-                limit: MAX_STDOUT_BYTES,
-                mode: StreamMode::Fail,
-            },
-            Arc::clone(&stdout),
-            Arc::clone(&remaining),
-        );
-    }
-    if let Some(handle) = child.stderr.take() {
-        spawn_reader(
-            handle,
-            StreamPolicy {
-                limit: MAX_STDERR_BYTES,
-                mode: StreamMode::Truncate,
-            },
-            Arc::clone(&stderr),
-            Arc::clone(&remaining),
-        );
-    }
-    (stdout, stderr, remaining)
-}
-
-/// Creates an empty shared stream buffer.
-const fn new_buffer() -> StreamBuffer {
-    StreamBuffer {
-        data: Mutex::new(Vec::new()),
-        overflow: AtomicBool::new(false),
-    }
-}
-
-/// Keeps the byte cap and overflow treatment of one stream.
-#[derive(Clone, Copy)]
-struct StreamPolicy {
-    /// Maximum bytes kept.
-    limit: usize,
-    /// How excess bytes are treated.
-    mode: StreamMode,
-}
-
-/// Spawns a reader that keeps bounded bytes and signals completion.
-fn spawn_reader<R>(
-    mut reader: R,
-    policy: StreamPolicy,
-    buffer: Arc<StreamBuffer>,
-    remaining: Arc<AtomicUsize>,
-) where
-    R: Read + Send + 'static,
-{
-    remaining.fetch_add(1, Ordering::SeqCst);
-    let _reader = thread::spawn(move || {
-        read_stream(&mut reader, policy.limit, policy.mode, &buffer);
-        remaining.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// Reads a stream into its shared buffer under the stream's cap.
-fn read_stream<R: Read>(reader: &mut R, limit: usize, mode: StreamMode, buffer: &StreamBuffer) {
-    let mut chunk = [0_u8; 8 * 1024];
-    loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(read) => {
-                let Some(bytes) = chunk.get(..read) else {
-                    mark_overflow(&buffer.overflow);
-                    return;
-                };
-                if !append(buffer, bytes, limit, mode) {
-                    return;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => {
-                mark_overflow(&buffer.overflow);
-                return;
-            }
-        }
-    }
-}
-
-/// Appends bytes under the cap and reports whether reading should continue.
-fn append(buffer: &StreamBuffer, bytes: &[u8], limit: usize, mode: StreamMode) -> bool {
-    let Ok(mut data) = buffer.data.lock() else {
-        return false;
-    };
-    let room = limit.saturating_sub(data.len());
-    if bytes.len() <= room {
-        data.extend_from_slice(bytes);
-        return true;
-    }
-    if let Some(prefix) = bytes.get(..room) {
-        data.extend_from_slice(prefix);
-    }
-    match mode {
-        StreamMode::Fail => {
-            mark_overflow(&buffer.overflow);
-            false
-        }
-        StreamMode::Truncate => true,
-    }
+    process.spawn()
 }
 
 /// Waits for the child within the deadline, then reaps or hands it off.
@@ -314,8 +204,11 @@ fn wait_for_child(
     }
 }
 
-/// Kills the child, then reaps it within the allowance or detaches the wait.
+/// Kills the child and its process group, then reaps it within the allowance
+/// or detaches the wait.
 fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<ChildOutcome> {
+    let pid = child.id();
+    terminate_process_group(pid);
     let _ignored = child.kill();
     let deadline = Instant::now() + REAP_ALLOWANCE;
     loop {
@@ -340,20 +233,22 @@ fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<ChildOutcome> 
     }
 }
 
-/// Waits briefly for readers to reach EOF, so their buffers are complete.
-fn wait_for_readers(remaining: &AtomicUsize) {
-    let deadline = Instant::now() + READER_GRACE;
-    while remaining.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-        thread::sleep(POLL_INTERVAL);
+/// Sends `SIGKILL` to the child's process group on Unix.
+///
+/// The child is spawned as its own group leader, so this reaches descendants
+/// that would otherwise keep the output pipes open.
+fn terminate_process_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        if let Ok(raw) = i32::try_from(pid)
+            && let Some(group) = rustix::process::Pid::from_raw(raw)
+        {
+            let _ignored =
+                rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
     }
-}
-
-/// Copies the bytes kept so far from a shared buffer.
-fn snapshot(buffer: &StreamBuffer) -> Vec<u8> {
-    buffer
-        .data
-        .lock()
-        .map_or_else(|_| Vec::new(), |data| data.clone())
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 #[cfg(test)]

@@ -26,31 +26,18 @@ use repovec_core::github_oauth::{
 };
 use repovec_test_helpers::recording_http::RecordingServer;
 use repovecd::{
-    github_device_flow::{ThreadSleeper, TokenStore},
-    github_oauth_client::{DeviceFlowEndpoints, GitHubOAuthClient},
+    github_device_flow::TokenStore,
+    github_oauth_client::DeviceFlowEndpoints,
     github_repository_client::{GitHubApiEndpoint, ListingLimits},
-    github_token_lifecycle::{
-        EnsureMode,
-        GitHubCredentialHttp,
-        GitHubIdentityClient,
-        IssuedUserToken,
-        LifecycleRequest,
-        LifecycleRuntime,
-        NeverCancelled,
-        OsGenerationSource,
-        SystemWallClock,
-        WitnessRegistry,
-        ensure_usable_token,
-        report_rejection_for_store,
-    },
+    github_token_lifecycle::{SystemWallClock, WitnessRegistry},
     github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore},
     repository_listing_command::{
-        CredentialError,
-        LifecycleCategory,
+        EncryptedUserTokens,
         ListingMode,
         ListingRun,
         RunStatus,
         UserCredentialSource,
+        UserTokenAdapters,
         run_listing,
     },
 };
@@ -84,98 +71,59 @@ impl CredentialEncryptor for ReversibleEncryptor {
     }
 }
 
-/// Obtains the user credential through the lifecycle operation.
-pub struct EncryptedUserTokens<'a> {
-    /// Shared in-process witnesses; the fixtures seed the committed generation.
-    witnesses: &'a WitnessRegistry,
-    /// Client identifier for a refresh exchange, when the scenario scripts one.
-    client_id: Option<ClientId>,
-    /// Scripted OAuth endpoints, when the scenario exercises a refresh.
-    oauth: Option<DeviceFlowEndpoints>,
-    /// Scripted API origin, when the scenario exercises a validation request.
-    identity: Option<GitHubApiEndpoint>,
+/// Wiring options for the lifecycle-backed test credential source.
+#[derive(Default)]
+pub struct SourceWiring {
+    /// OAuth client identifier, when configured.
+    pub client_id: Option<ClientId>,
+    /// OAuth endpoints, or an unreachable fallback when no refresh is expected.
+    pub oauth: Option<DeviceFlowEndpoints>,
+    /// Identity endpoint, or an unreachable fallback when none is expected.
+    pub identity: Option<GitHubApiEndpoint>,
 }
 
-impl<'a> EncryptedUserTokens<'a> {
-    /// Creates a source over the supplied witness registry and scripted parts.
-    #[must_use]
-    pub const fn new(
-        witnesses: &'a WitnessRegistry,
-        client_id: Option<ClientId>,
-        oauth: Option<DeviceFlowEndpoints>,
-        identity: Option<GitHubApiEndpoint>,
-    ) -> Self {
-        Self {
-            witnesses,
-            client_id,
-            oauth,
+/// Builds the production credential source with test adapters.
+///
+/// # Errors
+///
+/// Returns the endpoint construction failure for the fallback loopback API
+/// origin.
+pub fn user_tokens(
+    witnesses: &WitnessRegistry,
+    wiring: SourceWiring,
+) -> Result<EncryptedUserTokens<ReversibleEncryptor>, Box<dyn Error>> {
+    user_tokens_with_encryptor(witnesses, wiring, ReversibleEncryptor)
+}
+
+/// Builds the production credential source with an explicit encryptor.
+///
+/// # Errors
+///
+/// Returns the endpoint construction failure for any fallback loopback origin.
+pub fn user_tokens_with_encryptor<E>(
+    witnesses: &WitnessRegistry,
+    wiring: SourceWiring,
+    encryptor: E,
+) -> Result<EncryptedUserTokens<E>, Box<dyn Error>>
+where
+    E: CredentialEncryptor + Clone,
+{
+    let endpoints = wiring
+        .oauth
+        .unwrap_or_else(|| DeviceFlowEndpoints::new(UNUSED_ENDPOINT, UNUSED_ENDPOINT));
+    let identity = match wiring.identity {
+        Some(endpoint) => endpoint,
+        None => GitHubApiEndpoint::new(UNUSED_IDENTITY)?,
+    };
+    Ok(EncryptedUserTokens::with_adapters(
+        witnesses.clone(),
+        wiring.client_id,
+        UserTokenAdapters {
+            endpoints,
             identity,
-        }
-    }
-}
-
-impl UserCredentialSource for EncryptedUserTokens<'_> {
-    fn acquire(&self, root: &Utf8Path) -> Result<IssuedUserToken, CredentialError> {
-        let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)
-            .map_err(|error| user(error.to_string(), LifecycleCategory::Storage))?;
-        let lease = store
-            .acquire_lease()
-            .map_err(|error| user(error.to_string(), LifecycleCategory::Busy))?;
-        let endpoints = self
-            .oauth
-            .clone()
-            .unwrap_or_else(|| DeviceFlowEndpoints::new(UNUSED_ENDPOINT, UNUSED_ENDPOINT));
-        let oauth = GitHubOAuthClient::new(endpoints.clone())
-            .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?;
-        let second_oauth = GitHubOAuthClient::new(endpoints)
-            .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?;
-        let identity_endpoint = match self.identity.clone() {
-            Some(endpoint) => endpoint,
-            None => GitHubApiEndpoint::new(UNUSED_IDENTITY)
-                .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?,
-        };
-        let identity = GitHubIdentityClient::new(identity_endpoint)
-            .map_err(|error| user(error.to_string(), LifecycleCategory::Configuration))?;
-        let http = GitHubCredentialHttp::new(oauth, identity);
-        let clock = repovecd::github_device_flow::StdMonotonicClock;
-        let wall = SystemWallClock;
-        let generations = OsGenerationSource;
-        let sleeper = ThreadSleeper;
-        let cancellation = NeverCancelled;
-        let runtime = LifecycleRuntime {
-            http: &http,
-            device_api: &second_oauth,
-            sleeper: &sleeper,
-            clock: &clock,
-            wall: &wall,
-            generations: &generations,
-            witnesses: self.witnesses,
-            cancellation: &cancellation,
-        };
-        let request = LifecycleRequest {
-            client_id: self.client_id.clone(),
-            scopes: Vec::new(),
-        };
-        ensure_usable_token(&runtime, &lease, &request, &EnsureMode::NonInteractive)
-            .map_err(|failure| user(failure.to_string(), failure.category()))
-    }
-
-    fn report_rejection(
-        &self,
-        root: &Utf8Path,
-        generation: CredentialGeneration,
-    ) -> Result<(), LifecycleCategory> {
-        let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)
-            .map_err(|_| LifecycleCategory::Storage)?;
-        report_rejection_for_store(&store, self.witnesses, generation)
-            .map(|_decision| ())
-            .map_err(|failure| failure.category())
-    }
-}
-
-/// Converts a failure message into the credential failure with its category.
-const fn user(reason: String, category: LifecycleCategory) -> CredentialError {
-    CredentialError::UserStore { reason, category }
+            encryptor,
+        },
+    ))
 }
 
 /// Commits one `Ready` user credential below `root` and witnesses it.
@@ -187,6 +135,16 @@ pub fn store_user_token(
     root: &Utf8Path,
     secret: &str,
     witnesses: &WitnessRegistry,
+) -> Result<CredentialGeneration, Box<dyn Error>> {
+    let generation = store_user_credential(root, secret)?;
+    witnesses.mark(generation, std::time::Instant::now());
+    Ok(generation)
+}
+
+/// Commits one `Ready` user credential below `root` and returns its generation.
+fn store_user_credential(
+    root: &Utf8Path,
+    secret: &str,
 ) -> Result<CredentialGeneration, Box<dyn Error>> {
     let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
     let now = SystemWallClock.now()?;
@@ -206,7 +164,6 @@ pub fn store_user_token(
         credential,
         metadata,
     })?;
-    witnesses.mark(generation, std::time::Instant::now());
     Ok(generation)
 }
 

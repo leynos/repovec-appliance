@@ -4,8 +4,13 @@ use repovec_core::github_oauth::lifecycle::{
     CredentialGeneration,
     CredentialStatus,
     LifecycleDecision,
+    LifecycleObservation,
+    LifecycleState,
+    Prompting,
     TimeEvidence,
+    UnixSeconds,
     ValidationEvidence,
+    decide_lifecycle,
 };
 
 use super::{
@@ -21,8 +26,10 @@ use crate::github_device_flow::DeviceFlowApi;
 pub(super) enum Classified {
     /// A candidate the policy may release after its checks.
     Ready(Candidate),
-    /// A record that must recover through one device authorization.
+    /// A record the policy sends through one device authorization.
     Recovery(Recovery),
+    /// A record the policy retires because a fresh login is required.
+    Reauthenticate(Recovery),
 }
 
 /// The retirement and generation a recovery path needs.
@@ -58,49 +65,96 @@ pub(super) struct RecoveryStep {
 }
 
 /// Classifies a loaded record into a candidate or a recovery action.
+///
+/// A `Ready` record becomes a candidate the policy may release. A record with
+/// no credential, or one durably marked `Refreshing` or `NeedsDeviceFlow`, is
+/// classified by [`decide_lifecycle`]: core decides whether prompting starts
+/// one device authorization or the run must require a fresh login, so the
+/// adapter holds no prompting policy of its own.
 pub(super) fn classify_loaded<H, A, S, StoreError>(
     runtime: &LifecycleRuntime<'_, H, A, S>,
     loaded: &LoadedCredential,
+    prompting: Prompting,
 ) -> Result<Classified, LifecycleFailure<StoreError, A::Error>>
 where
     StoreError: std::error::Error + Send + Sync + 'static,
     A: DeviceFlowApi,
 {
-    Ok(match loaded {
-        LoadedCredential::Missing => Classified::Recovery(Recovery {
-            retirement: None,
-            generation: None,
-        }),
-        LoadedCredential::Legacy(token) => Classified::Ready(legacy_candidate(runtime, token)?),
+    let recovery = match loaded {
+        LoadedCredential::Missing => {
+            return Ok(classify_recovery(
+                Recovery {
+                    retirement: None,
+                    generation: None,
+                },
+                &LifecycleState::Empty,
+                prompting,
+            ));
+        }
+        LoadedCredential::Legacy(token) => {
+            return Ok(Classified::Ready(legacy_candidate(runtime, token)?));
+        }
         LoadedCredential::Versioned {
             status: CredentialStatus::Ready,
             credential,
             metadata,
-        } => Classified::Ready(Candidate {
-            credential: credential.clone(),
-            metadata: metadata.clone(),
-            legacy: false,
-        }),
+        } => {
+            return Ok(Classified::Ready(Candidate {
+                credential: credential.clone(),
+                metadata: metadata.clone(),
+                legacy: false,
+            }));
+        }
         LoadedCredential::Versioned {
-            status: CredentialStatus::Refreshing,
+            status,
             credential,
             metadata,
-        } => Classified::Recovery(Recovery {
-            retirement: Some(Retirement {
+        } => (
+            // Only a `Refreshing` record retires a stored pair; a
+            // `NeedsDeviceFlow` record has nothing fresh to retire.
+            matches!(status, CredentialStatus::Refreshing).then(|| Retirement {
                 credential: credential.clone(),
                 metadata: metadata.clone(),
             }),
-            generation: Some(metadata.generation),
-        }),
-        LoadedCredential::Versioned {
-            status: CredentialStatus::NeedsDeviceFlow,
-            metadata,
-            ..
-        } => Classified::Recovery(Recovery {
-            retirement: None,
-            generation: Some(metadata.generation),
-        }),
-    })
+            Some(metadata.generation),
+            *status,
+        ),
+    };
+    let (retirement, generation, status) = recovery;
+    let state = LifecycleState::from_status(status, None).unwrap_or(LifecycleState::Empty);
+    Ok(classify_recovery(
+        Recovery {
+            retirement,
+            generation,
+        },
+        &state,
+        prompting,
+    ))
+}
+
+/// Lets core choose between one device authorization and a required login.
+///
+/// The observation carries no clock evidence: these states are durably
+/// unreleasable, so only the prompting permission can change the decision.
+fn classify_recovery(
+    recovery: Recovery,
+    state: &LifecycleState,
+    prompting: Prompting,
+) -> Classified {
+    let observation = LifecycleObservation {
+        time: TimeEvidence {
+            now: UnixSeconds::new(0),
+            elapsed_since_issue: None,
+        },
+        validation: ValidationEvidence::NotAttempted,
+        prompting,
+    };
+    match decide_lifecycle(state, &observation) {
+        LifecycleDecision::BeginDeviceFlow => Classified::Recovery(recovery),
+        // `ReauthenticationRequired`, and any decision that cannot arise from
+        // `Empty`/`Refreshing`/`NeedsDeviceFlow`, require a fresh login.
+        _ => Classified::Reauthenticate(recovery),
+    }
 }
 
 /// Returns whether a decision starts recovery instead of releasing.

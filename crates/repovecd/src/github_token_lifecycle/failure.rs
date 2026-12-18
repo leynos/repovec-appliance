@@ -23,6 +23,7 @@ use thiserror::Error;
 /// assert_eq!(
 ///     ConfigurationError::Clock(ClockError::BeforeEpoch).to_string(),
 ///     "the system clock is unusable",
+///     "the documented failure value must match",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -55,6 +56,7 @@ pub enum ConfigurationError {
 /// assert_eq!(
 ///     failure.to_string(),
 ///     "another GitHub credential operation holds the lease",
+///     "the documented failure value must match",
 /// );
 /// ```
 #[derive(Debug, Error)]
@@ -117,7 +119,11 @@ where
     ///
     /// let failure: LifecycleFailure<Infallible, Infallible> = LifecycleFailure::Busy;
     ///
-    /// assert_eq!(failure.category(), LifecycleCategory::Busy);
+    /// assert_eq!(
+    ///     failure.category(),
+    ///     LifecycleCategory::Busy,
+    ///     "the documented failure value must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn category(&self) -> LifecycleCategory {
@@ -146,9 +152,19 @@ where
 /// ```
 /// use repovecd::github_token_lifecycle::LifecycleCategory;
 ///
-/// assert_eq!(LifecycleCategory::Busy.as_str(), "busy");
-/// assert!(LifecycleCategory::Retryable.is_retryable());
-/// assert!(!LifecycleCategory::ReauthenticationRequired.is_retryable());
+/// assert_eq!(
+///     LifecycleCategory::Busy.as_str(),
+///     "busy",
+///     "the documented failure value must match"
+/// );
+/// assert!(
+///     LifecycleCategory::Retryable.is_retryable(),
+///     "the documented failure value must match"
+/// );
+/// assert!(
+///     !LifecycleCategory::ReauthenticationRequired.is_retryable(),
+///     "the documented failure value must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LifecycleCategory {
@@ -185,6 +201,7 @@ impl LifecycleCategory {
     /// assert_eq!(
     ///     LifecycleCategory::ReauthenticationRequired.as_str(),
     ///     "reauthentication_required",
+    ///     "the documented failure value must match",
     /// );
     /// ```
     #[must_use]
@@ -210,8 +227,14 @@ impl LifecycleCategory {
     /// ```
     /// use repovecd::github_token_lifecycle::LifecycleCategory;
     ///
-    /// assert!(LifecycleCategory::Busy.is_retryable());
-    /// assert!(!LifecycleCategory::Storage.is_retryable());
+    /// assert!(
+    ///     LifecycleCategory::Busy.is_retryable(),
+    ///     "the documented failure value must match"
+    /// );
+    /// assert!(
+    ///     !LifecycleCategory::Storage.is_retryable(),
+    ///     "the documented failure value must match"
+    /// );
     /// ```
     #[must_use]
     pub const fn is_retryable(self) -> bool {

@@ -181,7 +181,8 @@ impl GitHubOAuthClient {
     ///                 .access_token
     ///                 .scopes()
     ///                 .iter()
-    ///                 .any(|scope| scope == "repo")
+    ///                 .any(|scope| scope == "repo"),
+    ///             "the authorized token retains the granted repository scope"
     ///         );
     ///     }
     ///     TokenPollOutcome::AuthorizationPending => {}
@@ -218,10 +219,12 @@ impl GitHubOAuthClient {
     /// Exchanges a refresh credential for a replacement pair.
     ///
     /// GitHub rotates both credentials: once the refresh succeeds, the previous
-    /// refresh token and access token stop working. A `bad_refresh_token` or
-    /// `invalid_grant` response is a terminal rejection; transport, `403`,
-    /// `429`, and `5xx` responses remain adapter errors. No request carries a
-    /// client secret, a scope override, or a token in the URL.
+    /// refresh token and access token stop working, and an expiring replacement
+    /// must carry a new refresh token. A `bad_refresh_token` or `invalid_grant`
+    /// response is a terminal rejection; transport, `403`, `429`, and `5xx`
+    /// responses remain adapter errors, which the lifecycle treats as uncertain
+    /// and never replays. No request carries a client secret, a scope override,
+    /// or a token in the URL.
     ///
     /// # Errors
     ///
@@ -242,7 +245,10 @@ impl GitHubOAuthClient {
     /// )?;
     /// match outcome {
     ///     RefreshResponse::Refreshed(issued) => {
-    ///         assert!(!issued.access_token.secret().is_empty());
+    ///         assert!(
+    ///             !issued.access_token.secret().is_empty(),
+    ///             "a successful refresh returns a replacement access token"
+    ///         );
     ///     }
     ///     RefreshResponse::Rejected => {}
     /// }

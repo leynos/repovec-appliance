@@ -8,7 +8,7 @@ use std::{
 };
 
 use oauth2_test_server::OAuthTestServer;
-use repovec_core::github_oauth::{ClientId, DeviceCode, TokenPollOutcome};
+use repovec_core::github_oauth::{ClientId, DeviceCode, TokenPollOutcome, lifecycle::RefreshToken};
 use repovecd::github_oauth_client::{
     DeviceFlowEndpoints,
     GitHubOAuthClient,
@@ -17,28 +17,75 @@ use repovecd::github_oauth_client::{
 };
 use serde_json::json;
 
-#[test]
-fn oauth2_test_server_exercises_device_code_request_and_token_poll() {
-    let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime should start");
+/// Fixture handles needed to exercise the OAuth HTTP adapter.
+struct OAuthFixture {
+    /// Runtime driving the fixture server.
+    runtime: tokio::runtime::Runtime,
+    /// Fixture OAuth server.
+    server: OAuthTestServer,
+    /// Client under test pointed at the server.
+    oauth_client: GitHubOAuthClient,
+    /// Registered client identifier.
+    client_id: ClientId,
+}
+
+/// Starts a fixture OAuth server with a registered device-flow client.
+fn oauth_fixture(client_name: &str) -> Result<OAuthFixture, Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Runtime::new()?;
     let server = runtime.block_on(OAuthTestServer::start());
     let registered_client = runtime.block_on(server.register_client(json!({
         "scope": "openid profile",
         "grant_types": ["urn:ietf:params:oauth:grant-type:device_code"],
-        "client_name": "repovec-device-flow-integration-test"
+        "client_name": client_name
     })));
     let oauth_client = GitHubOAuthClient::new(DeviceFlowEndpoints::new(
         server.endpoints.device_code.clone(),
         server.endpoints.device_token.clone(),
-    ))
-    .expect("OAuth client should be constructed");
+    ))?;
     let client_id = ClientId::new(registered_client.client_id);
+    Ok(OAuthFixture {
+        runtime,
+        server,
+        oauth_client,
+        client_id,
+    })
+}
+
+/// Checks the fields the fixture server returns for a device authorization.
+fn assert_device_authorization_shape(
+    authorization: &repovec_core::github_oauth::DeviceAuthorization,
+) {
+    assert_eq!(
+        authorization.interval.as_secs(),
+        5,
+        "an omitted polling interval uses the five-second default"
+    );
+    assert_ne!(
+        authorization.device_code.secret(),
+        "",
+        "the device authorization carries a non-empty device code"
+    );
+    assert_ne!(
+        authorization.user_code.as_str(),
+        "",
+        "the device authorization carries a non-empty user code"
+    );
+}
+
+#[test]
+fn oauth2_test_server_exercises_device_code_request_and_token_poll() {
+    let OAuthFixture {
+        runtime,
+        server,
+        oauth_client,
+        client_id,
+    } = oauth_fixture("repovec-device-flow-integration-test")
+        .expect("the OAuth fixture should start");
 
     let authorization = oauth_client
         .request_device_code(&client_id, ["openid", "profile"], Duration::from_secs(30))
         .expect("device-code request should succeed");
-    assert_eq!(authorization.interval.as_secs(), 5);
-    assert_ne!(authorization.device_code.secret(), "");
-    assert_ne!(authorization.user_code.as_str(), "");
+    assert_device_authorization_shape(&authorization);
 
     let pending = oauth_client
         .poll_token(
@@ -47,7 +94,11 @@ fn oauth2_test_server_exercises_device_code_request_and_token_poll() {
             Duration::from_secs(30),
         )
         .expect("unapproved device code should produce a polling outcome");
-    assert_eq!(pending, TokenPollOutcome::AuthorizationPending);
+    assert_eq!(
+        pending,
+        TokenPollOutcome::AuthorizationPending,
+        "an unapproved device code keeps the poll pending"
+    );
 
     runtime.block_on(
         server.approve_device_code(authorization.device_code.secret(), "repovec-test-user"),
@@ -63,7 +114,11 @@ fn oauth2_test_server_exercises_device_code_request_and_token_poll() {
         panic!("approved device code should authorize");
     };
 
-    assert_ne!(issued.access_token.secret(), "");
+    assert_ne!(
+        issued.access_token.secret(),
+        "",
+        "the authorized token response carries a non-empty access token"
+    );
     assert!(
         issued
             .access_token
@@ -84,19 +139,12 @@ fn oauth2_test_server_exercises_device_code_request_and_token_poll() {
 
 #[test]
 fn refresh_rotates_the_pair_and_rejects_the_consumed_credential() {
-    let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime should start");
-    let server = runtime.block_on(OAuthTestServer::start());
-    let registered_client = runtime.block_on(server.register_client(json!({
-        "scope": "openid profile",
-        "grant_types": ["urn:ietf:params:oauth:grant-type:device_code"],
-        "client_name": "repovec-refresh-integration-test"
-    })));
-    let oauth_client = GitHubOAuthClient::new(DeviceFlowEndpoints::new(
-        server.endpoints.device_code.clone(),
-        server.endpoints.device_token.clone(),
-    ))
-    .expect("OAuth client should be constructed");
-    let client_id = ClientId::new(registered_client.client_id);
+    let OAuthFixture {
+        runtime,
+        server,
+        oauth_client,
+        client_id,
+    } = oauth_fixture("repovec-refresh-integration-test").expect("the OAuth fixture should start");
     let authorization = oauth_client
         .request_device_code(&client_id, ["openid"], Duration::from_secs(30))
         .expect("device-code request should succeed");
@@ -137,12 +185,13 @@ fn refresh_rotates_the_pair_and_rejects_the_consumed_credential() {
         issued.access_token.secret(),
         "the replacement access token must differ from the consumed one"
     );
+    let replacement_refresh = replacement
+        .refresh_token
+        .as_ref()
+        .expect("an expiring replacement must include a new refresh token");
     assert_ne!(
-        replacement
-            .refresh_token
-            .as_ref()
-            .map(repovec_core::github_oauth::lifecycle::RefreshToken::secret),
-        Some(refresh.secret()),
+        replacement_refresh.secret(),
+        refresh.secret(),
         "the replacement refresh token must differ from the consumed one"
     );
 
@@ -154,62 +203,84 @@ fn refresh_rotates_the_pair_and_rejects_the_consumed_credential() {
     );
 }
 
-#[test]
-fn malformed_device_code_json_is_reported() {
-    let endpoint = malformed_json_endpoint().expect("test server should start");
-    let oauth_client = GitHubOAuthClient::new(DeviceFlowEndpoints::new(&endpoint, &endpoint))
-        .expect("OAuth client should be constructed");
-
-    let result = oauth_client.request_device_code(
-        &ClientId::new("client"),
-        ["repo"],
-        Duration::from_secs(30),
-    );
-
-    assert!(matches!(
-        result,
-        Err(OAuthClientError::DecodeResponse {
-            endpoint: "device-code",
-            ..
-        })
-    ));
+/// Builds a client whose static server answers with malformed JSON.
+fn malformed_json_client() -> Result<GitHubOAuthClient, Box<dyn std::error::Error>> {
+    let endpoint = malformed_json_endpoint()?;
+    GitHubOAuthClient::new(DeviceFlowEndpoints::new(&endpoint, &endpoint)).map_err(Into::into)
 }
 
 #[test]
-fn malformed_token_json_is_reported() {
-    let endpoint = malformed_json_endpoint().expect("test server should start");
+fn malformed_json_responses_report_the_offending_endpoint() {
+    let device_code = malformed_json_client()
+        .expect("the malformed-JSON fixture should start")
+        .request_device_code(&ClientId::new("client"), ["repo"], Duration::from_secs(30));
+    assert!(
+        matches!(
+            device_code,
+            Err(OAuthClientError::DecodeResponse {
+                endpoint: "device-code",
+                ..
+            })
+        ),
+        "malformed device-code JSON must report a decode failure, got {device_code:?}"
+    );
+
+    let token = malformed_json_client()
+        .expect("the malformed-JSON fixture should start")
+        .poll_token(
+            &ClientId::new("client"),
+            &DeviceCode::new("device"),
+            Duration::from_secs(30),
+        );
+    assert!(
+        matches!(
+            token,
+            Err(OAuthClientError::DecodeResponse {
+                endpoint: "token",
+                ..
+            })
+        ),
+        "malformed token JSON must report a decode failure, got {token:?}"
+    );
+}
+
+#[test]
+fn an_expiring_refresh_without_a_new_refresh_token_is_rejected() {
+    let endpoint = static_response_endpoint(
+        r#"{"access_token":"gho_new","token_type":"bearer","expires_in":60}"#,
+    )
+    .expect("test server should start");
     let oauth_client = GitHubOAuthClient::new(DeviceFlowEndpoints::new(&endpoint, &endpoint))
         .expect("OAuth client should be constructed");
 
-    let result = oauth_client.poll_token(
+    let result = oauth_client.refresh_credential(
         &ClientId::new("client"),
-        &DeviceCode::new("device"),
+        &RefreshToken::new("ghr_old"),
         Duration::from_secs(30),
     );
 
-    assert!(matches!(
-        result,
-        Err(OAuthClientError::DecodeResponse {
-            endpoint: "token",
-            ..
-        })
-    ));
+    assert!(
+        matches!(result, Err(OAuthClientError::ExpiringRefreshWithoutToken)),
+        "an expiring replacement without a refresh token must be rejected, got {result:?}"
+    );
 }
 
-fn malformed_json_endpoint() -> std::io::Result<String> {
+fn malformed_json_endpoint() -> std::io::Result<String> { static_response_endpoint("{") }
+
+fn static_response_endpoint(body: &'static str) -> std::io::Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
-    thread::spawn(move || serve_malformed_json(&listener));
+    thread::spawn(move || serve_static_response(&listener, body));
     Ok(format!("http://{address}/oauth"))
 }
 
-/// Answer the single request the client under test sends with invalid JSON.
+/// Answers the single request the client under test sends with `body`.
 ///
 /// The helper returns no value because the server thread has no caller to
 /// report to; a broken fixture is a test bug, so it panics there. Keeping it
-/// out of [`malformed_json_endpoint`] keeps that fallible function free of
+/// out of [`static_response_endpoint`] keeps that fallible function free of
 /// panics, which `clippy::panic_in_result_fn` requires.
-fn serve_malformed_json(listener: &TcpListener) {
+fn serve_static_response(listener: &TcpListener, body: &str) {
     let (mut stream, _) = match listener.accept() {
         Ok(accepted) => accepted,
         Err(error) => panic!("test server should accept one request: {error}"),
@@ -219,9 +290,12 @@ fn serve_malformed_json(listener: &TcpListener) {
         Ok(bytes_read) => bytes_read,
         Err(error) => panic!("test server should read request: {error}"),
     };
-    if let Err(error) = stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{",
-    ) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    if let Err(error) = stream.write_all(response.as_bytes()) {
         panic!("test server should write response: {error}");
     }
 }

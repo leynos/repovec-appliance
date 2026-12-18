@@ -33,7 +33,13 @@ mod record;
 mod redaction;
 
 use atomic_write::write_atomically;
-pub use command_runner::{CommandInvocation, CommandOutput, CommandRunner, SystemCommandRunner};
+pub use command_runner::{
+    CommandInvocation,
+    CommandOutput,
+    CommandRunner,
+    StdoutCapture,
+    SystemCommandRunner,
+};
 use credential_transform::{SystemdCredsTransform, run_systemd_creds_file_transform};
 pub use errors::{SystemdCredsError, TokenStoreError};
 pub use lease::{CredentialLease, LOCK_FILE, LeaseError};

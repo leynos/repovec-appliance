@@ -22,7 +22,11 @@ use thiserror::Error;
 /// ```
 /// use repovecd::github_token_lifecycle::LoadedCredential;
 ///
-/// assert_eq!(LoadedCredential::Missing, LoadedCredential::Missing);
+/// assert_eq!(
+///     LoadedCredential::Missing,
+///     LoadedCredential::Missing,
+///     "the documented session value must match"
+/// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LoadedCredential {
@@ -75,7 +79,11 @@ pub enum LoadedCredential {
 ///     ),
 /// };
 ///
-/// assert_eq!(committed.status, CredentialStatus::Ready);
+/// assert_eq!(
+///     committed.status,
+///     CredentialStatus::Ready,
+///     "the documented session value must match"
+/// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommittedCredential {
@@ -115,6 +123,7 @@ pub struct CommittedCredential {
 /// assert_eq!(
 ///     EmptySession.load().expect("the empty session always loads"),
 ///     LoadedCredential::Missing,
+///     "the documented session value must match",
 /// );
 /// ```
 pub trait CredentialSession {
@@ -150,7 +159,11 @@ pub trait CredentialSession {
 /// ```
 /// use repovecd::github_token_lifecycle::RefreshOutcome;
 ///
-/// assert_eq!(RefreshOutcome::Rejected, RefreshOutcome::Rejected);
+/// assert_eq!(
+///     RefreshOutcome::Rejected,
+///     RefreshOutcome::Rejected,
+///     "the documented session value must match"
+/// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RefreshOutcome {
@@ -167,7 +180,11 @@ pub enum RefreshOutcome {
 /// ```
 /// use repovecd::github_token_lifecycle::ValidationOutcome;
 ///
-/// assert_eq!(ValidationOutcome::Accepted, ValidationOutcome::Accepted);
+/// assert_eq!(
+///     ValidationOutcome::Accepted,
+///     ValidationOutcome::Accepted,
+///     "the documented session value must match"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValidationOutcome {
@@ -190,6 +207,7 @@ pub enum ValidationOutcome {
 ///     }
 ///     .to_string(),
 ///     "the GitHub request configuration was rejected: bad client",
+///     "the documented session value must match",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -244,6 +262,7 @@ pub enum HttpError {
 /// assert_eq!(
 ///     Offline.validate(&AccessToken::new("gho", ["repo"]), Duration::from_secs(1)),
 ///     Err(HttpError::Uncertain),
+///     "the documented session value must match",
 /// );
 /// ```
 pub trait CredentialHttp {
@@ -280,7 +299,10 @@ pub trait CredentialHttp {
 /// ```
 /// use repovecd::github_token_lifecycle::{Cancellation, NeverCancelled};
 ///
-/// assert!(!NeverCancelled.is_cancelled());
+/// assert!(
+///     !NeverCancelled.is_cancelled(),
+///     "the documented session value must match"
+/// );
 /// ```
 pub trait Cancellation {
     /// Returns whether the caller has requested cancellation.

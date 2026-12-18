@@ -86,4 +86,14 @@ where
         /// Whether the killed child was reaped within the allowance.
         reaped: bool,
     },
+    /// Standard output capture did not finish within the reader allowance.
+    ///
+    /// A partial stream is never returned as a successful transform result.
+    #[error("systemd-creds {operation} output capture did not complete")]
+    CaptureIncomplete {
+        /// Operation name.
+        operation: &'static str,
+        /// Whether the killed child was reaped within the allowance.
+        reaped: bool,
+    },
 }

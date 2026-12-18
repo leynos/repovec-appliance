@@ -231,7 +231,7 @@ Z3_SOLVER_ENV ?= .uv-tools/z3-solver-$(Z3_SOLVER_VERSION)
 Z3_BIN ?= $(CURDIR)/$(Z3_SOLVER_ENV)/bin/z3
 
 install-z3: ## Install the pinned Z3 solver used by the Verus proofs
-	$(UV_ENV) $(UV) venv --python 3.13 "$(Z3_SOLVER_ENV)"
+	$(UV_ENV) $(UV) venv --clear --python 3.13 "$(Z3_SOLVER_ENV)"
 	$(UV_ENV) $(UV) pip install --python "$(Z3_SOLVER_ENV)/bin/python" "z3-solver==$(Z3_SOLVER_VERSION)"
 
 check-z3: ## Verify the pinned Z3 solver is installed

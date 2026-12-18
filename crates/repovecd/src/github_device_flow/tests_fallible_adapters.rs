@@ -62,6 +62,11 @@ fn an_unusable_wall_clock_ends_the_flow(login_request: DeviceFlowLoginRequest) {
         ),
         "an unusable clock must end the flow before any request"
     );
+    assert_eq!(
+        api.device_code_requests(),
+        0,
+        "an unusable clock must prevent the device-code request"
+    );
     assert!(
         store.credentials.borrow().is_empty(),
         "no credential may be committed without an issuance time"
@@ -100,6 +105,11 @@ fn an_unavailable_generation_source_ends_the_flow(login_request: DeviceFlowLogin
             Err(DeviceFlowRunError::Generation(GenerationError::Unavailable))
         ),
         "an unavailable random source must end the flow without a commit"
+    );
+    assert_eq!(
+        api.device_code_requests(),
+        1,
+        "the flow requests one device code before polling"
     );
     assert!(
         store.credentials.borrow().is_empty(),

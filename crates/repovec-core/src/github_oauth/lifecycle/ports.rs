@@ -19,6 +19,7 @@ use super::{CredentialGeneration, UnixSeconds};
 /// assert_eq!(
 ///     ClockError::BeforeEpoch.to_string(),
 ///     "the system clock is set before the Unix epoch",
+///     "the documented clock or generation result must match",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -47,6 +48,7 @@ pub enum ClockError {
 /// assert_eq!(
 ///     Fixed.now().expect("the fixed clock always succeeds"),
 ///     UnixSeconds::new(1_700_000_000),
+///     "the documented clock or generation result must match",
 /// );
 /// ```
 pub trait WallClock {
@@ -69,6 +71,7 @@ pub trait WallClock {
 /// assert_eq!(
 ///     GenerationError::Unavailable.to_string(),
 ///     "the operating system random source is unavailable",
+///     "the documented clock or generation result must match",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -101,6 +104,7 @@ pub enum GenerationError {
 ///     One.next_generation()
 ///         .expect("the fixed source always succeeds"),
 ///     CredentialGeneration::from_u128(1),
+///     "the documented clock or generation result must match",
 /// );
 /// ```
 pub trait GenerationSource {

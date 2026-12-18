@@ -18,28 +18,41 @@ use super::{
 };
 use crate::tracing_test::capture_info_logs;
 
-#[test]
-fn token_store_write_metrics_are_emitted_as_events() {
-    let ((), logs) = capture_info_logs(|| {
-        super::observability::info_token_store_write(std::time::Instant::now());
-    })
-    .expect("capturing tracing logs should succeed");
-
-    assert!(logs.contains("metric.github_token_store_write_duration_ms"));
-    assert!(logs.contains("elapsed_ms="));
-    assert!(logs.contains("metric.github_token_store_write_total"));
+/// Asserts one store operation emitted its duration and counter metrics.
+fn assert_store_metrics_logged(logs: &str, operation: &str) {
+    let duration_metric = format!("metric.github_token_store_{operation}_duration_ms");
+    assert!(
+        logs.contains(&duration_metric),
+        "the {operation} duration metric must be logged: {logs}"
+    );
+    assert!(
+        logs.contains("elapsed_ms="),
+        "the elapsed time field must be logged: {logs}"
+    );
+    let counter_metric = format!("metric.github_token_store_{operation}_total");
+    assert!(
+        logs.contains(&counter_metric),
+        "the {operation} counter metric must be logged: {logs}"
+    );
 }
 
-#[test]
-fn token_store_load_metrics_are_emitted_as_events() {
-    let ((), logs) = capture_info_logs(|| {
-        super::observability::info_token_store_load(std::time::Instant::now());
-    })
-    .expect("capturing tracing logs should succeed");
+#[rstest]
+#[case::write(
+    crate::github_token_store::observability::info_token_store_write,
+    "write"
+)]
+#[case::load(
+    crate::github_token_store::observability::info_token_store_load,
+    "load"
+)]
+fn token_store_metrics_are_emitted_as_events(
+    #[case] emit: fn(std::time::Instant),
+    #[case] operation: &str,
+) {
+    let ((), logs) = capture_info_logs(|| emit(std::time::Instant::now()))
+        .expect("capturing tracing logs should succeed");
 
-    assert!(logs.contains("metric.github_token_store_load_duration_ms"));
-    assert!(logs.contains("elapsed_ms="));
-    assert!(logs.contains("metric.github_token_store_load_total"));
+    assert_store_metrics_logged(&logs, operation);
 }
 
 #[test]
@@ -51,15 +64,24 @@ fn systemd_creds_encryptor_does_not_pass_token_as_an_argument() {
         .encrypt(b"gho_secret")
         .expect("token should encrypt");
 
-    assert_eq!(encrypted, b"ciphertext");
+    assert_eq!(
+        encrypted, b"ciphertext",
+        "the recorded ciphertext must be returned"
+    );
     assert!(
         runner
             .calls()
             .iter()
             .flatten()
-            .all(|arg| !arg.contains("gho_secret"))
+            .all(|arg| !arg.contains("gho_secret")),
+        "the secret must never appear in command arguments: {:?}",
+        runner.calls()
     );
-    assert_eq!(runner.stdins(), [b"gho_secret".to_vec()]);
+    assert_eq!(
+        runner.stdins(),
+        [b"gho_secret".to_vec()],
+        "the secret must be written to standard input"
+    );
 }
 
 #[test]
@@ -78,7 +100,8 @@ fn systemd_creds_encryptor_reads_input_from_stdin() {
             "--name=repovec-github-oauth-token".to_owned(),
             "-".to_owned(),
             "-".to_owned(),
-        ]]
+        ]],
+        "encrypt must bind the credential name and read stdin"
     );
 }
 
@@ -91,11 +114,18 @@ fn systemd_creds_decrypt_uses_the_credential_name_binding() {
         .decrypt(b"ciphertext")
         .expect("token should decrypt");
 
-    assert_eq!(decrypted, b"ciphertext");
-    assert!(runner.calls().iter().any(|args| {
-        args.iter()
-            .any(|arg| arg == "--name=repovec-github-oauth-token")
-    }));
+    assert_eq!(
+        decrypted, b"ciphertext",
+        "the recorded plaintext must be returned"
+    );
+    assert!(
+        runner.calls().iter().any(|args| {
+            args.iter()
+                .any(|arg| arg == "--name=repovec-github-oauth-token")
+        }),
+        "decrypt must bind the credential name: {:?}",
+        runner.calls()
+    );
 }
 
 /// Builds the `systemd-creds` failure whose stderr carries a token.
@@ -107,12 +137,23 @@ fn failing_encrypt_error() -> SystemdCredsError<Infallible> {
     }
 }
 
+/// Asserts rendered error text does not expose `secret` and marks redaction.
+fn assert_redacted(message: &str, secret: &str) {
+    assert!(
+        !message.contains(secret),
+        "the rendered error must redact {secret}: {message}"
+    );
+    assert!(
+        message.contains("[redacted]"),
+        "the rendered error must mark redaction: {message}"
+    );
+}
+
 #[test]
 fn systemd_creds_error_display_redacts_token() {
     let message = failing_encrypt_error().to_string();
 
-    assert!(!message.contains("gho_secret"));
-    assert!(message.contains("[redacted]"));
+    assert_redacted(&message, "gho_secret");
     insta::assert_snapshot!(
         message,
         @"systemd-creds encrypt failed with status Some(1): failure for [redacted]"
@@ -123,8 +164,7 @@ fn systemd_creds_error_display_redacts_token() {
 fn systemd_creds_error_debug_redacts_token() {
     let message = format!("{:?}", failing_encrypt_error());
 
-    assert!(!message.contains("gho_secret"));
-    assert!(message.contains("[redacted]"));
+    assert_redacted(&message, "gho_secret");
     insta::assert_snapshot!(
         message,
         @"CommandFailed { operation: \"encrypt\", status: Some(1), stderr: LossyStderr(\"failure for [redacted]\") }"
@@ -146,8 +186,7 @@ fn systemd_creds_error_display_redacts_github_token_prefixes(#[case] token: &str
     };
     let message = error.to_string();
 
-    assert!(!message.contains(token));
-    assert!(message.contains("[redacted]"));
+    assert_redacted(&message, token);
 }
 
 #[test]
@@ -186,5 +225,8 @@ fn atomic_writes_use_unique_temporary_files_under_concurrency() {
     .expect("encrypted credential should be readable");
     let text = String::from_utf8(contents).expect("test ciphertext should be UTF-8");
 
-    assert!((0..8).any(|index| text == format!("ciphertext-{index}")));
+    assert!(
+        (0..8).any(|index| text == format!("ciphertext-{index}")),
+        "the final file must contain one complete ciphertext: {text}"
+    );
 }

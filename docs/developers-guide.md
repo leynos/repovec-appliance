@@ -1442,11 +1442,15 @@ private.
 
 The `github_token_store` parent owns persistence and the `CredentialEncryptor`
 and `CommandRunner` traits. Its `command_runner` child implements
-`CommandRunner` for `SystemCommandRunner`. The `credential_transform` child
-builds the `systemd-creds` arguments and maps command output and failures into
-the transform result. `SystemdCredsTransform`, its fields, and
-`run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
-and decrypt implementations.
+`CommandRunner` for `SystemCommandRunner`, spawning each child in its own
+process group so a timeout or output overflow terminates descendants that would
+otherwise keep the pipes open; its private `streams` child owns the bounded
+stdout/stderr pumps, the record-derived stdout cap, and the reader-completion
+check that prevents partial output from being treated as a successful
+transform. The `credential_transform` child builds the `systemd-creds`
+arguments and maps command output and failures into the transform result.
+`SystemdCredsTransform`, its fields, and `run_systemd_creds_file_transform` are
+`pub(super)` for the parent's encrypt and decrypt implementations.
 
 These helpers were extracted before their private-item Rustdoc was added, so
 the documentation could stay beside each responsibility without pushing the
@@ -1515,20 +1519,27 @@ The proof inventory is:
   `prompt_or_reauth`).
 - The proof does not cover HTTP, TLS, cryptography, filesystem durability,
   journald delivery, or the Rust kernel's arithmetic beyond the tested
-  checked-addition bridge. The production kernel is exercised against a
-  separate model over generated histories in
-  `repovec_core::github_oauth::lifecycle::trace_model`.
+  checked-addition bridge. The Verus model carries only wall-clock deadline
+  evidence, so monotonic elapsed-time expiry is outside the modelled scope; the
+  executable kernel and the separate model over generated histories in
+  `repovec_core::github_oauth::lifecycle::trace_model` apply both bounds.
 
-Run `make install-verus` once, then `make verus`. The Verus archive does not
-bundle a solver, so `make install-z3` creates the pinned `z3-solver` 4.16.0
-environment and `make verus` points `VERUS_Z3_PATH` at it. The proof command is
-kept out of `make test`, `make lint`, and `make all`; run it as its own gate
-and record the reported verification counts. A missing solver or a skipped run
-is not a pass. The `verus` and `install-verus` recipes validate the pinned
-`tools/rust-prover-tools/REF` before running, so an unpinned source fails
-closed; the check is deferred to those recipes rather than evaluated at parse
-time, so an unrelated target never fails because the ref file is missing or the
-Makefile is invoked from another directory.
+Run `make install-verus` once, then `make verus`. Both `make install-verus` and
+`make install-z3` use `uv`; the solver environment is recreated with
+`uv venv --clear --python 3.13` so a repeated install succeeds. The Verus
+archive does not bundle a solver, so `make install-z3` creates the pinned
+`z3-solver` 4.16.0 environment and `make verus` points `VERUS_Z3_PATH` at it.
+The proof command is kept out of `make test`, `make lint`, and `make all`; run
+it as its own gate and record the reported verification counts. A missing
+solver or a skipped run is not a pass. The `verus` and `install-verus` recipes
+validate the pinned `tools/rust-prover-tools/REF` before running, so an
+unpinned source fails closed; the check is deferred to those recipes rather
+than evaluated at parse time, so an unrelated target never fails because the
+ref file is missing or the Makefile is invoked from another directory.
+`make verus` and `make install-verus` create a `.verus/` and `.uv-tools/` cache
+below the repository root; neither is tracked by Git, and a stale `.verus/`
+cache can be removed with `rm -rf .verus` when a proof run reports an
+inconsistent toolchain.
 
 `crates/repovecd/examples/token-lifecycle-test.rs` is the local demonstrator
 for this lifecycle. It runs the real operation and encrypted store over
@@ -1539,6 +1550,23 @@ under `systemd-run --user` lands them in the journal;
 `--scenario corrupt-recovery` preserves a corrupt record and runs one explicit
 recovery login. It is a diagnostics example, not a supported administration
 command, so do not build operational tooling on it.
+
+The example needs the development build standard (see "Development build
+standard") and the pinned toolchain from `rust-toolchain.toml`; the store it
+writes is a temporary directory it creates and removes. Run the journal smoke
+and capture the unit's output:
+
+```sh
+systemd-run --user --unit=repovec-token-lifecycle-proof --property=StandardError=journal \
+  cargo run -p repovecd --example token-lifecycle-test -- --scenario journal
+journalctl --user -u repovec-token-lifecycle-proof -o cat
+```
+
+Run the corrupt-recovery scenario directly; it does not need the journal:
+
+```sh
+cargo run -p repovecd --example token-lifecycle-test -- --scenario corrupt-recovery
+```
 
 ### 7.2 The lifecycle operation and its ports
 
@@ -1554,7 +1582,10 @@ rejection.
 - `CredentialHttp` performs one refresh or one identity request per call, each
   with the caller's step timeout. A terminal refresh rejection is an outcome; a
   transport or protocol uncertainty is `HttpError::Uncertain` and retires the
-  pair.
+  pair, because GitHub rotates the refresh credential once an exchange
+  succeeds. A missing `REPOVEC_GITHUB_CLIENT_ID` is a configuration failure
+  that leaves the stored record unchanged, so a refreshable expired record can
+  be retried after the operator supplies the client identifier.
 - `WallClock`, `GenerationSource`, `MonotonicClock`, `Sleeper`, and
   `Cancellation` are injected. Production adapters live beside the operation;
   tests supply fixed values.
@@ -1621,13 +1652,13 @@ every package. `make lint` runs Clippy with
 `--workspace --all-targets --all-features` and `-D warnings`, so test and
 benchmark code is covered as well as production code.
 
-The same `clippy.toml` sets `allow-expect-in-tests` and `allow-panic-in-tests`
-for assertion diagnostics, but neither exception is recognized on an rstest
-`#[fixture]` function. A test module that takes a fallible `Result` fixture and
-asserts within the test body needs one module-scoped
-`#![expect(clippy::panic_in_result_fn, reason = "...")]`; the credential-store
-tests demonstrate the form. Do not scatter per-function `#[allow]` attributes
-for it.
+The same `clippy.toml` sets `allow-expect-in-tests` for assertion diagnostics,
+but that exception is not recognized on an rstest `#[fixture]` function or a
+shared test helper. Fixtures and helpers must return `Result` and propagate
+setup failures. Where a fallible `Result`-returning test or helper must still
+assert on an observable outcome, attach a justified item-scoped
+`#[expect(clippy::panic_in_result_fn, reason = "...")]` to that item only; do
+not use a module-scoped `#![expect(...)]` or a blanket allowance.
 
 Process arguments are outside this policy. `std::env::args` and
 `std::env::args_os` remain available at executable entry points.

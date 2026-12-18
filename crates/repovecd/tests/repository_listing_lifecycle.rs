@@ -6,213 +6,92 @@
 
 #[path = "common/listing_composition.rs"]
 mod listing_composition;
+#[path = "common/listing_lifecycle_fixtures.rs"]
+mod listing_lifecycle_fixtures;
 #[path = "common/listing_observation.rs"]
 mod listing_observation;
 
-use std::{error::Error, io, time::Duration};
-
-use camino::{Utf8Path, Utf8PathBuf};
-use listing_composition::{EncryptedUserTokens, ReversibleEncryptor, store_user_token};
-use listing_observation::observe;
-use repovec_core::github_oauth::{
-    AccessToken,
-    ClientId,
-    IssuedCredential,
-    lifecycle::{
-        CredentialGeneration,
-        CredentialLifetime,
-        CredentialMetadata,
-        CredentialStatus,
-        ReadyCredential,
-        RefreshToken,
-        UnixSeconds,
-        WallClock,
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
+
+use listing_composition::{
+    ReversibleEncryptor,
+    SourceWiring,
+    store_user_token,
+    user_tokens,
+    user_tokens_with_encryptor,
+};
+use listing_lifecycle_fixtures::{
+    assert_refresh_then_listing,
+    read_credential_bytes,
+    store_expired_refreshable_token,
+    store_expired_unrefreshable_token,
+    store_root,
+};
+use listing_observation::observe;
+use repovec_core::github_oauth::ClientId;
 use repovec_test_helpers::{
-    recording_http::{RecordedRequest, RecordingServer, ScriptedResponse},
+    recording_http::{RecordingServer, ScriptedResponse},
     repository_listing_wire::{Repository, USER_TOKEN, bare_page, repository_json},
 };
 use repovecd::{
-    github_device_flow::TokenStore,
     github_oauth_client::DeviceFlowEndpoints,
     github_repository_client::GitHubApiEndpoint,
-    github_token_lifecycle::{
-        CredentialSession,
-        LoadedCredential,
-        SystemWallClock,
-        WitnessRegistry,
-    },
-    github_token_store::EncryptedGitHubTokenStore,
+    github_token_lifecycle::{CredentialSession, LoadedCredential, WitnessRegistry},
+    github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore},
     repository_listing_command::{ListingMode, RunStatus},
 };
 
-/// Access lifetime used by the expired fixtures; short enough that an
-/// issuance time two minutes in the past is already past the deadline.
-const EXPIRED_ACCESS_LIFETIME: Duration = Duration::from_secs(60);
-/// Refresh lifetime used by the expired refreshable fixture; long enough that
-/// the refresh credential outlives the access credential it accompanies.
-const TEST_REFRESH_LIFETIME: Duration = Duration::from_secs(600);
-
-/// Commits an expired credential that still carries a refresh credential.
-///
-/// # Errors
-///
-/// Returns the store, lease, or clock failure that prevented the commit.
-pub fn store_expired_refreshable_token(
-    root: &Utf8Path,
-    secret: &str,
-) -> Result<(), Box<dyn Error>> {
-    store_expired(root, secret, ExpiredFixture::refreshable())
+/// A reversible encryptor that counts how often the composition encrypts or
+/// decrypts the stored record.
+#[derive(Clone, Debug)]
+struct CountingEncryptor {
+    /// Encrypt attempts observed so far.
+    encrypts: Arc<AtomicUsize>,
+    /// Decrypt attempts observed so far.
+    decrypts: Arc<AtomicUsize>,
 }
 
-/// Commits an expired credential with no refresh capability.
-///
-/// # Errors
-///
-/// Returns the store, lease, or clock failure that prevented the commit.
-pub fn store_expired_unrefreshable_token(
-    root: &Utf8Path,
-    secret: &str,
-) -> Result<(), Box<dyn Error>> {
-    store_expired(root, secret, ExpiredFixture::unrefreshable())
-}
-
-/// The distinguishing values of the two expired-credential fixtures.
-#[derive(Clone, Copy)]
-struct ExpiredFixture {
-    /// Generation the fixture commits.
-    generation: u128,
-    /// Refresh lifetime, or `None` when the credential cannot refresh.
-    refresh_lifetime: Option<Duration>,
-    /// Refresh secret, or `None` when the credential cannot refresh.
-    refresh_secret: Option<&'static str>,
-}
-
-impl ExpiredFixture {
-    /// A fixture whose credential can still refresh.
-    const fn refreshable() -> Self {
+impl CountingEncryptor {
+    /// Creates a counting encryptor with fresh counters.
+    fn new() -> Self {
         Self {
-            generation: 2,
-            refresh_lifetime: Some(TEST_REFRESH_LIFETIME),
-            refresh_secret: Some("ghr_old"),
+            encrypts: Arc::new(AtomicUsize::new(0)),
+            decrypts: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    /// A fixture whose credential cannot refresh.
-    const fn unrefreshable() -> Self {
-        Self {
-            generation: 3,
-            refresh_lifetime: None,
-            refresh_secret: None,
-        }
-    }
+    /// Returns the number of encrypt attempts observed.
+    #[must_use]
+    fn encrypts(&self) -> usize { self.encrypts.load(Ordering::SeqCst) }
 
-    /// Builds the fixture's issued credential.
-    fn credential(&self, secret: &str) -> IssuedCredential {
-        IssuedCredential {
-            access_token: AccessToken::new(secret, ["repo"]),
-            refresh_token: self.refresh_secret.map(RefreshToken::new),
-            lifetime: self.lifetime(),
-        }
-    }
-
-    /// Returns the fixture's advertised lifetimes.
-    const fn lifetime(&self) -> CredentialLifetime {
-        CredentialLifetime {
-            access: Some(EXPIRED_ACCESS_LIFETIME),
-            refresh: self.refresh_lifetime,
-        }
-    }
+    /// Returns the number of decrypt attempts observed.
+    #[must_use]
+    fn decrypts(&self) -> usize { self.decrypts.load(Ordering::SeqCst) }
 }
 
-/// Commits one expired fixture and its matching metadata.
-///
-/// # Errors
-///
-/// Returns the store, lease, or clock failure that prevented the commit.
-fn store_expired(
-    root: &Utf8Path,
-    secret: &str,
-    fixture: ExpiredFixture,
-) -> Result<(), Box<dyn Error>> {
-    let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
-    let now = SystemWallClock.now()?;
-    let issued_at = UnixSeconds::new(now.get().saturating_sub(120));
-    let lifetime = fixture.lifetime();
-    let metadata = CredentialMetadata::new(
-        CredentialGeneration::from_u128(fixture.generation),
-        issued_at,
-        lifetime,
-        fixture.refresh_secret.is_some(),
-    );
-    let lease = store.acquire_lease()?;
-    lease.store(&ReadyCredential {
-        credential: fixture.credential(secret),
-        metadata,
-    })?;
-    Ok(())
-}
+impl CredentialEncryptor for CountingEncryptor {
+    type Error = io::Error;
 
-/// Builds a temporary store root.
-fn store_root() -> (tempfile::TempDir, Utf8PathBuf) {
-    let directory = match tempfile::tempdir() {
-        Ok(directory) => directory,
-        Err(error) => panic!("a temporary directory should be created: {error}"),
-    };
-    let root = match Utf8PathBuf::from_path_buf(directory.path().to_path_buf()) {
-        Ok(root) => root,
-        Err(path) => panic!("the temporary path should be UTF-8: {}", path.display()),
-    };
-    (directory, root)
-}
+    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+        self.encrypts.fetch_add(1, Ordering::SeqCst);
+        ReversibleEncryptor.encrypt(plaintext)
+    }
 
-/// Asserts the refresh and listing requests the fixture recorded.
-fn assert_refresh_then_listing(requests: &[RecordedRequest]) {
-    assert_eq!(
-        requests.len(),
-        2,
-        "one refresh and one listing request should be sent"
-    );
-    let Some(refresh) = requests.first() else {
-        panic!("the refresh request should be first");
-    };
-    assert_eq!(
-        refresh.path(),
-        "/oauth",
-        "the refresh must use the token endpoint"
-    );
-    let body = refresh.body_text();
-    assert!(
-        body.contains("grant_type=refresh_token"),
-        "the refresh request must name its grant type: {body}"
-    );
-    assert!(
-        body.contains("refresh_token=ghr_old"),
-        "the refresh request must present the stored refresh credential"
-    );
-    assert!(
-        !body.contains("client_secret"),
-        "a device-flow refresh must not send a client secret"
-    );
-    let Some(listing) = requests.get(1) else {
-        panic!("the listing request should be second");
-    };
-    assert_eq!(
-        listing.path(),
-        "/user/repos",
-        "the listing must page the documented endpoint"
-    );
-    assert_eq!(
-        listing.header("authorization"),
-        Some("Bearer gho_new"),
-        "the listing must present the replacement access token"
-    );
+    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+        self.decrypts.fetch_add(1, Ordering::SeqCst);
+        ReversibleEncryptor.decrypt(ciphertext)
+    }
 }
 
 #[test]
 fn an_expired_stored_credential_is_refreshed_before_listing() {
-    let (_directory, root) = store_root();
+    let (_directory, root) = store_root().expect("the temporary store root should be created");
     store_expired_refreshable_token(&root, "gho_old").expect("the expired token should be stored");
     let server = RecordingServer::start(vec![
         ScriptedResponse::new(200).with_body(
@@ -227,15 +106,20 @@ fn an_expired_stored_credential_is_refreshed_before_listing() {
     .expect("the scripted server should start");
     let origin = server.origin();
     let witnesses = WitnessRegistry::new();
-    let source = EncryptedUserTokens::new(
+    let source = user_tokens(
         &witnesses,
-        Some(ClientId::new("client")),
-        Some(DeviceFlowEndpoints::new(
-            format!("{origin}/device"),
-            format!("{origin}/oauth"),
-        )),
-        Some(GitHubApiEndpoint::new(origin.clone()).expect("a loopback origin should be accepted")),
-    );
+        SourceWiring {
+            client_id: Some(ClientId::new("client")),
+            oauth: Some(DeviceFlowEndpoints::new(
+                format!("{origin}/device"),
+                format!("{origin}/oauth"),
+            )),
+            identity: Some(
+                GitHubApiEndpoint::new(origin).expect("a loopback origin should be accepted"),
+            ),
+        },
+    )
+    .expect("the test source should build");
     let mut stdin = io::empty();
 
     let observed = observe(
@@ -255,14 +139,15 @@ fn an_expired_stored_credential_is_refreshed_before_listing() {
 
 #[test]
 fn a_401_during_listing_retires_the_generation_used() {
-    let (_directory, root) = store_root();
+    let (_directory, root) = store_root().expect("the temporary store root should be created");
     let witnesses = WitnessRegistry::new();
     store_user_token(&root, USER_TOKEN, &witnesses).expect("the token should be stored");
     let server = RecordingServer::start(vec![
         ScriptedResponse::new(401).with_body(r#"{"message":"Bad credentials"}"#),
     ])
     .expect("the scripted server should start");
-    let source = EncryptedUserTokens::new(&witnesses, None, None, None);
+    let source =
+        user_tokens(&witnesses, SourceWiring::default()).expect("the test source should build");
     let mut stdin = io::empty();
 
     let observed = observe(
@@ -286,7 +171,7 @@ fn a_401_during_listing_retires_the_generation_used() {
     match loaded {
         LoadedCredential::Versioned { status, .. } => assert_eq!(
             status,
-            CredentialStatus::NeedsDeviceFlow,
+            repovec_core::github_oauth::lifecycle::CredentialStatus::NeedsDeviceFlow,
             "a rejected generation must be retired"
         ),
         other => panic!("the record should stay versioned, got {other:?}"),
@@ -294,13 +179,78 @@ fn a_401_during_listing_retires_the_generation_used() {
 }
 
 #[test]
+fn an_uncertain_identity_check_leaves_the_record_ready_and_retires_nothing() {
+    let (_directory, root) = store_root().expect("the temporary store root should be created");
+    // Store the credential without an in-process witness so the next run must
+    // validate it against the real `/user` endpoint.
+    let stored =
+        listing_lifecycle_fixtures::store_user_credential_without_witness(&root, USER_TOKEN)
+            .expect("the token should be stored");
+    let server = RecordingServer::start(vec![
+        ScriptedResponse::new(500).with_body(r#"{"message":"boom"}"#),
+    ])
+    .expect("the scripted server should start");
+    let origin = server.origin();
+    let witnesses = WitnessRegistry::new();
+    let source = user_tokens(
+        &witnesses,
+        SourceWiring {
+            identity: Some(
+                GitHubApiEndpoint::new(origin).expect("a loopback origin should be accepted"),
+            ),
+            ..SourceWiring::default()
+        },
+    )
+    .expect("the test source should build");
+    let mut stdin = io::empty();
+
+    let observed = observe(
+        &server,
+        ListingMode::UserStore { root: root.clone() },
+        &mut stdin,
+        &source,
+    )
+    .expect("the composition fixture should run");
+
+    observed.assert_refused(RunStatus::CredentialFailure, "retry later");
+    let user_checks = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path() == "/user")
+        .count();
+    assert_eq!(
+        user_checks, 1,
+        "an unwitnessed credential must be validated exactly once against /user"
+    );
+    let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
+        .expect("the token store should open");
+    let lease = store.acquire_lease().expect("the lease should be free");
+    let loaded = lease.load().expect("the record should load");
+    match loaded {
+        LoadedCredential::Versioned { status, .. } => assert_eq!(
+            status,
+            repovec_core::github_oauth::lifecycle::CredentialStatus::Ready,
+            "an uncertain identity check must not retire or change the record"
+        ),
+        other => panic!("the record should stay versioned, got {other:?}"),
+    }
+    let after =
+        read_credential_bytes(&root).expect("the encrypted credential file should be readable");
+    assert_eq!(
+        after, stored,
+        "an uncertain identity check must leave the encrypted record unchanged"
+    );
+}
+
+#[test]
 fn a_store_needing_reauthentication_fails_without_a_request() {
-    let (_directory, root) = store_root();
+    let (_directory, root) = store_root().expect("the temporary store root should be created");
     store_expired_unrefreshable_token(&root, "gho_old")
         .expect("the expired token should be stored");
     let server = RecordingServer::start(Vec::new()).expect("the scripted server should start");
     let witnesses = WitnessRegistry::new();
-    let source = EncryptedUserTokens::new(&witnesses, None, None, None);
+    let source =
+        user_tokens(&witnesses, SourceWiring::default()).expect("the test source should build");
     let mut stdin = io::empty();
 
     let observed = observe(
@@ -321,9 +271,11 @@ fn a_store_needing_reauthentication_fails_without_a_request() {
 
 #[test]
 fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write() {
-    let (_directory, root) = store_root();
+    let (_directory, root) = store_root().expect("the temporary store root should be created");
     let witnesses = WitnessRegistry::new();
     store_user_token(&root, USER_TOKEN, &witnesses).expect("the token should be stored");
+    let before =
+        read_credential_bytes(&root).expect("the encrypted credential file should be readable");
     let server = RecordingServer::start(vec![ScriptedResponse::new(200).with_body(bare_page(&[
         repository_json(Repository {
             id: 1,
@@ -333,16 +285,20 @@ fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write() {
     ]))])
     .expect("the scripted server should start");
     let origin = server.origin();
-    let source = EncryptedUserTokens::new(
+    let encryptor = CountingEncryptor::new();
+    let source = user_tokens_with_encryptor(
         &witnesses,
-        None,
-        // An OAuth endpoint that would fail if a refresh were attempted.
-        Some(DeviceFlowEndpoints::new(
-            format!("{origin}/device"),
-            format!("{origin}/oauth"),
-        )),
-        None,
-    );
+        SourceWiring {
+            // An OAuth endpoint that would fail if a refresh were attempted.
+            oauth: Some(DeviceFlowEndpoints::new(
+                format!("{origin}/device"),
+                format!("{origin}/oauth"),
+            )),
+            ..SourceWiring::default()
+        },
+        encryptor.clone(),
+    )
+    .expect("the test source should build");
     let mut stdin = io::empty();
 
     let observed = observe(
@@ -368,16 +324,20 @@ fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write() {
         "/user/repos",
         "the only request must be the listing traversal"
     );
-    let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
-        .expect("the token store should open");
-    let lease = store.acquire_lease().expect("the lease should be free");
-    let loaded = lease.load().expect("the record should load");
-    match loaded {
-        LoadedCredential::Versioned { status, .. } => assert_eq!(
-            status,
-            CredentialStatus::Ready,
-            "a successful listing must not change the stored status"
-        ),
-        other => panic!("the record should stay versioned, got {other:?}"),
-    }
+    let after =
+        read_credential_bytes(&root).expect("the encrypted credential file should be readable");
+    assert_eq!(
+        after, before,
+        "a witnessed release must leave the encrypted record byte-for-byte unchanged"
+    );
+    assert_eq!(
+        encryptor.decrypts(),
+        1,
+        "a witnessed release must decrypt the stored record once"
+    );
+    assert_eq!(
+        encryptor.encrypts(),
+        0,
+        "a witnessed release must not write the credential store"
+    );
 }

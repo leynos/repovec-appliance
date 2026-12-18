@@ -28,7 +28,8 @@ impl DeviceFlowEndpoints {
     ///
     /// assert_eq!(
     ///     endpoints.token_url(),
-    ///     "https://github.com/login/oauth/access_token"
+    ///     "https://github.com/login/oauth/access_token",
+    ///     "the token URL is preserved exactly"
     /// );
     /// ```
     #[must_use]
@@ -49,6 +50,7 @@ impl DeviceFlowEndpoints {
     /// assert_eq!(
     ///     DeviceFlowEndpoints::github().device_code_url(),
     ///     "https://github.com/login/device/code",
+    ///     "the production device-code URL is GitHub's endpoint"
     /// );
     /// ```
     #[must_use]

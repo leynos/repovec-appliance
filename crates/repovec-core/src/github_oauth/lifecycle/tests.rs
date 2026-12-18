@@ -365,8 +365,12 @@ fn a_rejection_retires_only_the_generation_it_names(
     assert_eq!(
         decide_rejection(Some(identity), CredentialGeneration::from_u128(1)),
         expected,
-        "a report naming generation 1 against stored generation {stored} should decide \
-         {expected:?}"
+        concat!(
+            "a report naming generation 1 against stored generation {} ",
+            "should decide {:?}",
+        ),
+        stored,
+        expected
     );
 }
 

@@ -8,6 +8,7 @@ use super::{
         failure::{ConfigurationError, LifecycleFailure},
         session::{CommittedCredential, CredentialSession},
     },
+    Recovery,
     Retirement,
 };
 use crate::github_device_flow::DeviceFlowRunError;
@@ -62,6 +63,29 @@ where
             metadata: retired.metadata.clone(),
         })
         .map_err(LifecycleFailure::Storage)
+}
+
+/// Retires the pair, or announces the requirement when nothing is stored.
+///
+/// A record with no retirement still names a generation when it is durably
+/// unreleasable (for example `NeedsDeviceFlow`); the journal still records
+/// why the run could not release it.
+pub(super) fn require_reauthentication<StoreError, OAuthError>(
+    session: &impl CredentialSession<Error = StoreError>,
+    recovery: &Recovery,
+    reason: &'static str,
+) -> Result<(), LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
+    if recovery.retirement.is_none() {
+        if let Some(generation) = recovery.generation {
+            events::reauthentication_required(generation, reason);
+        }
+        return Ok(());
+    }
+    retire(session, recovery.retirement.as_ref(), reason)
 }
 
 /// Commits a status-only change that keeps the stored pair.

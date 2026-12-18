@@ -16,6 +16,7 @@ use repovec_core::github_oauth::{
         TimeEvidence,
         UnixSeconds,
         decide_publication,
+        prompt_or_reauth,
     },
 };
 
@@ -67,6 +68,14 @@ struct RefreshSetup {
     client_id: ClientId,
 }
 
+/// Why a loaded candidate cannot start a refresh exchange.
+enum RefreshBlocker {
+    /// The pair needs recovery through the core-selected decision.
+    Recovery(Box<Recovery>),
+    /// Local configuration is incomplete and the pair stays intact.
+    Configuration(ConfigurationError),
+}
+
 /// Everything the refresh outcome needs to select its next step.
 struct RefreshContext {
     /// The exchange outcome.
@@ -100,15 +109,18 @@ where
     {
         let setup = match self.refresh_setup(candidate) {
             Ok(setup) => setup,
-            Err(recovery) => return self.recover(session, &recovery),
+            Err(RefreshBlocker::Recovery(recovery)) => {
+                let decision = prompt_or_reauth(self.mode.prompting());
+                return self.recover(session, &recovery, decision);
+            }
+            Err(RefreshBlocker::Configuration(error)) => {
+                return Err(LifecycleFailure::Configuration(error));
+            }
         };
         check_cancel(self.runtime.cancellation)?;
-        if let Err(error) = commit_status(session, CredentialStatus::Refreshing, &setup.retirement)
-        {
-            events::refresh_failed(setup.generation, "intent_commit_failed");
-            return Err(error);
-        }
-        events::refresh_started(setup.generation);
+        // Prepare every local input before durably recording the refresh
+        // intent: a budget, clock, or generation failure must leave the record
+        // `Ready`, not stranded behind an intent for a request never sent.
         let timeout = self
             .budget
             .step_limit(self.limits.refresh)
@@ -124,6 +136,12 @@ where
                 .map_err(|error| {
                     LifecycleFailure::Configuration(ConfigurationError::Generation(error))
                 })?;
+        if let Err(error) = commit_status(session, CredentialStatus::Refreshing, &setup.retirement)
+        {
+            events::refresh_failed(setup.generation, "intent_commit_failed");
+            return Err(error);
+        }
+        events::refresh_started(setup.generation);
         let outcome = self
             .runtime
             .http
@@ -141,21 +159,21 @@ where
 
     /// Returns the refresh inputs, or the recovery action when refresh is
     /// impossible.
-    fn refresh_setup(&self, candidate: &Candidate) -> Result<RefreshSetup, Box<Recovery>> {
+    fn refresh_setup(&self, candidate: &Candidate) -> Result<RefreshSetup, RefreshBlocker> {
         let generation = candidate.metadata.generation;
         let retirement = candidate.retirement();
         let Some(refresh_token) = candidate.credential.refresh_token.clone() else {
-            return Err(Box::new(Recovery {
+            return Err(RefreshBlocker::Recovery(Box::new(Recovery {
                 retirement: Some(retirement),
                 generation: Some(generation),
-            }));
+            })));
         };
         let Some(client_id) = self.request.client_id.clone() else {
-            // No configured OAuth client means a refresh is impossible; treat
-            // the credential as unrecoverable without a fresh authorization.
-            return Err(Box::new(Recovery {
-                retirement: Some(retirement),
-                generation: Some(generation),
+            // A missing OAuth client is local configuration, not evidence the
+            // refresh credential is unusable. Report it without committing an
+            // intent or retiring the pair, so a corrected retry can refresh.
+            return Err(RefreshBlocker::Configuration(ConfigurationError::Request {
+                reason: "GitHub OAuth client identifier is not configured",
             }));
         };
         Ok(RefreshSetup {
@@ -187,17 +205,26 @@ where
             ),
             Ok(RefreshOutcome::Rejected) => {
                 events::refresh_failed(context.generation, "refresh_rejected");
+                let decision = prompt_or_reauth(self.mode.prompting());
                 self.recover(
                     session,
                     &Recovery {
                         retirement: Some(context.retirement),
                         generation: Some(context.generation),
                     },
+                    decision,
                 )
             }
-            Err(HttpError::Configuration { reason }) => Err(LifecycleFailure::Configuration(
-                ConfigurationError::Request { reason },
-            )),
+            Err(HttpError::Configuration { reason }) => {
+                // The port contract promises a configuration rejection happens
+                // before any exchange, so the pair is still refreshable. Clear
+                // the intent before reporting the configuration failure.
+                events::refresh_failed(context.generation, "configuration");
+                commit_status(session, CredentialStatus::Ready, &context.retirement)?;
+                Err(LifecycleFailure::Configuration(
+                    ConfigurationError::Request { reason },
+                ))
+            }
             Err(HttpError::Uncertain) => {
                 events::refresh_failed(context.generation, "refresh_uncertain");
                 retire(session, Some(&context.retirement), "refresh_uncertain")?;

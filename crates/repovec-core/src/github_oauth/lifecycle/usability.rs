@@ -41,6 +41,7 @@ impl CredentialMetadata {
     /// assert_eq!(
     ///     metadata.check_clock(TimeEvidence::at(UnixSeconds::new(99))),
     ///     Err(LifecycleError::ClockInconsistent),
+    ///     "the usability predicate must report the documented result",
     /// );
     /// ```
     pub fn check_clock(&self, time: TimeEvidence) -> Result<(), LifecycleError> {
@@ -89,6 +90,7 @@ impl CredentialMetadata {
     /// assert_eq!(
     ///     metadata.access_usable(TimeEvidence::at(UnixSeconds::new(110))),
     ///     Ok(false),
+    ///     "the usability predicate must report the documented result",
     /// );
     /// ```
     pub fn access_usable(&self, time: TimeEvidence) -> Result<bool, LifecycleError> {
@@ -127,6 +129,7 @@ impl CredentialMetadata {
     /// assert_eq!(
     ///     metadata.refresh_usable(TimeEvidence::at(UnixSeconds::new(100))),
     ///     Ok(false),
+    ///     "the usability predicate must report the documented result",
     /// );
     /// ```
     pub fn refresh_usable(&self, time: TimeEvidence) -> Result<bool, LifecycleError> {
@@ -174,6 +177,7 @@ impl CredentialMetadata {
     /// assert_eq!(
     ///     metadata.any_lifetime_reached(TimeEvidence::at(UnixSeconds::new(110))),
     ///     Ok(true),
+    ///     "the usability predicate must report the documented result",
     /// );
     /// ```
     pub fn any_lifetime_reached(&self, time: TimeEvidence) -> Result<bool, LifecycleError> {

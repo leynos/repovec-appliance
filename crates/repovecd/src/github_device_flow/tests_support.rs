@@ -44,6 +44,7 @@ pub(super) struct FakeApi {
     request_error: Option<FakeApiError>,
     poll_error: Option<FakeApiError>,
     device_code_requests: Cell<u32>,
+    poll_requests: Cell<u32>,
 }
 
 impl FakeApi {
@@ -55,11 +56,15 @@ impl FakeApi {
             request_error: None,
             poll_error: None,
             device_code_requests: Cell::new(0),
+            poll_requests: Cell::new(0),
         }
     }
 
     /// Returns how many device-code requests this fake has received.
     pub(super) fn device_code_requests(&self) -> u32 { self.device_code_requests.get() }
+
+    /// Returns how many token-poll requests this fake has received.
+    pub(super) fn poll_requests(&self) -> u32 { self.poll_requests.get() }
 
     pub(super) fn with_expires_in(mut self, expires_in: Duration) -> Self {
         self.expires_in = expires_in;
@@ -115,6 +120,8 @@ impl DeviceFlowApi for FakeApi {
         _authorization: &DeviceAuthorization,
         _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
+        self.poll_requests
+            .set(self.poll_requests.get().saturating_add(1));
         if let Some(events) = &self.events {
             events.borrow_mut().push("poll");
         }

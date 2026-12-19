@@ -25,7 +25,7 @@ use thiserror::Error;
 /// assert_eq!(
 ///     LoadedCredential::Missing,
 ///     LoadedCredential::Missing,
-///     "the documented session value must match"
+///     "a missing record must equal the Missing variant"
 /// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,7 +82,7 @@ pub enum LoadedCredential {
 /// assert_eq!(
 ///     committed.status,
 ///     CredentialStatus::Ready,
-///     "the documented session value must match"
+///     "the committed record must carry the documented Ready status"
 /// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,7 +123,7 @@ pub struct CommittedCredential {
 /// assert_eq!(
 ///     EmptySession.load().expect("the empty session always loads"),
 ///     LoadedCredential::Missing,
-///     "the documented session value must match",
+///     "an empty session must load as Missing",
 /// );
 /// ```
 pub trait CredentialSession {
@@ -162,7 +162,7 @@ pub trait CredentialSession {
 /// assert_eq!(
 ///     RefreshOutcome::Rejected,
 ///     RefreshOutcome::Rejected,
-///     "the documented session value must match"
+///     "a rejected refresh must equal the Rejected variant"
 /// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,7 +183,7 @@ pub enum RefreshOutcome {
 /// assert_eq!(
 ///     ValidationOutcome::Accepted,
 ///     ValidationOutcome::Accepted,
-///     "the documented session value must match"
+///     "an accepted validation must equal the Accepted variant"
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -207,7 +207,7 @@ pub enum ValidationOutcome {
 ///     }
 ///     .to_string(),
 ///     "the GitHub request configuration was rejected: bad client",
-///     "the documented session value must match",
+///     "a configuration failure must display its reason",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -262,7 +262,7 @@ pub enum HttpError {
 /// assert_eq!(
 ///     Offline.validate(&AccessToken::new("gho", ["repo"]), Duration::from_secs(1)),
 ///     Err(HttpError::Uncertain),
-///     "the documented session value must match",
+///     "an offline validation must surface the uncertain outcome",
 /// );
 /// ```
 pub trait CredentialHttp {
@@ -301,7 +301,7 @@ pub trait CredentialHttp {
 ///
 /// assert!(
 ///     !NeverCancelled.is_cancelled(),
-///     "the documented session value must match"
+///     "the never-cancelled source must report no cancellation"
 /// );
 /// ```
 pub trait Cancellation {

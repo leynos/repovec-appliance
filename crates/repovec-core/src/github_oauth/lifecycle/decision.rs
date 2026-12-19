@@ -23,7 +23,7 @@ use super::{CredentialGeneration, CredentialMetadata, TimeEvidence};
 /// assert_eq!(
 ///     CredentialStatus::Ready,
 ///     CredentialStatus::Ready,
-///     "must match"
+///     "a stored Ready status must compare equal to Ready"
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +43,7 @@ pub enum CredentialStatus {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::Witness;
 ///
-/// assert_eq!(Witness::Witnessed, Witness::Witnessed, "witness must match");
+/// assert_eq!(Witness::Witnessed, Witness::Witnessed, "expected Witnessed");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Witness {
@@ -60,7 +60,11 @@ pub enum Witness {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::Prompting;
 ///
-/// assert_eq!(Prompting::Interactive, Prompting::Interactive, "must match");
+/// assert_eq!(
+///     Prompting::Interactive,
+///     Prompting::Interactive,
+///     "an interactive invocation must compare equal to Interactive"
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Prompting {
@@ -80,7 +84,7 @@ pub enum Prompting {
 /// assert_eq!(
 ///     ValidationEvidence::Rejected,
 ///     ValidationEvidence::Rejected,
-///     "the value must match"
+///     "a rejected validation must equal the Rejected variant"
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,10 +118,11 @@ pub enum ValidationEvidence {
 ///     prompting: Prompting::NonInteractive,
 /// };
 ///
+/// let prompting = observation.prompting;
 /// assert_eq!(
-///     observation.prompting,
+///     prompting,
 ///     Prompting::NonInteractive,
-///     "must match"
+///     "observation keeps prompting mode"
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,7 +146,7 @@ pub struct LifecycleObservation {
 ///
 /// assert!(
 ///     !matches!(state, LifecycleState::Ready { .. }),
-///     "the documented lifecycle decision or state must match"
+///     "an Empty state must not match the Ready variant"
 /// );
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -172,7 +177,7 @@ impl LifecycleState {
     /// assert_eq!(
     ///     LifecycleState::from_status(CredentialStatus::NeedsDeviceFlow, None),
     ///     Some(LifecycleState::NeedsDeviceFlow),
-    ///     "the documented lifecycle decision or state must match",
+    ///     "a NeedsDeviceFlow status must map to the NeedsDeviceFlow state",
     /// );
     /// ```
     #[must_use]
@@ -204,7 +209,8 @@ impl LifecycleState {
 /// ```
 /// use repovec_core::github_oauth::lifecycle::LifecycleDecision;
 ///
-/// assert_eq!(LifecycleDecision::Use, LifecycleDecision::Use, "must match");
+/// let decision = LifecycleDecision::Use;
+/// assert_eq!(decision, LifecycleDecision::Use, "the decision stays Use");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LifecycleDecision {
@@ -234,7 +240,7 @@ pub enum LifecycleDecision {
 /// assert_eq!(
 ///     LifecycleError::ClockInconsistent.to_string(),
 ///     "the wall clock precedes recorded credential evidence",
-///     "the documented lifecycle decision or state must match",
+///     "a clock-inconsistent error must display its documented message",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -263,10 +269,7 @@ pub enum LifecycleError {
 ///
 /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(1));
 ///
-/// assert!(
-///     identity.is_ready(),
-///     "the documented lifecycle decision or state must match"
-/// );
+/// assert!(identity.is_ready(), "a Ready identity must report ready");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StoredIdentity {
@@ -296,7 +299,7 @@ impl StoredIdentity {
     /// assert_eq!(
     ///     identity.generation(),
     ///     CredentialGeneration::from_u128(2),
-    ///     "the documented lifecycle decision or state must match"
+    ///     "the stored identity must retain its generation"
     /// );
     /// ```
     #[must_use]
@@ -323,7 +326,7 @@ impl StoredIdentity {
     /// assert_eq!(
     ///     identity.status(),
     ///     CredentialStatus::NeedsDeviceFlow,
-    ///     "the value must match"
+    ///     "the stored identity must return its recorded status"
     /// );
     /// ```
     #[must_use]
@@ -345,7 +348,7 @@ impl StoredIdentity {
     /// assert_eq!(
     ///     identity.generation(),
     ///     CredentialGeneration::from_u128(4),
-    ///     "the documented lifecycle decision or state must match"
+    ///     "the stored identity must return its recorded generation"
     /// );
     /// ```
     #[must_use]
@@ -364,10 +367,7 @@ impl StoredIdentity {
     ///
     /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(5));
     ///
-    /// assert!(
-    ///     identity.is_ready(),
-    ///     "the documented lifecycle decision or state must match"
-    /// );
+    /// assert!(identity.is_ready(), "a Ready identity must report ready");
     /// ```
     #[must_use]
     pub const fn is_ready(self) -> bool { matches!(self.status, CredentialStatus::Ready) }
@@ -383,7 +383,7 @@ impl StoredIdentity {
 /// assert_eq!(
 ///     RejectionDecision::Superseded,
 ///     RejectionDecision::Superseded,
-///     "the documented lifecycle decision or state must match"
+///     "a superseded rejection must equal the Superseded variant"
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -38,12 +38,12 @@ impl RecordedRequest {
     /// assert_eq!(
     ///     request.header("Accept"),
     ///     Some("application/json"),
-    ///     "the recorded HTTP expectation must match"
+    ///     "header lookup must ignore header-name case"
     /// );
     /// assert_eq!(
     ///     request.header("authorization"),
     ///     None,
-    ///     "the recorded HTTP expectation must match"
+    ///     "an absent header must return None"
     /// );
     /// ```
     #[must_use]
@@ -71,7 +71,7 @@ impl RecordedRequest {
     /// assert_eq!(
     ///     request.path(),
     ///     "/user/repos",
-    ///     "the recorded HTTP expectation must match"
+    ///     "path extraction must strip the query string"
     /// );
     /// ```
     #[must_use]
@@ -98,7 +98,7 @@ impl RecordedRequest {
     /// assert_eq!(
     ///     request.body_text(),
     ///     "grant_type=refresh_token",
-    ///     "the recorded HTTP expectation must match"
+    ///     "the captured form body must decode unchanged"
     /// );
     /// ```
     #[must_use]
@@ -131,7 +131,7 @@ impl ScriptedResponse {
     /// assert_eq!(
     ///     response.status_code(),
     ///     404,
-    ///     "the recorded HTTP expectation must match"
+    ///     "a scripted response must expose its status code"
     /// );
     /// ```
     #[must_use]
@@ -156,7 +156,7 @@ impl ScriptedResponse {
     /// assert_eq!(
     ///     response.body_text(),
     ///     "[]",
-    ///     "the recorded HTTP expectation must match"
+    ///     "the scripted response must retain its body"
     /// );
     /// ```
     #[must_use]
@@ -180,7 +180,7 @@ impl ScriptedResponse {
     /// assert_eq!(
     ///     response.header_count("link"),
     ///     1,
-    ///     "the recorded HTTP expectation must match"
+    ///     "one added header must be counted"
     /// );
     /// ```
     #[must_use]
@@ -206,7 +206,7 @@ impl ScriptedResponse {
     /// assert_eq!(
     ///     response.delay(),
     ///     Duration::from_millis(50),
-    ///     "the recorded HTTP expectation must match"
+    ///     "the scripted response must retain its delay"
     /// );
     /// ```
     #[must_use]

@@ -10,6 +10,7 @@
 mod classify;
 mod commit;
 mod device;
+mod invalidate;
 mod recovery;
 mod rejection;
 mod request;
@@ -17,6 +18,7 @@ mod support;
 
 use classify::{Classified, Recovery, RecoveryStep, Step, classify_loaded, is_recovery};
 use commit::{require_reauthentication, retire};
+use invalidate::should_invalidate_rejection;
 pub use rejection::{rejection_unrecorded, report_rejection};
 use repovec_core::github_oauth::lifecycle::{
     CredentialStatus,
@@ -262,7 +264,7 @@ where
     fn act_on_validated<St>(
         &mut self,
         session: &St,
-        candidate: Candidate,
+        mut candidate: Candidate,
         step: Step,
     ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
     where
@@ -278,6 +280,11 @@ where
                 candidate.metadata.generation,
                 "deadline_reached_during_validation",
             );
+        }
+        // Without a client identifier recovery cannot commit its retirement
+        // intent, so rotate the generation to invalidate other witnesses.
+        if should_invalidate_rejection(&step, self.request.client_id.is_some()) {
+            self.invalidate_rejected_generation(session, &mut candidate)?;
         }
         match step.decision {
             LifecycleDecision::Use => self.release(session, candidate),

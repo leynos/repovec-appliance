@@ -18,6 +18,7 @@ use super::{
     StdMonotonicClock,
     TerminalDeviceFlowError,
     complete_device_flow,
+    polling::POLL_WAIT_SLICE,
 };
 use crate::tracing_test::capture_info_logs;
 
@@ -72,10 +73,15 @@ fn happy_path_stores_the_authorized_token(
         "gho_secret",
         "the stored credential carries the authorized access token"
     );
+    let sleeps = recording_sleeper.sleeps.borrow();
+    assert!(
+        sleeps.iter().all(|slice| *slice <= POLL_WAIT_SLICE),
+        "each wait slice must stay within the bounded slice, got {sleeps:?}"
+    );
     assert_eq!(
-        *recording_sleeper.sleeps.borrow(),
-        [Duration::from_secs(5), Duration::from_secs(5)],
-        "each polling attempt waits the advertised interval"
+        sleeps.iter().copied().sum::<Duration>(),
+        Duration::from_secs(10),
+        "two polling attempts must wait two advertised intervals"
     );
 }
 
@@ -93,10 +99,15 @@ fn slow_down_increases_the_next_sleep(
     let runtime = DeviceFlowRuntime::new(&api, &store, &recording_sleeper);
     complete_device_flow(&runtime, &login_request, |_| {}).expect("device flow should complete");
 
+    let sleeps = recording_sleeper.sleeps.borrow();
+    assert!(
+        sleeps.iter().all(|slice| *slice <= POLL_WAIT_SLICE),
+        "each wait slice must stay within the bounded slice, got {sleeps:?}"
+    );
     assert_eq!(
-        *recording_sleeper.sleeps.borrow(),
-        [Duration::from_secs(5), Duration::from_secs(10)],
-        "a slowdown increases the next polling wait"
+        sleeps.iter().copied().sum::<Duration>(),
+        Duration::from_secs(15),
+        "a slowdown must extend the cumulative polling wait from 5 to 15 seconds"
     );
 }
 
@@ -196,10 +207,21 @@ fn prompt_is_presented_before_first_sleep_or_poll(login_request: DeviceFlowLogin
         ),
         "the scripted denial must end the flow, got {result:?}"
     );
+    let recorded = events.borrow();
+    let first = recorded.first().copied();
+    assert_eq!(first, Some("prompt"), "prompt must be first");
     assert_eq!(
-        *events.borrow(),
-        ["prompt", "sleep", "poll"],
-        "the prompt must precede the first wait and poll"
+        recorded.last().copied(),
+        Some("poll"),
+        "the token poll must follow every wait slice, got {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .skip(1)
+            .take(recorded.len().saturating_sub(2))
+            .all(|event| *event == "sleep"),
+        "only bounded wait slices may separate the prompt and poll, got {recorded:?}"
     );
 }
 

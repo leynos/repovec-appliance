@@ -31,7 +31,8 @@ impl UnixSeconds {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::UnixSeconds;
     ///
-    /// assert_eq!(UnixSeconds::new(0).get(), 0, "the value must match");
+    /// let zero = UnixSeconds::new(0);
+    /// assert_eq!(zero.get(), 0, "UnixSeconds::new must retain zero seconds");
     /// ```
     #[must_use]
     pub const fn new(seconds: i64) -> Self { Self(seconds) }
@@ -43,7 +44,8 @@ impl UnixSeconds {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::UnixSeconds;
     ///
-    /// assert_eq!(UnixSeconds::new(42).get(), 42, "the value must match");
+    /// let seconds = UnixSeconds::new(42);
+    /// assert_eq!(seconds.get(), 42, "get must return stored seconds");
     /// ```
     #[must_use]
     pub const fn get(self) -> i64 { self.0 }
@@ -130,12 +132,9 @@ impl fmt::Display for CredentialGeneration {
 ///
 /// let token = RefreshToken::new("ghr_secret");
 ///
-/// assert_eq!(token.secret(), "ghr_secret", "the value must match");
-/// assert_eq!(
-///     format!("{token:?}"),
-///     "RefreshToken(REDACTED)",
-///     "must redact"
-/// );
+/// assert_eq!(token.secret(), "ghr_secret", "secret must round-trip");
+/// let rendered = format!("{token:?}");
+/// assert_eq!(rendered, "RefreshToken(REDACTED)", "Debug must redact");
 /// ```
 #[derive(Clone, Eq, PartialEq)]
 pub struct RefreshToken(String);
@@ -148,7 +147,8 @@ impl RefreshToken {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::RefreshToken;
     ///
-    /// assert_eq!(RefreshToken::new("value").secret(), "value", "reads back");
+    /// let token = RefreshToken::new("value");
+    /// assert_eq!(token.secret(), "value", "new must store the given value");
     /// ```
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self { Self(value.into()) }
@@ -160,7 +160,8 @@ impl RefreshToken {
     /// ```
     /// use repovec_core::github_oauth::lifecycle::RefreshToken;
     ///
-    /// assert_eq!(RefreshToken::new("value").secret(), "value", "reads back");
+    /// let token = RefreshToken::new("value");
+    /// assert_eq!(token.secret(), "value", "secret must return the value");
     /// ```
     #[must_use]
     pub fn secret(&self) -> &str { &self.0 }
@@ -190,11 +191,8 @@ impl fmt::Debug for RefreshToken {
 /// };
 ///
 /// let access = lifetime.access;
-/// assert_eq!(
-///     access,
-///     Some(Duration::from_secs(28_800)),
-///     "access must match"
-/// );
+/// let expected = Some(Duration::from_secs(28_800));
+/// assert_eq!(access, expected, "access duration must round-trip");
 /// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CredentialLifetime {
@@ -223,7 +221,7 @@ pub struct CredentialLifetime {
 ///     ..TimeEvidence::at(UnixSeconds::new(100))
 /// };
 ///
-/// assert_eq!(evidence.now, UnixSeconds::new(100), "the value must match");
+/// assert_eq!(evidence.now, UnixSeconds::new(100), "now must be retained");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TimeEvidence {
@@ -265,7 +263,7 @@ impl TimeEvidence {
     ///     TimeEvidence::at(UnixSeconds::new(1)).with_elapsed_since_issue(Duration::from_secs(2));
     ///
     /// let elapsed = evidence.elapsed_since_issue;
-    /// assert_eq!(elapsed, Some(Duration::from_secs(2)), "elapsed must match");
+    /// assert_eq!(elapsed, Some(Duration::from_secs(2)), "elapsed must remain");
     /// ```
     #[must_use]
     pub const fn with_elapsed_since_issue(self, elapsed: Duration) -> Self {
@@ -299,7 +297,7 @@ impl TimeEvidence {
 ///     true,
 /// );
 ///
-/// assert!(metadata.has_refresh, "the documented value must match");
+/// assert!(metadata.has_refresh, "a refresh credential must be present");
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CredentialMetadata {
@@ -338,7 +336,11 @@ impl CredentialMetadata {
     ///     false,
     /// );
     ///
-    /// assert_eq!(metadata.observed_at, UnixSeconds::new(100), "must match");
+    /// assert_eq!(
+    ///     metadata.observed_at,
+    ///     UnixSeconds::new(100),
+    ///     "new metadata must start observing at its issuance time"
+    /// );
     /// ```
     #[must_use]
     pub const fn new(
@@ -376,7 +378,11 @@ impl CredentialMetadata {
     /// )
     /// .with_observed_at(UnixSeconds::new(200));
     ///
-    /// assert_eq!(metadata.observed_at, UnixSeconds::new(200), "must match");
+    /// assert_eq!(
+    ///     metadata.observed_at,
+    ///     UnixSeconds::new(200),
+    ///     "with_observed_at must replace the recorded observation time"
+    /// );
     /// ```
     #[must_use]
     pub const fn with_observed_at(self, observed_at: UnixSeconds) -> Self {

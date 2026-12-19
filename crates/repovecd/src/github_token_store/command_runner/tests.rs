@@ -38,11 +38,8 @@ fn run_shell(
 /// Returns a payload larger than a typical pipe buffer.
 fn large_payload() -> Vec<u8> { vec![b'x'; 1024 * 1024] }
 
-#[test]
-fn a_command_that_never_exits_is_killed_and_reaped() {
-    let (elapsed, outcome) = run_shell("sleep 30", b"", Duration::from_millis(150));
-
-    let output = outcome.expect("the runner itself should not fail");
+/// Asserts a deadline-terminated command was reaped with incomplete output.
+fn assert_timed_out_and_reaped(output: &CommandOutput) {
     assert!(
         output.timed_out,
         "a command that outlives its deadline must report a timeout"
@@ -51,9 +48,75 @@ fn a_command_that_never_exits_is_killed_and_reaped() {
         output.reaped,
         "a command killed at its deadline should be reaped within the allowance"
     );
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Incomplete,
+        "a timed-out command must not report a complete capture"
+    );
+}
+
+/// Asserts a flooding command stopped at the output cap and was reaped.
+fn assert_overflow_capped(output: &CommandOutput) {
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Overflow,
+        "a flooding command must report the output cap"
+    );
     assert!(
-        elapsed < Duration::from_secs(3),
-        "the bounded wait should return promptly, took {elapsed:?}"
+        output.reaped,
+        "an overflowing command should be reaped within the allowance"
+    );
+    assert!(
+        output.stdout.len() <= MAX_STDOUT_BYTES,
+        "the kept output must respect the cap, kept {} bytes",
+        output.stdout.len()
+    );
+}
+
+/// Asserts a command exited successfully without timing out.
+fn assert_clean_exit(output: &CommandOutput) {
+    assert_eq!(
+        output.status_code,
+        Some(0),
+        "a clean command must report a successful exit code"
+    );
+    assert!(
+        !output.timed_out,
+        "a clean command must not report a timeout"
+    );
+}
+
+/// Asserts standard error kept exactly its capped leading prefix.
+fn assert_stderr_capped(output: &CommandOutput) {
+    assert_eq!(
+        output.stderr.len(),
+        MAX_STDERR_BYTES,
+        "standard error must retain exactly its capped prefix"
+    );
+    assert!(
+        output.stderr.iter().all(|byte| *byte == b'e'),
+        "the retained standard-error prefix must come from the stream start"
+    );
+}
+
+/// Asserts a command's bounded wait completed within `limit`.
+fn assert_within(elapsed: Duration, limit: Duration, outcome: &str) {
+    assert!(
+        elapsed < limit,
+        "{outcome} must finish within {limit:?}, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_command_that_never_exits_is_killed_and_reaped() {
+    let (elapsed, outcome) = run_shell("sleep 30", b"", Duration::from_millis(150));
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert_timed_out_and_reaped(&output);
+    assert_within(
+        elapsed,
+        Duration::from_secs(3),
+        "a command killed at its deadline",
     );
 }
 
@@ -66,19 +129,11 @@ fn a_command_that_floods_standard_output_is_stopped_at_the_cap() {
     );
 
     let output = outcome.expect("the runner itself should not fail");
-    assert_eq!(
-        output.stdout_capture,
-        StdoutCapture::Overflow,
-        "a flooding command must report the output cap"
-    );
-    assert!(
-        output.stdout.len() <= MAX_STDOUT_BYTES,
-        "the kept output must respect the cap, kept {} bytes",
-        output.stdout.len()
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "overflow should stop the child before the deadline, took {elapsed:?}"
+    assert_overflow_capped(&output);
+    assert_within(
+        elapsed,
+        Duration::from_secs(5),
+        "a command stopped at its output cap",
     );
 }
 
@@ -123,23 +178,9 @@ fn standard_error_is_capped_and_drained() {
     );
 
     let output = outcome.expect("the runner itself should not fail");
-    assert!(
-        !output.timed_out,
-        "a noisy but exiting child must not report a timeout"
-    );
-    assert_eq!(
-        output.stderr.len(),
-        MAX_STDERR_BYTES,
-        "standard error must retain exactly its capped prefix"
-    );
-    assert!(
-        output.stderr.iter().all(|byte| *byte == b'e'),
-        "the retained standard-error prefix must come from the stream start"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "draining a noisy stream should finish promptly, took {elapsed:?}"
-    );
+    assert_clean_exit(&output);
+    assert_stderr_capped(&output);
+    assert_within(elapsed, Duration::from_secs(5), "draining a noisy stream");
 }
 
 #[test]
@@ -147,25 +188,18 @@ fn a_successful_command_returns_its_captured_output() {
     let (elapsed, outcome) = run_shell("cat", b"hello", Duration::from_secs(10));
 
     let output = outcome.expect("the runner itself should not fail");
-    assert_eq!(output.status_code, Some(0), "cat should exit successfully");
+    assert_clean_exit(&output);
     assert_eq!(
         output.stdout.as_slice(),
         b"hello",
         "standard output should round-trip unchanged"
-    );
-    assert!(
-        !output.timed_out,
-        "a fast command must not report a timeout"
     );
     assert_eq!(
         output.stdout_capture,
         StdoutCapture::Complete,
         "a small response must complete its standard-output capture"
     );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "a fast command should finish promptly, took {elapsed:?}"
-    );
+    assert_within(elapsed, Duration::from_secs(5), "a fast command");
 }
 
 #[test]
@@ -181,11 +215,15 @@ fn a_timed_out_command_tree_releases_its_output_readers() {
     );
     assert_eq!(
         output.stdout_capture,
-        StdoutCapture::Complete,
-        "the killed process tree must release the output pipe reader"
+        StdoutCapture::Incomplete,
+        "a terminated process tree must not report a complete capture"
     );
     assert!(
         elapsed < Duration::from_secs(3),
         "terminating the process group must stay within the bound, took {elapsed:?}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[path = "tests_cleanup.rs"]
+mod cleanup;

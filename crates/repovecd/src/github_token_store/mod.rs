@@ -23,7 +23,6 @@ use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
 mod atomic_write;
 mod backup;
-mod bounded_io;
 mod command_runner;
 mod credential_transform;
 mod errors;

@@ -23,7 +23,7 @@ use thiserror::Error;
 /// assert_eq!(
 ///     ConfigurationError::Clock(ClockError::BeforeEpoch).to_string(),
 ///     "the system clock is unusable",
-///     "the documented failure value must match",
+///     "a BeforeEpoch clock error must display its unusable-clock message",
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -56,7 +56,7 @@ pub enum ConfigurationError {
 /// assert_eq!(
 ///     failure.to_string(),
 ///     "another GitHub credential operation holds the lease",
-///     "the documented failure value must match",
+///     "the Busy failure must display the lease-held message",
 /// );
 /// ```
 #[derive(Debug, Error)]
@@ -122,7 +122,7 @@ where
     /// assert_eq!(
     ///     failure.category(),
     ///     LifecycleCategory::Busy,
-    ///     "the documented failure value must match"
+    ///     "the Busy failure must report the Busy category"
     /// );
     /// ```
     #[must_use]
@@ -155,15 +155,15 @@ where
 /// assert_eq!(
 ///     LifecycleCategory::Busy.as_str(),
 ///     "busy",
-///     "the documented failure value must match"
+///     "the Busy category must use the slug 'busy'"
 /// );
 /// assert!(
 ///     LifecycleCategory::Retryable.is_retryable(),
-///     "the documented failure value must match"
+///     "the Retryable category must report itself retryable"
 /// );
 /// assert!(
 ///     !LifecycleCategory::ReauthenticationRequired.is_retryable(),
-///     "the documented failure value must match"
+///     "the ReauthenticationRequired category must not report itself retryable"
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -201,7 +201,7 @@ impl LifecycleCategory {
     /// assert_eq!(
     ///     LifecycleCategory::ReauthenticationRequired.as_str(),
     ///     "reauthentication_required",
-    ///     "the documented failure value must match",
+    ///     "the ReauthenticationRequired category must use its documented slug",
     /// );
     /// ```
     #[must_use]
@@ -229,11 +229,11 @@ impl LifecycleCategory {
     ///
     /// assert!(
     ///     LifecycleCategory::Busy.is_retryable(),
-    ///     "the documented failure value must match"
+    ///     "the Busy category must report itself retryable"
     /// );
     /// assert!(
     ///     !LifecycleCategory::Storage.is_retryable(),
-    ///     "the documented failure value must match"
+    ///     "the Storage category must not report itself retryable"
     /// );
     /// ```
     #[must_use]

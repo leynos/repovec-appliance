@@ -1,32 +1,23 @@
-//! Bounded standard-stream pumps for credential commands.
+//! Nonblocking standard-stream handling for credential commands.
 //!
-//! Each stream is drained on its own thread into a shared, capped buffer.
-//! Readers report completion through an atomic counter so the orchestrator can
-//! distinguish a fully captured transform from a partial one held open by a
-//! surviving descendant.
+//! The runner drives standard input, standard output, and standard error from
+//! its own event loop using nonblocking pipes. No helper threads are created,
+//! so returning from a run closes every pipe descriptor and leaves no worker
+//! blocked on a descriptor held open by a descendant process.
 
 use std::{
-    io::{self, Read},
-    process::Child,
-    sync::{
-        Arc,
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
+    io::{self, Read, Write},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout},
+    time::Duration,
 };
 
-use super::super::{
-    bounded_io::{mark_overflow, write_all},
-    record::MAX_RECORD_BYTES,
-};
+use super::super::record::MAX_RECORD_BYTES;
 
-/// Poll interval for child exit, overflow, and reader completion.
+/// Poll interval for child exit, stream progress, and the reader grace period.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// How long readers may take to reach EOF after the child is reaped.
-const READER_GRACE: Duration = Duration::from_millis(250);
+/// How long outputs may drain after the direct child exits.
+pub(super) const READER_GRACE: Duration = Duration::from_millis(250);
 
 /// Base64 expansion of the largest plaintext record, rounded up to four bytes.
 const BASE64_RECORD_BYTES: usize = MAX_RECORD_BYTES.div_ceil(3) * 4;
@@ -38,152 +29,248 @@ pub(super) const MAX_STDOUT_BYTES: usize = BASE64_RECORD_BYTES + (8 * 1024) + 1;
 /// Standard error cap; the remainder is drained and discarded.
 pub(super) const MAX_STDERR_BYTES: usize = 4 * 1024;
 
-/// A stream whose bytes are shared with the orchestrator as they arrive.
-pub(super) struct StreamBuffer {
-    /// Bytes kept so far; bounded by the stream's limit.
-    data: Mutex<Vec<u8>>,
-    /// Whether the stream overflowed or failed while reading.
-    pub(super) overflow: AtomicBool,
+/// Read size for one nonblocking output poll.
+const CHUNK_BYTES: usize = 8 * 1024;
+
+/// Outcome of one nonblocking output read attempt.
+enum OutputRead {
+    /// Bytes were read into the caller's buffer.
+    Data(usize),
+    /// The reader reached end of stream.
+    Eof,
+    /// The call was interrupted; retry on the next pass.
+    Interrupted,
+    /// No bytes are ready; wait for the next poll.
+    Blocked,
+    /// The reader failed.
+    Failed,
 }
 
-/// How a bounded stream treats excess bytes.
-#[derive(Clone, Copy)]
-enum StreamMode {
-    /// Keep the first limit bytes, then stop reading and mark overflow.
-    Fail,
-    /// Keep the first limit bytes and silently discard the rest.
-    Truncate,
-}
-
-/// Keeps the byte cap and overflow treatment of one stream.
-#[derive(Clone, Copy)]
-struct StreamPolicy {
-    /// Maximum bytes kept.
-    limit: usize,
-    /// How excess bytes are treated.
-    mode: StreamMode,
-}
-
-/// Starts the standard-input writer and both bounded output readers.
-pub(super) fn spawn_streams(
-    child: &mut Child,
-    stdin: &[u8],
-) -> (Arc<StreamBuffer>, Arc<StreamBuffer>, Arc<AtomicUsize>) {
-    let remaining = Arc::new(AtomicUsize::new(0));
-    let stdout = Arc::new(new_buffer());
-    let stderr = Arc::new(new_buffer());
-    let payload = stdin.to_vec();
-    if let Some(handle) = child.stdin.take() {
-        let _writer = thread::spawn(move || write_all(handle, &payload));
-    }
-    if let Some(handle) = child.stdout.take() {
-        spawn_reader(
-            handle,
-            StreamPolicy {
-                limit: MAX_STDOUT_BYTES,
-                mode: StreamMode::Fail,
-            },
-            Arc::clone(&stdout),
-            Arc::clone(&remaining),
-        );
-    }
-    if let Some(handle) = child.stderr.take() {
-        spawn_reader(
-            handle,
-            StreamPolicy {
-                limit: MAX_STDERR_BYTES,
-                mode: StreamMode::Truncate,
-            },
-            Arc::clone(&stderr),
-            Arc::clone(&remaining),
-        );
-    }
-    (stdout, stderr, remaining)
-}
-
-/// Creates an empty shared stream buffer.
-const fn new_buffer() -> StreamBuffer {
-    StreamBuffer {
-        data: Mutex::new(Vec::new()),
-        overflow: AtomicBool::new(false),
-    }
-}
-
-/// Spawns a reader that keeps bounded bytes and signals completion.
-fn spawn_reader<R>(
-    mut reader: R,
-    policy: StreamPolicy,
-    buffer: Arc<StreamBuffer>,
-    remaining: Arc<AtomicUsize>,
-) where
-    R: Read + Send + 'static,
-{
-    remaining.fetch_add(1, Ordering::SeqCst);
-    let _reader = thread::spawn(move || {
-        read_stream(&mut reader, policy.limit, policy.mode, &buffer);
-        remaining.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// Reads a stream into its shared buffer under the stream's cap.
-fn read_stream<R: Read>(reader: &mut R, limit: usize, mode: StreamMode, buffer: &StreamBuffer) {
-    let mut chunk = [0_u8; 8 * 1024];
-    loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(read) => {
-                let Some(bytes) = chunk.get(..read) else {
-                    mark_overflow(&buffer.overflow);
-                    return;
-                };
-                if !append(buffer, bytes, limit, mode) {
-                    return;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => {
-                mark_overflow(&buffer.overflow);
-                return;
-            }
-        }
-    }
-}
-
-/// Appends bytes under the cap and reports whether reading should continue.
-fn append(buffer: &StreamBuffer, bytes: &[u8], limit: usize, mode: StreamMode) -> bool {
-    let Ok(mut data) = buffer.data.lock() else {
-        return false;
+/// Reads one nonblocking chunk from an optional output handle.
+fn read_output<R: Read>(handle: &mut Option<R>, chunk: &mut [u8]) -> OutputRead {
+    let Some(reader) = handle.as_mut() else {
+        return OutputRead::Blocked;
     };
-    let room = limit.saturating_sub(data.len());
-    if bytes.len() <= room {
-        data.extend_from_slice(bytes);
-        return true;
+    match reader.read(chunk) {
+        Ok(0) => OutputRead::Eof,
+        Ok(read) => OutputRead::Data(read),
+        Err(error) => match error.kind() {
+            io::ErrorKind::Interrupted => OutputRead::Interrupted,
+            io::ErrorKind::WouldBlock => OutputRead::Blocked,
+            _ => OutputRead::Failed,
+        },
     }
-    if let Some(prefix) = bytes.get(..room) {
-        data.extend_from_slice(prefix);
-    }
-    match mode {
-        StreamMode::Fail => {
-            mark_overflow(&buffer.overflow);
-            false
+}
+
+/// Bytes captured from a child's output streams.
+pub(super) struct Captured {
+    /// Standard output kept within its cap.
+    pub(super) stdout: Vec<u8>,
+    /// Standard error kept within its cap.
+    pub(super) stderr: Vec<u8>,
+    /// Whether standard output exceeded its cap or failed while reading.
+    pub(super) stdout_overflow: bool,
+}
+
+/// Nonblocking standard-input and output handles for one child process.
+pub(super) struct Streams {
+    /// Pending standard input writer, closed once the payload is consumed.
+    stdin: Option<ChildStdin>,
+    /// Payload copied from the invocation.
+    stdin_payload: Vec<u8>,
+    /// Number of payload bytes already written.
+    stdin_offset: usize,
+    /// Standard output reader, closed on EOF, overflow, or failure.
+    stdout: Option<ChildStdout>,
+    /// Standard error reader, closed on EOF or failure.
+    stderr: Option<ChildStderr>,
+    /// Captured standard-output bytes.
+    stdout_bytes: Vec<u8>,
+    /// Captured standard-error bytes.
+    stderr_bytes: Vec<u8>,
+    /// Whether standard output overflowed or failed.
+    stdout_overflow: bool,
+}
+
+impl Streams {
+    /// Takes the child's pipes and makes them nonblocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O failure that prevented the descriptors from entering
+    /// nonblocking mode; the caller kills and reaps the still-running child.
+    pub(super) fn spawn(child: &mut Child, stdin: &[u8]) -> io::Result<Self> {
+        let mut stdin_handle = child.stdin.take();
+        let stdout_handle = child.stdout.take();
+        let stderr_handle = child.stderr.take();
+        if let Some(handle) = stdin_handle.as_ref() {
+            make_nonblocking(handle)?;
         }
-        StreamMode::Truncate => true,
+        if let Some(handle) = stdout_handle.as_ref() {
+            make_nonblocking(handle)?;
+        }
+        if let Some(handle) = stderr_handle.as_ref() {
+            make_nonblocking(handle)?;
+        }
+        if stdin.is_empty() {
+            stdin_handle = None;
+        }
+        Ok(Self {
+            stdin: stdin_handle,
+            stdin_payload: stdin.to_vec(),
+            stdin_offset: 0,
+            stdout: stdout_handle,
+            stderr: stderr_handle,
+            stdout_bytes: Vec::new(),
+            stderr_bytes: Vec::new(),
+            stdout_overflow: false,
+        })
+    }
+
+    /// Makes one bounded pass over the open streams and reports progress.
+    pub(super) fn pump(&mut self) -> bool {
+        let stdin = self.pump_stdin();
+        let stdout = self.pump_stdout();
+        let stderr = self.pump_stderr();
+        stdin || stdout || stderr
+    }
+
+    /// Closes standard input so a descendant cannot keep its read end alive.
+    pub(super) fn close_stdin(&mut self) { self.stdin = None; }
+
+    /// Reports whether either output reader remains open.
+    pub(super) const fn outputs_open(&self) -> bool {
+        self.stdout.is_some() || self.stderr.is_some()
+    }
+
+    /// Reports whether standard output has not yet reached EOF.
+    pub(super) const fn stdout_open(&self) -> bool { self.stdout.is_some() }
+
+    /// Reports whether standard output exceeded its cap or failed.
+    pub(super) const fn stdout_overflowed(&self) -> bool { self.stdout_overflow }
+
+    /// Closes every remaining pipe descriptor and returns captured bytes.
+    pub(super) fn finish(mut self) -> Captured {
+        self.close_stdin();
+        self.stdout = None;
+        self.stderr = None;
+        Captured {
+            stdout: self.stdout_bytes,
+            stderr: self.stderr_bytes,
+            stdout_overflow: self.stdout_overflow,
+        }
+    }
+
+    /// Attempts one standard-input write and closes input when finished.
+    fn pump_stdin(&mut self) -> bool {
+        if self.stdin_offset >= self.stdin_payload.len() {
+            let had_handle = self.stdin.take().is_some();
+            return had_handle;
+        }
+        let Some(remaining) = self.stdin_payload.get(self.stdin_offset..) else {
+            self.stdin = None;
+            return true;
+        };
+        let Some(writer) = self.stdin.as_mut() else {
+            return false;
+        };
+        let outcome = writer.write(remaining);
+        match outcome {
+            Ok(0) => {
+                self.stdin = None;
+                true
+            }
+            Ok(written) => {
+                self.stdin_offset = self.stdin_offset.saturating_add(written);
+                if self.stdin_offset >= self.stdin_payload.len() {
+                    self.stdin = None;
+                }
+                true
+            }
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted => true,
+                io::ErrorKind::WouldBlock => false,
+                _ => {
+                    self.stdin = None;
+                    true
+                }
+            },
+        }
+    }
+
+    /// Attempts one standard-output read under the output cap.
+    fn pump_stdout(&mut self) -> bool {
+        let mut chunk = [0_u8; CHUNK_BYTES];
+        match read_output(&mut self.stdout, &mut chunk) {
+            OutputRead::Data(read) => self.accept_stdout(&chunk, read),
+            OutputRead::Eof => {
+                self.stdout = None;
+                true
+            }
+            OutputRead::Interrupted => true,
+            OutputRead::Blocked => false,
+            OutputRead::Failed => {
+                self.stdout_overflow = true;
+                self.stdout = None;
+                true
+            }
+        }
+    }
+
+    /// Appends standard-output bytes, marking overflow past the cap.
+    fn accept_stdout(&mut self, chunk: &[u8], read: usize) -> bool {
+        let Some(bytes) = chunk.get(..read) else {
+            self.stdout_overflow = true;
+            self.stdout = None;
+            return true;
+        };
+        let room = MAX_STDOUT_BYTES.saturating_sub(self.stdout_bytes.len());
+        if bytes.len() <= room {
+            self.stdout_bytes.extend_from_slice(bytes);
+            return true;
+        }
+        if let Some(prefix) = bytes.get(..room) {
+            self.stdout_bytes.extend_from_slice(prefix);
+        }
+        self.stdout_overflow = true;
+        self.stdout = None;
+        true
+    }
+
+    /// Attempts one standard-error read, draining bytes past the cap.
+    fn pump_stderr(&mut self) -> bool {
+        let mut chunk = [0_u8; CHUNK_BYTES];
+        match read_output(&mut self.stderr, &mut chunk) {
+            OutputRead::Data(read) => self.accept_stderr(&chunk, read),
+            OutputRead::Eof | OutputRead::Failed => {
+                self.stderr = None;
+                true
+            }
+            OutputRead::Interrupted => true,
+            OutputRead::Blocked => false,
+        }
+    }
+
+    /// Appends the bounded standard-error prefix and discards the rest.
+    fn accept_stderr(&mut self, chunk: &[u8], read: usize) -> bool {
+        if let Some(bytes) = chunk.get(..read) {
+            let room = MAX_STDERR_BYTES.saturating_sub(self.stderr_bytes.len());
+            let keep = bytes.len().min(room);
+            if let Some(prefix) = bytes.get(..keep) {
+                self.stderr_bytes.extend_from_slice(prefix);
+            }
+        }
+        true
     }
 }
 
-/// Waits briefly for readers to reach EOF, reporting whether all are done.
-pub(super) fn wait_for_readers(remaining: &AtomicUsize) -> bool {
-    let deadline = Instant::now() + READER_GRACE;
-    while remaining.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-        thread::sleep(POLL_INTERVAL);
-    }
-    remaining.load(Ordering::SeqCst) == 0
+/// Puts one pipe handle into nonblocking mode on Unix.
+#[cfg(unix)]
+fn make_nonblocking<F: std::os::fd::AsFd>(handle: &F) -> io::Result<()> {
+    let flags = rustix::fs::fcntl_getfl(handle).map_err(io::Error::from)?;
+    rustix::fs::fcntl_setfl(handle, flags | rustix::fs::OFlags::NONBLOCK).map_err(io::Error::from)
 }
 
-/// Copies the bytes kept so far from a shared buffer.
-pub(super) fn snapshot(buffer: &StreamBuffer) -> Vec<u8> {
-    buffer
-        .data
-        .lock()
-        .map_or_else(|_| Vec::new(), |data| data.clone())
-}
+/// Leaves descriptors untouched on platforms without nonblocking pipe mode.
+#[cfg(not(unix))]
+fn make_nonblocking<F>(_handle: &F) -> io::Result<()> { Ok(()) }

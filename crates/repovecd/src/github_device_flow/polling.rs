@@ -22,6 +22,15 @@ use super::{
     observability::{info_interval_increase, info_terminal_outcome},
 };
 
+/// Largest relative sleep started in one polling wait slice.
+///
+/// Polling re-samples the operation budget before each slice, so a scheduling
+/// pause between the budget check and the wait cannot start a full polling
+/// interval past the deadline. The operating system can still delay a thread
+/// after the final sample or while a slice sleeps; this bounds the adapter's
+/// own wait without claiming a hard real-time guarantee.
+pub(super) const POLL_WAIT_SLICE: Duration = Duration::from_millis(250);
+
 /// Polls GitHub until authorization completes or a terminal outcome occurs.
 ///
 /// If the first response asks the client to continue and the second completes,
@@ -74,10 +83,53 @@ fn ensure_polling_not_expired(
     Ok(())
 }
 
-/// Sleeps for one interval, counts the attempt, and calls the token endpoint.
+/// Waits one polling interval in deadline-checked slices.
 ///
-/// With a 5-second interval, one call sleeps for 5 seconds and records attempt
-/// 1 before returning the API outcome or OAuth error.
+/// With a 5-second interval and ample budget, this sleeps twenty 250-millisecond
+/// slices before returning. It returns `Aborted` without sleeping when the
+/// remaining budget is shorter than the interval, and returns `Aborted` before
+/// the next slice whenever cancellation or expiry makes the rest of the wait
+/// unfit for the remaining budget.
+fn wait_for_next_poll<A, T, S>(
+    runtime: &DeviceFlowRuntime<'_, A, T, S>,
+    interval: Duration,
+) -> Result<(), DeviceFlowRunError<A::Error, T::Error>>
+where
+    A: DeviceFlowApi,
+    T: TokenStore,
+    S: Sleeper,
+{
+    let mut remaining = interval;
+    while !remaining.is_zero() {
+        if runtime.control.should_abort() {
+            return Err(DeviceFlowRunError::Aborted);
+        }
+        // Re-sample before every bounded slice, so a stale earlier sample or a
+        // scheduling pause cannot start a full relative sleep after expiry.
+        let wait_limit = runtime
+            .control
+            .sleep_limit()
+            .ok_or(DeviceFlowRunError::Aborted)?;
+        if wait_limit < remaining {
+            return Err(DeviceFlowRunError::Aborted);
+        }
+        // The sample itself takes time; abort if expiry or cancellation
+        // arrived before the wait started rather than starting a slice on it.
+        if runtime.control.should_abort() {
+            return Err(DeviceFlowRunError::Aborted);
+        }
+        let slice = remaining.min(POLL_WAIT_SLICE);
+        runtime.sleeper.sleep(slice);
+        remaining = remaining.saturating_sub(slice);
+    }
+    Ok(())
+}
+
+/// Waits for one polling interval, counts the attempt, and calls the token
+/// endpoint.
+///
+/// With a 5-second interval, one call waits for 5 seconds in bounded slices
+/// and records attempt 1 before returning the API outcome or OAuth error.
 fn poll_once<A, T, S>(
     runtime: &DeviceFlowRuntime<'_, A, T, S>,
     request: &DeviceFlowLoginRequest,
@@ -89,16 +141,7 @@ where
     T: TokenStore,
     S: Sleeper,
 {
-    // Refuse a wait that would carry the lease past the operation deadline;
-    // otherwise the poll would only discover the exhausted budget afterwards.
-    let wait_limit = runtime
-        .control
-        .sleep_limit()
-        .ok_or(DeviceFlowRunError::Aborted)?;
-    if wait_limit < polling.interval {
-        return Err(DeviceFlowRunError::Aborted);
-    }
-    runtime.sleeper.sleep(polling.interval);
+    wait_for_next_poll(runtime, polling.interval)?;
     polling.record_attempt();
     info!(
         attempt = polling.attempt,

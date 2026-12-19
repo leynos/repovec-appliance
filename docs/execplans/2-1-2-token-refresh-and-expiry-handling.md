@@ -396,13 +396,23 @@ evidence must distinguish the two.
   error body, so it retires the pair conservatively and never masquerades as
   proof that the credential expired.
 - 2026-12-17: Review repairs clarified three adapter contracts without changing
-  the policy: a refreshable record missing `REPOVEC_GITHUB_CLIENT_ID` is a
-  configuration failure that commits nothing; an HTTP `Configuration` failure
-  during refresh restores `Ready` before reporting; and an expiring refresh
-  replacement without a non-empty refresh token is rejected. An uncertain
-  refresh exchange still retires the pair, matching GitHub's rotation contract.
-  The command runner now spawns in a process group and reports whether stdout
-  capture completed, and the stdout cap is derived from the record limit.
+  the policy: a refreshable expired record missing `REPOVEC_GITHUB_CLIENT_ID`
+  is a configuration failure that commits nothing (the separate rejected-token
+  invalidation rule below still rotates its generation); an HTTP
+  `Configuration` failure during refresh restores `Ready` before reporting; and
+  an expiring refresh replacement without a non-empty refresh token is
+  rejected. An uncertain refresh exchange still retires the pair, matching
+  GitHub's rotation contract. The command runner now spawns in a process group
+  and reports whether stdout capture completed, and the stdout cap is derived
+  from the record limit.
+- 2026-12-18: When live validation rejects an unexpired token and the client
+  identifier is missing, the operation commits the preserved pair under a fresh
+  `Ready` generation before returning the configuration failure. This
+  invalidates other processes' witnesses for the rejected generation while a
+  later invocation with the client identifier can still validate and refresh.
+  Device-flow waits run in 250 ms slices and re-sample the budget before each
+  slice, and the credential command runner drives nonblocking pipes from one
+  event loop and reports `Incomplete` whenever termination interrupted stdout.
 - 2026-12-09: EP-M3 removed the temporary token-returning store reader
   (`load_ready_token` and `CredentialReadError`). The store now exposes only
   the record codec, the exclusive lease, and the encryption boundary;

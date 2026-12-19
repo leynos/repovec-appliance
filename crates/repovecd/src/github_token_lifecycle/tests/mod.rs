@@ -132,8 +132,6 @@ struct FakeHttp {
     calls: RefCell<Vec<&'static str>>,
 }
 
-impl FakeHttp {}
-
 impl CredentialHttp for FakeHttp {
     fn refresh(
         &self,
@@ -344,6 +342,14 @@ impl Harness {
 
     /// Returns a runtime borrowing the fake adapters.
     fn runtime(&self) -> LifecycleRuntime<'_, FakeHttp, FakeDeviceApi, NoSleep> {
+        self.runtime_with_witnesses(&self.witnesses)
+    }
+
+    /// Returns a runtime using an independent witness registry.
+    fn runtime_with_witnesses<'a>(
+        &'a self,
+        witnesses: &'a WitnessRegistry,
+    ) -> LifecycleRuntime<'a, FakeHttp, FakeDeviceApi, NoSleep> {
         LifecycleRuntime {
             http: &self.http,
             device_api: &self.device,
@@ -351,7 +357,7 @@ impl Harness {
             clock: &self.clock,
             wall: &self.wall,
             generations: &self.generations,
-            witnesses: &self.witnesses,
+            witnesses,
             cancellation: &self.cancellation,
         }
     }
@@ -388,8 +394,7 @@ impl Harness {
 
 mod architecture_cases;
 mod emission_cases;
+mod event_cases;
 mod operation_cases;
 mod recovery_cases;
 mod rejection_cases;
-
-mod event_cases;

@@ -34,7 +34,7 @@ use listing_lifecycle_fixtures::{
     store_root,
 };
 use listing_observation::observe;
-use repovec_core::github_oauth::ClientId;
+use repovec_core::github_oauth::{ClientId, lifecycle::CredentialStatus};
 use repovec_test_helpers::{
     recording_http::{RecordingServer, ScriptedResponse},
     repository_listing_wire::{Repository, USER_TOKEN, bare_page, repository_json},
@@ -90,8 +90,9 @@ impl CredentialEncryptor for CountingEncryptor {
 }
 
 #[test]
-fn an_expired_stored_credential_is_refreshed_before_listing() {
-    let (_directory, root) = store_root().expect("the temporary store root should be created");
+fn an_expired_stored_credential_is_refreshed_before_listing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, root) = store_root()?;
     store_expired_refreshable_token(&root, "gho_old").expect("the expired token should be stored");
     let server = RecordingServer::start(vec![
         ScriptedResponse::new(200).with_body(
@@ -135,11 +136,16 @@ fn an_expired_stored_credential_is_refreshed_before_listing() {
     observed.assert_hides("ghr_old");
     observed.assert_hides("gho_new");
     assert_refresh_then_listing(&server.requests());
+    Ok(())
 }
 
 #[test]
-fn a_401_during_listing_retires_the_generation_used() {
-    let (_directory, root) = store_root().expect("the temporary store root should be created");
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions are the failure report for a test that propagates fixture setup errors"
+)]
+fn a_401_during_listing_retires_the_generation_used() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, root) = store_root()?;
     let witnesses = WitnessRegistry::new();
     store_user_token(&root, USER_TOKEN, &witnesses).expect("the token should be stored");
     let server = RecordingServer::start(vec![
@@ -168,19 +174,26 @@ fn a_401_during_listing_retires_the_generation_used() {
         .expect("the token store should open");
     let lease = store.acquire_lease().expect("the lease should be free");
     let loaded = lease.load().expect("the retired record should load");
-    match loaded {
-        LoadedCredential::Versioned { status, .. } => assert_eq!(
-            status,
-            repovec_core::github_oauth::lifecycle::CredentialStatus::NeedsDeviceFlow,
-            "a rejected generation must be retired"
-        ),
-        other => panic!("the record should stay versioned, got {other:?}"),
-    }
+    let status = match loaded {
+        LoadedCredential::Versioned { status, .. } => Some(status),
+        _ => None,
+    };
+    assert_eq!(
+        status,
+        Some(CredentialStatus::NeedsDeviceFlow),
+        "a rejected generation must be retired"
+    );
+    Ok(())
 }
 
 #[test]
-fn an_uncertain_identity_check_leaves_the_record_ready_and_retires_nothing() {
-    let (_directory, root) = store_root().expect("the temporary store root should be created");
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions are the failure report for a test that propagates fixture setup errors"
+)]
+fn an_uncertain_identity_check_leaves_the_record_ready_and_retires_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, root) = store_root()?;
     // Store the credential without an in-process witness so the next run must
     // validate it against the real `/user` endpoint.
     let stored =
@@ -226,25 +239,32 @@ fn an_uncertain_identity_check_leaves_the_record_ready_and_retires_nothing() {
         .expect("the token store should open");
     let lease = store.acquire_lease().expect("the lease should be free");
     let loaded = lease.load().expect("the record should load");
-    match loaded {
-        LoadedCredential::Versioned { status, .. } => assert_eq!(
-            status,
-            repovec_core::github_oauth::lifecycle::CredentialStatus::Ready,
-            "an uncertain identity check must not retire or change the record"
-        ),
-        other => panic!("the record should stay versioned, got {other:?}"),
-    }
+    let status = match loaded {
+        LoadedCredential::Versioned { status, .. } => Some(status),
+        _ => None,
+    };
+    assert_eq!(
+        status,
+        Some(CredentialStatus::Ready),
+        "an uncertain identity check must not retire or change the record"
+    );
     let after =
         read_credential_bytes(&root).expect("the encrypted credential file should be readable");
     assert_eq!(
         after, stored,
         "an uncertain identity check must leave the encrypted record unchanged"
     );
+    Ok(())
 }
 
 #[test]
-fn a_store_needing_reauthentication_fails_without_a_request() {
-    let (_directory, root) = store_root().expect("the temporary store root should be created");
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions are the failure report for a test that propagates fixture setup errors"
+)]
+fn a_store_needing_reauthentication_fails_without_a_request()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, root) = store_root()?;
     store_expired_unrefreshable_token(&root, "gho_old")
         .expect("the expired token should be stored");
     let server = RecordingServer::start(Vec::new()).expect("the scripted server should start");
@@ -267,11 +287,72 @@ fn a_store_needing_reauthentication_fails_without_a_request() {
         0,
         "no listing or device request may be attempted"
     );
+    Ok(())
+}
+
+/// Asserts the witnessed listing issued only its traversal request.
+fn assert_single_listing_request(
+    requests: &[repovec_test_helpers::recording_http::RecordedRequest],
+) {
+    assert_eq!(
+        requests.len(),
+        1,
+        "a witnessed credential must send only the listing request"
+    );
+    let Some(listing) = requests.first() else {
+        panic!("the listing request should be recorded");
+    };
+    assert_eq!(
+        listing.path(),
+        "/user/repos",
+        "the only request must be the listing traversal"
+    );
+}
+
+/// Asserts the witnessed path left the encrypted record and status unchanged.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions are the failure report for a helper that propagates store errors"
+)]
+fn assert_witnessed_record_preserved(
+    root: &camino::Utf8Path,
+    before: &[u8],
+    encryptor: &CountingEncryptor,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let after = read_credential_bytes(root)?;
+    assert_eq!(
+        after, before,
+        "a witnessed release must leave the encrypted record byte-for-byte unchanged"
+    );
+    assert_eq!(
+        encryptor.decrypts(),
+        1,
+        "a witnessed release must decrypt the stored record once"
+    );
+    assert_eq!(
+        encryptor.encrypts(),
+        0,
+        "a witnessed release must not write the credential store"
+    );
+    let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
+    let lease = store.acquire_lease()?;
+    let loaded = lease.load()?;
+    let status = match loaded {
+        LoadedCredential::Versioned { status, .. } => Some(status),
+        _ => None,
+    };
+    assert_eq!(
+        status,
+        Some(CredentialStatus::Ready),
+        "the witnessed record must remain Ready after listing"
+    );
+    Ok(())
 }
 
 #[test]
-fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write() {
-    let (_directory, root) = store_root().expect("the temporary store root should be created");
+fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, root) = store_root()?;
     let witnesses = WitnessRegistry::new();
     store_user_token(&root, USER_TOKEN, &witnesses).expect("the token should be stored");
     let before =
@@ -310,34 +391,7 @@ fn a_witnessed_credential_lists_without_a_refresh_or_a_store_write() {
     .expect("the composition fixture should run");
 
     observed.assert_succeeded("octocat/hello-world\n");
-    let requests = server.requests();
-    assert_eq!(
-        requests.len(),
-        1,
-        "a witnessed credential must send only the listing request"
-    );
-    let Some(listing) = requests.first() else {
-        panic!("the listing request should be recorded");
-    };
-    assert_eq!(
-        listing.path(),
-        "/user/repos",
-        "the only request must be the listing traversal"
-    );
-    let after =
-        read_credential_bytes(&root).expect("the encrypted credential file should be readable");
-    assert_eq!(
-        after, before,
-        "a witnessed release must leave the encrypted record byte-for-byte unchanged"
-    );
-    assert_eq!(
-        encryptor.decrypts(),
-        1,
-        "a witnessed release must decrypt the stored record once"
-    );
-    assert_eq!(
-        encryptor.encrypts(),
-        0,
-        "a witnessed release must not write the credential store"
-    );
+    assert_single_listing_request(&server.requests());
+    assert_witnessed_record_preserved(&root, &before, &encryptor)?;
+    Ok(())
 }

@@ -154,7 +154,7 @@ pub use types::{
 ///         &observation,
 ///     ),
 ///     LifecycleDecision::Validate,
-///     "the documented lifecycle result must match",
+///     "an unwitnessed, unexpired credential must be validated",
 /// );
 /// ```
 #[must_use]
@@ -304,12 +304,12 @@ pub const fn prompt_or_reauth(prompting: Prompting) -> LifecycleDecision {
 /// assert_eq!(
 ///     decide_publication(&metadata, TimeEvidence::at(UnixSeconds::new(120))),
 ///     Ok(()),
-///     "the documented lifecycle result must match",
+///     "an unexpired replacement within its lifetime must publish cleanly",
 /// );
 /// assert_eq!(
 ///     decide_publication(&metadata, TimeEvidence::at(UnixSeconds::new(160))),
 ///     Err(LifecycleError::UnusableReplacement),
-///     "the documented lifecycle result must match",
+///     "a replacement past its deadline must be rejected for publication",
 /// );
 /// ```
 pub fn decide_publication(
@@ -347,7 +347,7 @@ pub fn decide_publication(
 /// assert_eq!(
 ///     decide_rejection(Some(stored), CredentialGeneration::from_u128(1),),
 ///     RejectionDecision::Superseded,
-///     "the documented lifecycle result must match",
+///     "a rejection naming another generation must be superseded",
 /// );
 /// ```
 #[must_use]

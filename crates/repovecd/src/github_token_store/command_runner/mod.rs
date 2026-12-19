@@ -4,9 +4,9 @@
 //! standard input and writes the transformed bytes to standard output. A child
 //! that never exits, floods its output, or ignores its input must not hold the
 //! credential lease indefinitely, and writing all of standard input before
-//! reading any output deadlocks once the child's stdout pipe fills. Each
-//! direction therefore runs on its own thread, every wait is bounded, and a
-//! killed child is reaped through the handle that owns it.
+//! reading any output deadlocks once the child's stdout pipe fills. Each stream
+//! is therefore nonblocking and driven by one event loop, every wait is
+//! bounded, and a killed child is reaped through the handle that owns it.
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -14,15 +14,12 @@ use std::{
     ffi::OsStr,
     io,
     process::{Child, Command, Stdio},
-    sync::atomic::AtomicBool,
     thread,
     time::{Duration, Instant},
 };
 
 use camino::Utf8Path;
-use streams::{POLL_INTERVAL, snapshot, spawn_streams, wait_for_readers};
-
-use super::bounded_io::has_overflowed;
+use streams::{POLL_INTERVAL, READER_GRACE, Streams};
 
 mod streams;
 
@@ -110,6 +107,8 @@ struct ChildOutcome {
     timed_out: bool,
     /// Whether the child was reaped within the allowance.
     reaped: bool,
+    /// Whether standard output was still open when the runner terminated.
+    interrupted_stdout: bool,
 }
 
 impl CommandRunner for SystemCommandRunner {
@@ -128,26 +127,34 @@ impl CommandRunner for SystemCommandRunner {
         } = invocation;
         let mut child = spawn_child(command, args)?;
         let process_group = child.id();
-        let (stdout, stderr, readers) = spawn_streams(&mut child, stdin);
-        let outcome = wait_for_child(child, timeout, &stdout.overflow)?;
-        let stdout_complete = wait_for_readers(&readers) || {
-            // A descendant may still hold the pipe open. Kill the process
-            // group so the reader workers are released and the caller reports
-            // a bounded failure instead of partial output.
-            terminate_process_group(process_group);
-            wait_for_readers(&readers)
+        let mut streams = match Streams::spawn(&mut child, stdin) {
+            Ok(streams) => streams,
+            Err(error) => {
+                let _ignored = kill_and_reap(child, false);
+                return Err(error);
+            }
         };
-        let stdout_capture = if has_overflowed(&stdout.overflow) {
+        let outcome = match wait_for_child(child, timeout, &mut streams, process_group) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let _captured = streams.finish();
+                return Err(error);
+            }
+        };
+        let captured = streams.finish();
+        let stdout_capture = if captured.stdout_overflow {
             StdoutCapture::Overflow
-        } else if stdout_complete {
-            StdoutCapture::Complete
-        } else {
+        } else if outcome.interrupted_stdout {
+            // A writer interrupted while stdout was still open may have lost a
+            // suffix, so its captured prefix is never reported as complete.
             StdoutCapture::Incomplete
+        } else {
+            StdoutCapture::Complete
         };
         Ok(CommandOutput {
             status_code: outcome.status,
-            stderr: snapshot(&stderr),
-            stdout: snapshot(&stdout),
+            stderr: captured.stderr,
+            stdout: captured.stdout,
             timed_out: outcome.timed_out,
             reaped: outcome.reaped,
             stdout_capture,
@@ -176,31 +183,144 @@ where
     process.spawn()
 }
 
-/// Waits for the child within the deadline, then reaps or hands it off.
+/// Waits for the child within the deadline on Unix without reaping it early.
+#[cfg(unix)]
 fn wait_for_child(
-    mut child: Child,
+    child: Child,
     timeout: Duration,
-    overflow: &AtomicBool,
+    streams: &mut Streams,
+    pid: u32,
 ) -> io::Result<ChildOutcome> {
     let started = Instant::now();
     let deadline = started
         .checked_add(timeout)
         .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(ChildOutcome {
-                status: status.code(),
-                timed_out: false,
-                reaped: true,
-            });
+        let progressed = streams.pump();
+        match child_exited_unreaped(pid) {
+            Ok(true) => return finish_exited_child(child, streams, pid),
+            Ok(false) => {}
+            Err(error) => {
+                let _ignored = kill_and_reap(child, false);
+                return Err(error);
+            }
         }
-        if has_overflowed(overflow) {
-            return kill_and_reap(child, false);
+        if streams.stdout_overflowed() {
+            return stop_interrupted(child, streams, false);
         }
         if Instant::now() >= deadline {
-            return kill_and_reap(child, true);
+            return stop_interrupted(child, streams, true);
         }
-        thread::sleep(POLL_INTERVAL);
+        if !progressed {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+/// Kills the child's process tree and records whether stdout was interrupted.
+fn stop_interrupted(
+    child: Child,
+    streams: &mut Streams,
+    timed_out: bool,
+) -> io::Result<ChildOutcome> {
+    let mut outcome = kill_and_reap(child, timed_out)?;
+    outcome.interrupted_stdout = streams.stdout_open();
+    Ok(outcome)
+}
+
+/// Waits for the child within the deadline using the portable fallback.
+#[cfg(not(unix))]
+fn wait_for_child(
+    mut child: Child,
+    timeout: Duration,
+    streams: &mut Streams,
+    _pid: u32,
+) -> io::Result<ChildOutcome> {
+    let started = Instant::now();
+    let deadline = started
+        .checked_add(timeout)
+        .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
+    loop {
+        let progressed = streams.pump();
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let readers_complete = wait_for_grace(streams);
+                let interrupted_stdout = streams.stdout_open();
+                streams.close_stdin();
+                return Ok(ChildOutcome {
+                    status: status.code(),
+                    timed_out: false,
+                    reaped: true,
+                    interrupted_stdout: !readers_complete && interrupted_stdout,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ignored = kill_and_reap(child, false);
+                return Err(error);
+            }
+        }
+        if streams.stdout_overflowed() {
+            return stop_interrupted(child, streams, false);
+        }
+        if Instant::now() >= deadline {
+            return stop_interrupted(child, streams, true);
+        }
+        if !progressed {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+/// Finishes a child that has exited but is still unreaped.
+///
+/// Keeping the direct child unreaped until after group termination keeps its
+/// process-group identifier owned, so a reused identifier is never signalled.
+#[cfg(unix)]
+fn finish_exited_child(child: Child, streams: &mut Streams, pid: u32) -> io::Result<ChildOutcome> {
+    streams.close_stdin();
+    let outputs_complete = wait_for_grace(streams);
+    let interrupted_stdout = streams.stdout_open();
+    if !outputs_complete {
+        terminate_process_group(pid);
+    }
+    reap_exited_child(child, interrupted_stdout)
+}
+
+/// Pumps outputs for the grace period and reports whether both reached EOF.
+fn wait_for_grace(streams: &mut Streams) -> bool {
+    let deadline = Instant::now() + READER_GRACE;
+    while streams.outputs_open() {
+        let progressed = streams.pump();
+        if Instant::now() >= deadline {
+            return !streams.outputs_open();
+        }
+        if !progressed {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    true
+}
+
+/// Reaps a child already known to have exited without signalling its group.
+#[cfg(unix)]
+fn reap_exited_child(mut child: Child, interrupted_stdout: bool) -> io::Result<ChildOutcome> {
+    match child.try_wait() {
+        Ok(Some(status)) => Ok(ChildOutcome {
+            status: status.code(),
+            timed_out: false,
+            reaped: true,
+            interrupted_stdout,
+        }),
+        Ok(None) => {
+            let mut outcome = kill_and_reap(child, false)?;
+            outcome.interrupted_stdout = interrupted_stdout;
+            Ok(outcome)
+        }
+        Err(error) => {
+            let _ignored = kill_and_reap(child, false);
+            Err(error)
+        }
     }
 }
 
@@ -217,6 +337,7 @@ fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<ChildOutcome> 
                 status: status.code(),
                 timed_out,
                 reaped: true,
+                interrupted_stdout: false,
             });
         }
         if Instant::now() >= deadline {
@@ -227,16 +348,36 @@ fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<ChildOutcome> 
                 status: None,
                 timed_out,
                 reaped: false,
+                interrupted_stdout: false,
             });
         }
         thread::sleep(POLL_INTERVAL);
     }
 }
 
+/// Reports whether the direct child has exited without reaping it.
+#[cfg(unix)]
+fn child_exited_unreaped(pid: u32) -> io::Result<bool> {
+    let Some(child_pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(false);
+    };
+    let options = rustix::process::WaitIdOptions::EXITED
+        | rustix::process::WaitIdOptions::NOHANG
+        | rustix::process::WaitIdOptions::NOWAIT;
+    let status = rustix::process::waitid(rustix::process::WaitId::Pid(child_pid), options)
+        .map_err(io::Error::from)?;
+    Ok(status.is_some())
+}
+
 /// Sends `SIGKILL` to the child's process group on Unix.
 ///
-/// The child is spawned as its own group leader, so this reaches descendants
-/// that would otherwise keep the output pipes open.
+/// The child is spawned as its own group leader, and callers invoke this only
+/// while the direct child is unreaped, so the group identifier still belongs
+/// to the child's tree. This reaches descendants that would otherwise keep
+/// the output pipes open.
 fn terminate_process_group(pid: u32) {
     #[cfg(unix)]
     {

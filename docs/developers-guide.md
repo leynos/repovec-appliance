@@ -1444,13 +1444,18 @@ The `github_token_store` parent owns persistence and the `CredentialEncryptor`
 and `CommandRunner` traits. Its `command_runner` child implements
 `CommandRunner` for `SystemCommandRunner`, spawning each child in its own
 process group so a timeout or output overflow terminates descendants that would
-otherwise keep the pipes open; its private `streams` child owns the bounded
-stdout/stderr pumps, the record-derived stdout cap, and the reader-completion
-check that prevents partial output from being treated as a successful
-transform. The `credential_transform` child builds the `systemd-creds`
-arguments and maps command output and failures into the transform result.
-`SystemdCredsTransform`, its fields, and `run_systemd_creds_file_transform` are
-`pub(super)` for the parent's encrypt and decrypt implementations.
+otherwise keep the pipes open. Its private `streams` child drives the
+nonblocking standard-input, stdout, and stderr pipes from one event loop, owns
+the record-derived stdout cap, and closes every pipe before returning, so no
+reader or writer thread can remain blocked on a descendant's descriptor. The
+runner signals a process group only while the direct child is unreaped; if it
+terminates a group while standard output is still open, or a grace wait expires
+with standard output still open, it reports `StdoutCapture::Incomplete` rather
+than accepting an interrupted prefix as complete. The `credential_transform`
+child builds the `systemd-creds` arguments and maps command output and failures
+into the transform result. `SystemdCredsTransform`, its fields, and
+`run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
+and decrypt implementations.
 
 These helpers were extracted before their private-item Rustdoc was added, so
 the documentation could stay beside each responsibility without pushing the
@@ -1584,8 +1589,14 @@ rejection.
   transport or protocol uncertainty is `HttpError::Uncertain` and retires the
   pair, because GitHub rotates the refresh credential once an exchange
   succeeds. A missing `REPOVEC_GITHUB_CLIENT_ID` is a configuration failure
-  that leaves the stored record unchanged, so a refreshable expired record can
-  be retried after the operator supplies the client identifier.
+  that leaves a refreshable expired record unchanged, so it can be retried
+  after the operator supplies the client identifier. When live validation has
+  already rejected the access token and the client identifier is also missing,
+  the operation commits the preserved pair under a fresh `Ready` generation
+  before returning the configuration failure: other processes' witnesses for
+  the rejected generation no longer authorize release, while a later invocation
+  with the client identifier still validates and refreshes the preserved
+  refresh credential.
 - `WallClock`, `GenerationSource`, `MonotonicClock`, `Sleeper`, and
   `Cancellation` are injected. Production adapters live beside the operation;
   tests supply fixed values.
@@ -1602,9 +1613,11 @@ extends its deadline once by 15 minutes. Every HTTP request and credential
 command receives the smaller of its fixed limit and the remaining budget; a
 step that cannot start in at least one second returns budget-exceeded without
 starting. Cancellation is checked between steps and between device-flow polls;
-a request already in flight ends at its own deadline. The lease's longest hold
-is therefore the budget plus the bounded reap allowance of a killed credential
-command.
+a polling wait runs in 250 ms slices, re-samples the remaining budget before
+each slice, and aborts without finishing the interval when cancellation or
+expiry leaves it unfit. A request already in flight ends at its own deadline.
+The lease's longest hold is therefore the budget plus the bounded reap
+allowance of a killed credential command.
 
 The encrypted record is versioned, and a successful live validation migrates a
 legacy bare bearer atomically. The writer lease is a stable sibling file taken

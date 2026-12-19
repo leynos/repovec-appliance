@@ -1,11 +1,41 @@
 //! Test doubles shared by the device-flow orchestration tests.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
-use repovec_core::github_oauth::{AccessToken, ClientId, DeviceCode, TokenPollOutcome, UserCode};
+use repovec_core::github_oauth::{
+    AccessToken,
+    ClientId,
+    DeviceCode,
+    IssuedCredential,
+    TokenPollOutcome,
+    UserCode,
+    lifecycle::{
+        ClockError,
+        CredentialGeneration,
+        CredentialLifetime,
+        GenerationError,
+        GenerationSource,
+        ReadyCredential,
+        UnixSeconds,
+        WallClock,
+    },
+};
 use thiserror::Error;
 
 use super::super::{DeviceAuthorization, DeviceFlowApi, Sleeper, TokenStore};
+
+/// Builds an issued credential with one access token and no refresh token.
+pub(super) fn issued(secret: &str) -> IssuedCredential {
+    IssuedCredential {
+        access_token: AccessToken::new(secret, ["repo"]),
+        refresh_token: None,
+        lifetime: CredentialLifetime::default(),
+    }
+}
 
 pub(super) struct FakeApi {
     outcomes: RefCell<Vec<TokenPollOutcome>>,
@@ -13,6 +43,8 @@ pub(super) struct FakeApi {
     events: Option<Rc<RefCell<Vec<&'static str>>>>,
     request_error: Option<FakeApiError>,
     poll_error: Option<FakeApiError>,
+    device_code_requests: Cell<u32>,
+    poll_requests: Cell<u32>,
 }
 
 impl FakeApi {
@@ -23,8 +55,16 @@ impl FakeApi {
             events: None,
             request_error: None,
             poll_error: None,
+            device_code_requests: Cell::new(0),
+            poll_requests: Cell::new(0),
         }
     }
+
+    /// Returns how many device-code requests this fake has received.
+    pub(super) fn device_code_requests(&self) -> u32 { self.device_code_requests.get() }
+
+    /// Returns how many token-poll requests this fake has received.
+    pub(super) fn poll_requests(&self) -> u32 { self.poll_requests.get() }
 
     pub(super) fn with_expires_in(mut self, expires_in: Duration) -> Self {
         self.expires_in = expires_in;
@@ -58,7 +98,10 @@ impl DeviceFlowApi for FakeApi {
         &self,
         _client_id: &ClientId,
         _scopes: &[String],
+        _timeout: Duration,
     ) -> Result<DeviceAuthorization, Self::Error> {
+        self.device_code_requests
+            .set(self.device_code_requests.get().saturating_add(1));
         if let Some(error) = self.request_error {
             return Err(error);
         }
@@ -75,7 +118,10 @@ impl DeviceFlowApi for FakeApi {
         &self,
         _client_id: &ClientId,
         _authorization: &DeviceAuthorization,
+        _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
+        self.poll_requests
+            .set(self.poll_requests.get().saturating_add(1));
         if let Some(events) = &self.events {
             events.borrow_mut().push("poll");
         }
@@ -95,21 +141,21 @@ pub(super) enum FakeApiError {
 }
 
 pub(super) struct FakeStore {
-    pub(super) tokens: RefCell<Vec<AccessToken>>,
+    pub(super) credentials: RefCell<Vec<ReadyCredential>>,
     error: Option<FakeStoreError>,
 }
 
 impl FakeStore {
     pub(super) fn new() -> Self {
         Self {
-            tokens: RefCell::new(Vec::new()),
+            credentials: RefCell::new(Vec::new()),
             error: None,
         }
     }
 
     pub(super) fn failing(error: FakeStoreError) -> Self {
         Self {
-            tokens: RefCell::new(Vec::new()),
+            credentials: RefCell::new(Vec::new()),
             error: Some(error),
         }
     }
@@ -118,11 +164,11 @@ impl FakeStore {
 impl TokenStore for FakeStore {
     type Error = FakeStoreError;
 
-    fn store(&self, token: &AccessToken) -> Result<(), Self::Error> {
+    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error> {
         if let Some(error) = self.error {
             return Err(error);
         }
-        self.tokens.borrow_mut().push(token.clone());
+        self.credentials.borrow_mut().push(credential.clone());
         Ok(())
     }
 }
@@ -131,6 +177,52 @@ impl TokenStore for FakeStore {
 pub(super) enum FakeStoreError {
     #[error("store failed")]
     Store,
+}
+
+/// Wall clock fixed at one instant.
+pub(super) struct FixedWallClock {
+    pub(super) now: UnixSeconds,
+}
+
+impl WallClock for FixedWallClock {
+    fn now(&self) -> Result<UnixSeconds, ClockError> { Ok(self.now) }
+}
+
+/// Wall clock that fails, as an unusable system clock would.
+pub(super) struct FailingWallClock;
+
+impl WallClock for FailingWallClock {
+    fn now(&self) -> Result<UnixSeconds, ClockError> { Err(ClockError::BeforeEpoch) }
+}
+
+/// Generation source returning successive values from a starting point.
+pub(super) struct CountingGenerations {
+    next: std::cell::Cell<u128>,
+}
+
+impl CountingGenerations {
+    pub(super) fn starting_at(start: u128) -> Self {
+        Self {
+            next: std::cell::Cell::new(start),
+        }
+    }
+}
+
+impl GenerationSource for CountingGenerations {
+    fn next_generation(&self) -> Result<CredentialGeneration, GenerationError> {
+        let value = self.next.get();
+        self.next.set(value.saturating_add(1));
+        Ok(CredentialGeneration::from_u128(value))
+    }
+}
+
+/// Generation source that fails, as an unavailable random source would.
+pub(super) struct FailingGenerations;
+
+impl GenerationSource for FailingGenerations {
+    fn next_generation(&self) -> Result<CredentialGeneration, GenerationError> {
+        Err(GenerationError::Unavailable)
+    }
 }
 
 pub(super) struct RecordingSleeper {

@@ -2,7 +2,7 @@
 //!
 //! This is the operator-observable acceptance surface for roadmap item 2.2.1.
 //! It supplies only the process boundary — the argument vector, the process
-//! streams, and the production credential loader — to
+//! streams, and the production credential wiring from the library — to
 //! `repovecd::repository_listing_command::cli`, which owns the argument
 //! parsing, the usage text, and the exit-code mapping. The run acquires one
 //! credential through the mode named on the command line, drives one complete
@@ -21,35 +21,14 @@
 
 use std::{ffi::OsString, io, process::ExitCode};
 
-use camino::Utf8Path;
-use repovec_core::github_oauth::AccessToken;
 use repovecd::{
-    github_token_store::{EncryptedGitHubTokenStore, SystemCommandRunner, SystemdCredsEncryptor},
+    github_token_lifecycle::WitnessRegistry,
     repository_listing_command::{
-        CredentialError,
-        UserTokenLoader,
+        EncryptedUserTokens,
         cli::{CliRun, run},
+        configured_client_id,
     },
 };
-
-/// Loads the user credential through the encrypted store and `systemd-creds`.
-struct EncryptedUserTokens;
-
-impl UserTokenLoader for EncryptedUserTokens {
-    fn load_user_token(&self, root: &Utf8Path) -> Result<AccessToken, CredentialError> {
-        let encryptor = SystemdCredsEncryptor::new(SystemCommandRunner);
-        let store = EncryptedGitHubTokenStore::open(root, encryptor).map_err(|error| {
-            CredentialError::UserStore {
-                reason: error.to_string(),
-            }
-        })?;
-        store
-            .load_token()
-            .map_err(|error| CredentialError::UserStore {
-                reason: error.to_string(),
-            })
-    }
-}
 
 /// Installs the subscriber the run's structured events are reported through.
 ///
@@ -73,13 +52,13 @@ fn main() -> ExitCode {
     let mut stdout = process_stdout.lock();
     let process_stderr = io::stderr();
     let mut stderr = process_stderr.lock();
-    let loader = EncryptedUserTokens;
+    let source = EncryptedUserTokens::new(WitnessRegistry::new(), configured_client_id());
     let mut command_line = CliRun {
         arguments: &arguments,
         stdin: &mut stdin,
         stdout: &mut stdout,
         stderr: &mut stderr,
-        load_user_token: &loader,
+        credential_source: &source,
     };
 
     ExitCode::from(run(&mut command_line))

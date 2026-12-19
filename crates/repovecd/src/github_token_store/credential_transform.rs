@@ -1,8 +1,10 @@
 //! Execute systemd credential transforms and interpret command failures.
 
+use std::time::Duration;
+
 use camino::Utf8Path;
 
-use super::{CommandRunner, LossyStderr, SystemdCredsError};
+use super::{CommandInvocation, CommandRunner, LossyStderr, StdoutCapture, SystemdCredsError};
 
 /// Borrows all inputs needed for one systemd credential transformation.
 pub(super) struct SystemdCredsTransform<'a, R>
@@ -19,6 +21,8 @@ where
     pub(super) name: Option<&'a str>,
     /// Credential bytes supplied through standard input rather than command arguments.
     pub(super) input: &'a [u8],
+    /// Deadline covering spawn, input, output, and exit.
+    pub(super) timeout: Duration,
 }
 
 /// Runs a credential transformation and returns stdout only on a zero exit status.
@@ -38,8 +42,34 @@ where
 
     let output = transform
         .runner
-        .run(transform.command, args, transform.input)
+        .run(CommandInvocation {
+            command: transform.command,
+            args,
+            stdin: transform.input,
+            timeout: transform.timeout,
+        })
         .map_err(SystemdCredsError::Run)?;
+    if output.timed_out {
+        return Err(SystemdCredsError::Timeout {
+            operation: transform.operation,
+            reaped: output.reaped,
+        });
+    }
+    match output.stdout_capture {
+        StdoutCapture::Complete => {}
+        StdoutCapture::Overflow => {
+            return Err(SystemdCredsError::OutputTooLarge {
+                operation: transform.operation,
+                reaped: output.reaped,
+            });
+        }
+        StdoutCapture::Incomplete => {
+            return Err(SystemdCredsError::CaptureIncomplete {
+                operation: transform.operation,
+                reaped: output.reaped,
+            });
+        }
+    }
     if output.status_code != Some(0) {
         return Err(SystemdCredsError::CommandFailed {
             operation: transform.operation,

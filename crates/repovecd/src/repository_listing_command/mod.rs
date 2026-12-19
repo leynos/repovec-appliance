@@ -26,23 +26,31 @@
 //!     github_repository_client::{GitHubApiEndpoint, ListingLimits},
 //!     repository_listing_command::{
 //!         CredentialError,
+//!         IssuedUserToken,
+//!         LifecycleCategory,
 //!         ListingMode,
 //!         ListingRun,
-//!         UserTokenLoader,
+//!         UserCredentialSource,
 //!         run_listing,
 //!     },
 //! };
 //!
 //! struct NoUserStore;
 //!
-//! impl UserTokenLoader for NoUserStore {
-//!     fn load_user_token(
-//!         &self,
-//!         _root: &camino::Utf8Path,
-//!     ) -> Result<repovec_core::github_oauth::AccessToken, CredentialError> {
+//! impl UserCredentialSource for NoUserStore {
+//!     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
 //!         Err(CredentialError::UserStore {
 //!             reason: "not configured in this example".to_owned(),
+//!             category: LifecycleCategory::ReauthenticationRequired,
 //!         })
+//!     }
+//!
+//!     fn report_rejection(
+//!         &self,
+//!         _root: &camino::Utf8Path,
+//!         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
+//!     ) -> Result<(), LifecycleCategory> {
+//!         Ok(())
 //!     }
 //! }
 //!
@@ -53,7 +61,7 @@
 //!     mode: ListingMode::InstallationStdin,
 //!     endpoint: GitHubApiEndpoint::github(),
 //!     limits: ListingLimits::defaults(),
-//!     load_user_token: &NoUserStore,
+//!     credential_source: &NoUserStore,
 //!     stdin: &mut stdin,
 //!     stdout: &mut stdout,
 //!     stderr: &mut stderr,
@@ -69,37 +77,41 @@
 pub mod cli;
 mod credential;
 mod output;
+mod production;
+mod run;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    io::{self, Read, Write},
-    time::Instant,
-};
+use std::io::{Read, Write};
 
 use camino::Utf8PathBuf;
-pub use credential::{CredentialError, MAX_INSTALLATION_TOKEN_BYTES, UserTokenLoader};
-use repovec_core::repository_listing::{
-    RepositoryListing,
-    RepositoryListingError,
-    RepositorySummary,
+pub use credential::{
+    CredentialError,
+    IssuedUserToken,
+    LifecycleCategory,
+    MAX_INSTALLATION_TOKEN_BYTES,
+    UserCredentialSource,
 };
-use tracing::{Span, error, info, info_span};
+pub use production::{EncryptedUserTokens, UserTokenAdapters, configured_client_id};
+use repovec_core::repository_listing::RepositoryListingError;
+pub use run::run_listing;
 
-use crate::github_repository_client::{
-    GitHubApiEndpoint,
-    GitHubCredential,
-    GitHubRepositoryClient,
-    ListingLimits,
-};
+use crate::github_repository_client::{GitHubApiEndpoint, ListingLimits};
 pub use crate::github_rest::credential::PrincipalKind;
 
 /// Where one listing run acquires its single credential.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ListingMode {
-    /// Load the encrypted user credential stored below this directory.
+    /// Obtain the stored user credential below this directory through the
+    /// lifecycle operation.
+    ///
+    /// This is a command, not a read: the operation may take the writer lease,
+    /// refresh over the network, validate once against GitHub, migrate a legacy
+    /// record, or retire a rejected generation in the encrypted store before it
+    /// returns a usable token. A run that presents a rejected token also
+    /// reports the rejection, which retires it.
     UserStore {
-        /// Directory the encrypted credential is read from.
+        /// Directory the encrypted credential is read and written under.
         root: Utf8PathBuf,
     },
     /// Read an already-issued installation token from standard input.
@@ -139,8 +151,9 @@ pub struct ListingRun<'a> {
     pub endpoint: GitHubApiEndpoint,
     /// Budgets bounding the traversal.
     pub limits: ListingLimits,
-    /// Loads a provisioned user credential when the mode names one.
-    pub load_user_token: &'a dyn UserTokenLoader,
+    /// Obtains and reports on a provisioned user credential when the mode
+    /// names one.
+    pub credential_source: &'a dyn UserCredentialSource,
     /// Standard input the installation mode reads its token from.
     pub stdin: &'a mut dyn Read,
     /// Stream that receives one `owner/name` line per observation.
@@ -221,142 +234,16 @@ impl RunFailure {
     }
 
     /// Returns the stable category recorded for this failure.
+    ///
+    /// A credential failure names the lifecycle category it observed, so a
+    /// journal reader can tell a transient retry from a required login without
+    /// reading source. An installation-input failure is its own category,
+    /// because it never reaches the lifecycle operation.
     const fn category(&self) -> &'static str {
         match self {
-            Self::Credential(_) => "credential_failure",
+            Self::Credential(CredentialError::UserStore { category, .. }) => category.as_str(),
+            Self::Credential(CredentialError::StandardInput { .. }) => "credential_input",
             Self::Listing(error) => error.category(),
         }
     }
-}
-
-/// Elapsed time and the span every event of one run is reported under.
-struct RunContext<'a> {
-    /// Span the run's events are parented to.
-    span: &'a Span,
-    /// Instant the run started.
-    started: Instant,
-}
-
-impl RunContext<'_> {
-    /// Returns elapsed whole milliseconds, saturating rather than wrapping.
-    fn elapsed_ms(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
-/// Acquires one credential, runs one completed traversal, and writes it out.
-///
-/// A failed traversal writes nothing to stdout. An output failure can leave a
-/// prefix of the observations on stdout, because a stream cannot be rolled
-/// back once a line has been written.
-#[must_use]
-pub fn run_listing(run: &mut ListingRun<'_>) -> RunStatus {
-    let principal = run.mode.principal();
-    let context = RunContext {
-        span: &info_span!("repository_listing.run", principal = principal.as_str()),
-        started: Instant::now(),
-    };
-    record_start(&context);
-    match attempt(run) {
-        Ok(repositories) => write_output(run, &repositories, &context),
-        Err(failure) => report_failure(run, principal, &failure, &context),
-    }
-}
-
-/// Records that one run has started authenticating as its principal.
-fn record_start(context: &RunContext<'_>) {
-    info!(parent: context.span, "repository listing run started");
-}
-
-/// Records a completed run with its accepted record count.
-fn record_completion(context: &RunContext<'_>, records: usize) {
-    info!(
-        parent: context.span,
-        records,
-        elapsed_ms = context.elapsed_ms(),
-        "repository listing run completed"
-    );
-}
-
-/// Acquires the credential and runs the adapter for its principal.
-fn attempt(run: &mut ListingRun<'_>) -> Result<Vec<RepositorySummary>, RunFailure> {
-    let credential = credential::acquire(&run.mode, run.load_user_token, run.stdin)
-        .map_err(RunFailure::Credential)?;
-    list(&run.endpoint, credential, run.limits).map_err(RunFailure::Listing)
-}
-
-/// Runs the adapter for the credential's principal and returns its observations.
-fn list(
-    endpoint: &GitHubApiEndpoint,
-    credential: GitHubCredential,
-    limits: ListingLimits,
-) -> Result<Vec<RepositorySummary>, RepositoryListingError> {
-    GitHubRepositoryClient::new(endpoint.clone(), credential, limits)?.list_repositories()
-}
-
-/// Writes the observations, then records completion, and maps the outcome.
-///
-/// Completion is recorded only after every observation reached the output
-/// stream, so a failed write never leaves a completion event describing a run
-/// the operator did not receive.
-fn write_output(
-    run: &mut ListingRun<'_>,
-    repositories: &[RepositorySummary],
-    context: &RunContext<'_>,
-) -> RunStatus {
-    match output::write_observations(run.stdout, repositories) {
-        Ok(()) => {
-            record_completion(context, repositories.len());
-            RunStatus::Success
-        }
-        Err(failure) => {
-            error!(
-                parent: context.span,
-                category = "output_failure",
-                records = repositories.len(),
-                elapsed_ms = context.elapsed_ms(),
-                "repository listing output failed"
-            );
-            diagnostic_status(
-                output::write_output_failure(run.stderr, &failure),
-                RunStatus::OutputFailure,
-            )
-        }
-    }
-}
-
-/// Reports a failed run and returns the status it maps to.
-fn report_failure(
-    run: &mut ListingRun<'_>,
-    principal: PrincipalKind,
-    failure: &RunFailure,
-    context: &RunContext<'_>,
-) -> RunStatus {
-    error!(
-        parent: context.span,
-        category = failure.category(),
-        elapsed_ms = context.elapsed_ms(),
-        "repository listing run failed"
-    );
-    diagnostic_status(write_diagnostic(run, principal, failure), failure.status())
-}
-
-/// Writes the diagnostic that matches the failure.
-fn write_diagnostic(
-    run: &mut ListingRun<'_>,
-    principal: PrincipalKind,
-    failure: &RunFailure,
-) -> io::Result<()> {
-    match failure {
-        RunFailure::Credential(error) => output::write_credential_failure(run.stderr, error),
-        RunFailure::Listing(error) => output::write_listing_failure(run.stderr, principal, error),
-    }
-}
-
-/// Maps whether the diagnostic reached its stream to the run status.
-///
-/// A failed diagnostic write is reported on its own, because the operator no
-/// longer has the message that explains the earlier failure.
-fn diagnostic_status(written: io::Result<()>, reported: RunStatus) -> RunStatus {
-    written.map_or(RunStatus::DiagnosticFailure, |()| reported)
 }

@@ -7,22 +7,34 @@ use std::{
 };
 
 use monotony::test_util::QueuedMonotonicClock;
-use repovec_core::github_oauth::{AccessToken, ClientId, TokenPollOutcome};
+use repovec_core::github_oauth::{ClientId, TokenPollOutcome, lifecycle::UnixSeconds};
 use rstest::{fixture, rstest};
 
 use super::{
     DeviceFlowLoginRequest,
     DeviceFlowRunError,
     DeviceFlowRuntime,
+    NeverAbort,
+    StdMonotonicClock,
     TerminalDeviceFlowError,
     complete_device_flow,
+    polling::POLL_WAIT_SLICE,
 };
 use crate::tracing_test::capture_info_logs;
 
 #[path = "tests_support.rs"]
 mod support;
 
-use support::{FakeApi, FakeApiError, FakeStore, FakeStoreError, RecordingSleeper};
+use support::{
+    CountingGenerations,
+    FakeApi,
+    FakeApiError,
+    FakeStore,
+    FakeStoreError,
+    FixedWallClock,
+    RecordingSleeper,
+    issued,
+};
 
 #[rstest]
 fn happy_path_stores_the_authorized_token(
@@ -31,7 +43,7 @@ fn happy_path_stores_the_authorized_token(
 ) {
     let api = FakeApi::new(vec![
         TokenPollOutcome::AuthorizationPending,
-        TokenPollOutcome::Authorized(AccessToken::new("gho_secret", ["repo"])),
+        TokenPollOutcome::Authorized(issued("gho_secret")),
     ]);
     let store = FakeStore::new();
 
@@ -39,15 +51,37 @@ fn happy_path_stores_the_authorized_token(
     let result = complete_device_flow(&runtime, &login_request, |_| {})
         .expect("device flow should complete");
 
-    assert_eq!(result.prompt.user_code.as_str(), "ABCD-1234");
-    assert_eq!(result.token.secret(), "gho_secret");
     assert_eq!(
-        store.tokens.borrow().as_slice(),
-        [AccessToken::new("gho_secret", ["repo"])]
+        result.prompt.user_code.as_str(),
+        "ABCD-1234",
+        "the completed flow returns the prompt user code"
     );
     assert_eq!(
-        *recording_sleeper.sleeps.borrow(),
-        [Duration::from_secs(5), Duration::from_secs(5)]
+        result.credential.access_token.secret(),
+        "gho_secret",
+        "the completed flow returns the authorized access token"
+    );
+    assert_eq!(
+        store
+            .credentials
+            .borrow()
+            .first()
+            .expect("one credential should be committed")
+            .credential
+            .access_token
+            .secret(),
+        "gho_secret",
+        "the stored credential carries the authorized access token"
+    );
+    let sleeps = recording_sleeper.sleeps.borrow();
+    assert!(
+        sleeps.iter().all(|slice| *slice <= POLL_WAIT_SLICE),
+        "each wait slice must stay within the bounded slice, got {sleeps:?}"
+    );
+    assert_eq!(
+        sleeps.iter().copied().sum::<Duration>(),
+        Duration::from_secs(10),
+        "two polling attempts must wait two advertised intervals"
     );
 }
 
@@ -58,63 +92,23 @@ fn slow_down_increases_the_next_sleep(
 ) {
     let api = FakeApi::new(vec![
         TokenPollOutcome::SlowDown,
-        TokenPollOutcome::Authorized(AccessToken::new("gho_secret", ["repo"])),
+        TokenPollOutcome::Authorized(issued("gho_secret")),
     ]);
     let store = FakeStore::new();
 
     let runtime = DeviceFlowRuntime::new(&api, &store, &recording_sleeper);
     complete_device_flow(&runtime, &login_request, |_| {}).expect("device flow should complete");
 
-    assert_eq!(
-        *recording_sleeper.sleeps.borrow(),
-        [Duration::from_secs(5), Duration::from_secs(10)]
+    let sleeps = recording_sleeper.sleeps.borrow();
+    assert!(
+        sleeps.iter().all(|slice| *slice <= POLL_WAIT_SLICE),
+        "each wait slice must stay within the bounded slice, got {sleeps:?}"
     );
-}
-
-/// The adapter response, terminal error, and post-condition one case pins.
-struct TerminalCase {
-    api: FakeApi,
-    expected_error: TerminalDeviceFlowError,
-    assert_post_condition: fn(&FakeStore, &RecordingSleeper),
-}
-
-#[rstest]
-#[case::access_denied(TerminalCase {
-    api: FakeApi::new(vec![TokenPollOutcome::AccessDenied]),
-    expected_error: TerminalDeviceFlowError::AccessDenied,
-    assert_post_condition: token_store_is_empty,
-})]
-#[case::local_expiry(TerminalCase {
-    api: FakeApi::new(vec![TokenPollOutcome::AuthorizationPending])
-        .with_expires_in(Duration::from_secs(4)),
-    expected_error: TerminalDeviceFlowError::ExpiredToken,
-    assert_post_condition: no_sleep_before_the_deadline,
-})]
-fn terminal_outcomes_stop_without_side_effects(
-    login_request: DeviceFlowLoginRequest,
-    recording_sleeper: RecordingSleeper,
-    #[case] case: TerminalCase,
-) {
-    let store = FakeStore::new();
-
-    let runtime = DeviceFlowRuntime::new(&case.api, &store, &recording_sleeper);
-    let result = complete_device_flow(&runtime, &login_request, |_| {});
-
-    assert!(matches!(
-        result,
-        Err(DeviceFlowRunError::Terminal(error)) if error == case.expected_error
-    ));
-    (case.assert_post_condition)(&store, &recording_sleeper);
-}
-
-/// Access denial must not leave a token behind.
-fn token_store_is_empty(store: &FakeStore, _sleeper: &RecordingSleeper) {
-    assert!(store.tokens.borrow().is_empty());
-}
-
-/// Local expiry must be detected before another sleep is attempted.
-fn no_sleep_before_the_deadline(_store: &FakeStore, sleeper: &RecordingSleeper) {
-    assert!(sleeper.sleeps.borrow().is_empty());
+    assert_eq!(
+        sleeps.iter().copied().sum::<Duration>(),
+        Duration::from_secs(15),
+        "a slowdown must extend the cumulative polling wait from 5 to 15 seconds"
+    );
 }
 
 #[rstest]
@@ -135,13 +129,19 @@ fn expiry_uses_the_injected_clock(login_request: DeviceFlowLoginRequest) {
     let runtime = DeviceFlowRuntime::with_clock(&api, &store, &sleeper, &clock);
     let result = complete_device_flow(&runtime, &login_request, |_| {});
 
-    assert!(matches!(
-        result,
-        Err(DeviceFlowRunError::Terminal(
-            TerminalDeviceFlowError::ExpiredToken
-        )),
-    ));
-    assert!(sleeper.sleeps.borrow().is_empty());
+    assert!(
+        matches!(
+            result,
+            Err(DeviceFlowRunError::Terminal(
+                TerminalDeviceFlowError::ExpiredToken
+            ))
+        ),
+        "the injected clock must expose local expiry, got {result:?}"
+    );
+    assert!(
+        sleeper.sleeps.borrow().is_empty(),
+        "expiry before the first wait must not sleep"
+    );
 }
 
 #[rstest]
@@ -159,14 +159,23 @@ fn local_expiry_emits_terminal_metric(login_request: DeviceFlowLoginRequest) {
         capture_info_logs(|| complete_device_flow(&runtime, &login_request, |_| {}))
             .expect("capturing tracing logs should succeed");
 
-    assert!(matches!(
-        result,
-        Err(DeviceFlowRunError::Terminal(
-            TerminalDeviceFlowError::ExpiredToken
-        )),
-    ));
-    assert!(logs.contains("metric.github_device_flow_terminal_total"));
-    assert!(logs.contains("expired_token"));
+    assert!(
+        matches!(
+            result,
+            Err(DeviceFlowRunError::Terminal(
+                TerminalDeviceFlowError::ExpiredToken
+            ))
+        ),
+        "local expiry must return ExpiredToken, got {result:?}"
+    );
+    assert!(
+        logs.contains("metric.github_device_flow_terminal_total"),
+        "local expiry must emit the terminal outcome metric"
+    );
+    assert!(
+        logs.contains("expired_token"),
+        "the terminal metric labels the expired outcome"
+    );
 }
 
 #[rstest]
@@ -181,17 +190,39 @@ fn prompt_is_presented_before_first_sleep_or_poll(login_request: DeviceFlowLogin
 
     let runtime = DeviceFlowRuntime::new(&api, &store, &sleeper);
     let result = complete_device_flow(&runtime, &login_request, |prompt| {
-        assert_eq!(prompt.user_code.as_str(), "ABCD-1234");
+        assert_eq!(
+            prompt.user_code.as_str(),
+            "ABCD-1234",
+            "the prompt presents the server-issued user code"
+        );
         events.borrow_mut().push("prompt");
     });
 
-    assert!(matches!(
-        result,
-        Err(DeviceFlowRunError::Terminal(
-            TerminalDeviceFlowError::AccessDenied
-        )),
-    ));
-    assert_eq!(*events.borrow(), ["prompt", "sleep", "poll"]);
+    assert!(
+        matches!(
+            result,
+            Err(DeviceFlowRunError::Terminal(
+                TerminalDeviceFlowError::AccessDenied
+            ))
+        ),
+        "the scripted denial must end the flow, got {result:?}"
+    );
+    let recorded = events.borrow();
+    let first = recorded.first().copied();
+    assert_eq!(first, Some("prompt"), "prompt must be first");
+    assert_eq!(
+        recorded.last().copied(),
+        Some("poll"),
+        "the token poll must follow every wait slice, got {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .skip(1)
+            .take(recorded.len().saturating_sub(2))
+            .all(|event| *event == "sleep"),
+        "only bounded wait slices may separate the prompt and poll, got {recorded:?}"
+    );
 }
 
 #[rstest]
@@ -204,26 +235,38 @@ fn reused_sleeper_starts_expiry_clock_per_login(
     let first_runtime = DeviceFlowRuntime::new(&first_api, &store, &recording_sleeper);
     let first_result = complete_device_flow(&first_runtime, &login_request, |_| {});
 
-    assert!(matches!(
-        first_result,
-        Err(DeviceFlowRunError::Terminal(
-            TerminalDeviceFlowError::AccessDenied
-        )),
-    ));
+    assert!(
+        matches!(
+            first_result,
+            Err(DeviceFlowRunError::Terminal(
+                TerminalDeviceFlowError::AccessDenied
+            ))
+        ),
+        "the first login must end with access denial, got {first_result:?}"
+    );
 
-    let second_api = FakeApi::new(vec![TokenPollOutcome::Authorized(AccessToken::new(
-        "gho_secret",
-        ["repo"],
-    ))])
-    .with_expires_in(Duration::from_secs(6));
+    let second_api = FakeApi::new(vec![TokenPollOutcome::Authorized(issued("gho_secret"))])
+        .with_expires_in(Duration::from_secs(6));
     let second_runtime = DeviceFlowRuntime::new(&second_api, &store, &recording_sleeper);
     let second_result = complete_device_flow(&second_runtime, &login_request, |_| {});
 
     let completed = second_result.expect("second login should complete");
-    assert_eq!(completed.token.secret(), "gho_secret");
     assert_eq!(
-        store.tokens.borrow().as_slice(),
-        [AccessToken::new("gho_secret", ["repo"])]
+        completed.credential.access_token.secret(),
+        "gho_secret",
+        "the second login returns its own access token"
+    );
+    assert_eq!(
+        store
+            .credentials
+            .borrow()
+            .first()
+            .expect("one credential should be committed")
+            .credential
+            .access_token
+            .secret(),
+        "gho_secret",
+        "the second login stores its own access token"
     );
 }
 
@@ -239,7 +282,7 @@ fn reused_sleeper_starts_expiry_clock_per_login(
     ExpectedRunError::OAuth(FakeApiError::Poll)
 )]
 #[case::store(
-    FakeApi::new(vec![TokenPollOutcome::Authorized(AccessToken::new("gho_secret", ["repo"]))]),
+    FakeApi::new(vec![TokenPollOutcome::Authorized(issued("gho_secret"))]),
     FakeStore::failing(FakeStoreError::Store),
     ExpectedRunError::Storage(FakeStoreError::Store),
 )]
@@ -258,10 +301,16 @@ fn adapter_errors_are_propagated(
 
     match (result, expected_error) {
         (Err(DeviceFlowRunError::OAuth(actual)), ExpectedRunError::OAuth(expected_oauth)) => {
-            assert_eq!(actual, expected_oauth);
+            assert_eq!(
+                actual, expected_oauth,
+                "the OAuth adapter error is propagated unchanged"
+            );
         }
         (Err(DeviceFlowRunError::Storage(actual)), ExpectedRunError::Storage(expected_storage)) => {
-            assert_eq!(actual, expected_storage);
+            assert_eq!(
+                actual, expected_storage,
+                "the storage adapter error is propagated unchanged"
+            );
         }
         (actual, unmatched_expected) => {
             panic!("expected {unmatched_expected:?}, got {actual:?}");
@@ -273,6 +322,56 @@ fn adapter_errors_are_propagated(
 enum ExpectedRunError {
     OAuth(FakeApiError),
     Storage(FakeStoreError),
+}
+
+#[rstest]
+fn the_issuance_time_and_generation_are_committed(login_request: DeviceFlowLoginRequest) {
+    let api = FakeApi::new(vec![TokenPollOutcome::Authorized(issued("gho_secret"))]);
+    let store = FakeStore::new();
+    let sleeper = RecordingSleeper {
+        sleeps: RefCell::new(Vec::new()),
+        events: None,
+    };
+    let clock = StdMonotonicClock;
+    let wall = FixedWallClock {
+        now: UnixSeconds::new(1_000),
+    };
+    let generations = CountingGenerations::starting_at(7);
+    let control = NeverAbort;
+    let runtime = DeviceFlowRuntime {
+        api: &api,
+        store: &store,
+        sleeper: &sleeper,
+        clock: &clock,
+        wall: &wall,
+        generations: &generations,
+        control: &control,
+    };
+
+    let completed = complete_device_flow(&runtime, &login_request, |_| {})
+        .expect("the device flow should complete");
+
+    assert_eq!(
+        completed.generation.to_u128(),
+        7,
+        "the completed flow should report the committed generation"
+    );
+    let stored = store.credentials.borrow();
+    let record = stored.first().expect("one credential should be committed");
+    assert_eq!(
+        record.metadata.issued_at,
+        UnixSeconds::new(1_000),
+        "the conservative issuance time should be persisted"
+    );
+    assert_eq!(
+        record.metadata.generation.to_u128(),
+        7,
+        "the committed record should carry the drawn generation"
+    );
+    assert!(
+        !record.metadata.has_refresh,
+        "a response without a refresh token must not claim refresh capability"
+    );
 }
 
 #[fixture]
@@ -290,3 +389,10 @@ fn recording_sleeper() -> RecordingSleeper {
         events: None,
     }
 }
+
+#[path = "tests_budget.rs"]
+mod budget;
+#[path = "tests_fallible_adapters.rs"]
+mod fallible_adapters;
+#[path = "tests_terminal.rs"]
+mod terminal;

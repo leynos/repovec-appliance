@@ -27,6 +27,9 @@
 - [ADR 0004: Terminate MCP and manage grepai backends](adrs/adr-0004-grepai-backend-bridge.md):
   separation of the protocol lifecycle from pooled grepai subprocesses, with
   authorization of each tool call.
+- [ADR 0005: GitHub token lifecycle](adrs/adr-0005-github-token-lifecycle.md):
+  one serialized credential source, generations, durable retirement, and the
+  proof scope for stored user tokens.
 - [Complexity antipatterns and refactoring strategies](complexity-antipatterns-and-refactoring-strategies.md):
   maintainability and refactoring reference for contributors working in the
   codebase.
@@ -41,6 +44,8 @@
   pre-implementation plan for roadmap item `2.1.1`.
 - [GitHub device-flow OAuth client retrospective](execplans/2-1-1-implement-device-flow-oauth-client-retrospective.md):
   execution evidence and validation notes for roadmap item `2.1.1`.
+- [Token refresh and expiry handling ExecPlan](execplans/2-1-2-token-refresh-and-expiry-handling.md):
+  completed implementation and verification record for roadmap item `2.1.2`.
 - [Qdrant API-key authentication ExecPlan](execplans/1-2-2-configure-qdrant-api-key-authentication.md):
   delivery plan and validation notes for roadmap item `1.2.2`.
 - [Qdrant liveness validation ExecPlan](execplans/1-2-3-validate-qdrant-liveness-from-rust.md):

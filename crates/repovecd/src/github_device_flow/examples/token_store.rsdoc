@@ -3,7 +3,11 @@
 ```
 use std::{cell::RefCell, convert::Infallible};
 
-use repovec_core::github_oauth::AccessToken;
+use repovec_core::github_oauth::{
+    AccessToken,
+    IssuedCredential,
+    lifecycle::{CredentialGeneration, CredentialLifetime, CredentialMetadata, ReadyCredential, UnixSeconds},
+};
 use repovecd::github_device_flow::TokenStore;
 
 struct Store {
@@ -13,15 +17,33 @@ struct Store {
 impl TokenStore for Store {
     type Error = Infallible;
 
-    fn store(&self, token: &AccessToken) -> Result<(), Self::Error> {
-        self.bearer_secrets.borrow_mut().push(token.secret().to_owned());
+    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error> {
+        self.bearer_secrets
+            .borrow_mut()
+            .push(credential.credential.access_token.secret().to_owned());
         Ok(())
     }
 }
 
-let store = Store { bearer_secrets: RefCell::new(Vec::new()) };
+let store = Store {
+    bearer_secrets: RefCell::new(Vec::new()),
+};
+let issued = IssuedCredential {
+    access_token: AccessToken::new("gho_token", ["repo"]),
+    refresh_token: None,
+    lifetime: CredentialLifetime::default(),
+};
+let ready = ReadyCredential {
+    credential: issued,
+    metadata: CredentialMetadata::new(
+        CredentialGeneration::from_u128(1),
+        UnixSeconds::new(100),
+        CredentialLifetime::default(),
+        false,
+    ),
+};
 
-store.store(&AccessToken::new("gho_token", ["repo"]))?;
+store.store(&ready)?;
 
 assert_eq!(store.bearer_secrets.borrow()[0], "gho_token");
 # Ok::<(), Infallible>(())

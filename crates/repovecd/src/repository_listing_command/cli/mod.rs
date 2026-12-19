@@ -14,20 +14,28 @@
 //!
 //! use repovecd::repository_listing_command::{
 //!     CredentialError,
-//!     UserTokenLoader,
+//!     IssuedUserToken,
+//!     LifecycleCategory,
+//!     UserCredentialSource,
 //!     cli::{CliRun, run},
 //! };
 //!
 //! struct NoUserStore;
 //!
-//! impl UserTokenLoader for NoUserStore {
-//!     fn load_user_token(
-//!         &self,
-//!         _root: &camino::Utf8Path,
-//!     ) -> Result<repovec_core::github_oauth::AccessToken, CredentialError> {
+//! impl UserCredentialSource for NoUserStore {
+//!     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
 //!         Err(CredentialError::UserStore {
 //!             reason: "not configured in this example".to_owned(),
+//!             category: LifecycleCategory::Configuration,
 //!         })
+//!     }
+//!
+//!     fn report_rejection(
+//!         &self,
+//!         _root: &camino::Utf8Path,
+//!         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
+//!     ) -> Result<(), LifecycleCategory> {
+//!         Ok(())
 //!     }
 //! }
 //!
@@ -40,7 +48,7 @@
 //!     stdin: &mut stdin,
 //!     stdout: &mut stdout,
 //!     stderr: &mut stderr,
-//!     load_user_token: &NoUserStore,
+//!     credential_source: &NoUserStore,
 //! };
 //!
 //! // The usage text is available without a credential or a request.
@@ -56,7 +64,7 @@ use std::{
 
 use camino::Utf8PathBuf;
 
-use super::{ListingMode, ListingRun, RunStatus, UserTokenLoader, run_listing};
+use super::{ListingMode, ListingRun, RunStatus, UserCredentialSource, run_listing};
 use crate::github_repository_client::{GitHubApiEndpoint, ListingLimits};
 
 /// Exit status for a command line the listing cannot act on.
@@ -83,8 +91,9 @@ pub struct CliRun<'a> {
     pub stdout: &'a mut dyn Write,
     /// Stream that receives a usage or failure diagnostic.
     pub stderr: &'a mut dyn Write,
-    /// Loads a provisioned user credential when the mode names one.
-    pub load_user_token: &'a dyn UserTokenLoader,
+    /// Obtains and reports on a provisioned user credential when the mode
+    /// names one.
+    pub credential_source: &'a dyn UserCredentialSource,
 }
 
 /// Runs the command line against production GitHub and returns its status.
@@ -100,20 +109,28 @@ pub struct CliRun<'a> {
 ///
 /// use repovecd::repository_listing_command::{
 ///     CredentialError,
-///     UserTokenLoader,
+///     IssuedUserToken,
+///     LifecycleCategory,
+///     UserCredentialSource,
 ///     cli::{CliRun, run},
 /// };
 ///
 /// struct NoUserStore;
 ///
-/// impl UserTokenLoader for NoUserStore {
-///     fn load_user_token(
-///         &self,
-///         _root: &camino::Utf8Path,
-///     ) -> Result<repovec_core::github_oauth::AccessToken, CredentialError> {
+/// impl UserCredentialSource for NoUserStore {
+///     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
 ///         Err(CredentialError::UserStore {
 ///             reason: "not configured in this example".to_owned(),
+///             category: LifecycleCategory::Configuration,
 ///         })
+///     }
+///
+///     fn report_rejection(
+///         &self,
+///         _root: &camino::Utf8Path,
+///         _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
+///     ) -> Result<(), LifecycleCategory> {
+///         Ok(())
 ///     }
 /// }
 ///
@@ -126,7 +143,7 @@ pub struct CliRun<'a> {
 ///     stdin: &mut stdin,
 ///     stdout: &mut stdout,
 ///     stderr: &mut stderr,
-///     load_user_token: &NoUserStore,
+///     credential_source: &NoUserStore,
 /// };
 ///
 /// assert_eq!(run(&mut command_line), 2);
@@ -182,7 +199,7 @@ fn run_listing_once(command_line: &mut CliRun<'_>, mode: ListingMode) -> u8 {
         mode,
         endpoint: GitHubApiEndpoint::github(),
         limits: ListingLimits::defaults(),
-        load_user_token: command_line.load_user_token,
+        credential_source: command_line.credential_source,
         stdin: &mut *command_line.stdin,
         stdout: &mut *command_line.stdout,
         stderr: &mut *command_line.stderr,

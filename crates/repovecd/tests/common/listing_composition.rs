@@ -1,31 +1,55 @@
 //! Fixtures for driving the one-shot listing composition offline.
 //!
 //! The composition is the same function the runnable example calls. These
-//! helpers supply its injectable parts: a credential loader backed by the real
-//! encrypted store with a reversible test encryptor, a loader that records an
-//! installation-mode leak, an output writer that fails on demand, and a runner
-//! that binds a loopback server and buffers both streams.
+//! helpers supply its injectable parts: a lifecycle-backed credential source
+//! over the real encrypted store with a reversible test encryptor, and a
+//! runner that binds a loopback server and buffers both streams.
 
 use std::{
     error::Error,
-    io::{self, Read, Write},
+    io::{self, Read},
+    time::Duration,
 };
 
 use camino::Utf8Path;
-use repovec_core::github_oauth::AccessToken;
+use repovec_core::github_oauth::{
+    AccessToken,
+    ClientId,
+    IssuedCredential,
+    lifecycle::{
+        CredentialGeneration,
+        CredentialLifetime,
+        CredentialMetadata,
+        ReadyCredential,
+        WallClock,
+    },
+};
 use repovec_test_helpers::recording_http::RecordingServer;
 use repovecd::{
+    github_device_flow::TokenStore,
+    github_oauth_client::DeviceFlowEndpoints,
     github_repository_client::{GitHubApiEndpoint, ListingLimits},
+    github_token_lifecycle::{SystemWallClock, WitnessRegistry},
     github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore},
     repository_listing_command::{
-        CredentialError,
+        EncryptedUserTokens,
         ListingMode,
         ListingRun,
         RunStatus,
-        UserTokenLoader,
+        UserCredentialSource,
+        UserTokenAdapters,
         run_listing,
     },
 };
+
+/// Lifetime granted to a valid stored test credential, in seconds.
+const TEST_CREDENTIAL_LIFETIME: Duration = Duration::from_secs(3_600);
+
+/// OAuth endpoint that always refuses a connection, used where no request
+/// must run.
+const UNUSED_ENDPOINT: &str = "http://127.0.0.1:9/oauth";
+/// API origin that always refuses a connection, used where no request must run.
+const UNUSED_IDENTITY: &str = "http://127.0.0.1:9";
 
 /// A reversible test encryptor that provides no cryptographic security.
 #[derive(Clone, Copy, Debug)]
@@ -47,68 +71,100 @@ impl CredentialEncryptor for ReversibleEncryptor {
     }
 }
 
-/// Loads the user credential through the real encrypted store.
-#[derive(Clone, Copy, Debug)]
-pub struct EncryptedUserTokens;
-
-impl UserTokenLoader for EncryptedUserTokens {
-    fn load_user_token(&self, root: &Utf8Path) -> Result<AccessToken, CredentialError> {
-        let store =
-            EncryptedGitHubTokenStore::open(root, ReversibleEncryptor).map_err(|error| {
-                CredentialError::UserStore {
-                    reason: error.to_string(),
-                }
-            })?;
-        store
-            .load_token()
-            .map_err(|error| CredentialError::UserStore {
-                reason: error.to_string(),
-            })
-    }
+/// Wiring options for the lifecycle-backed test credential source.
+#[derive(Default)]
+pub struct SourceWiring {
+    /// OAuth client identifier, when configured.
+    pub client_id: Option<ClientId>,
+    /// OAuth endpoints, or an unreachable fallback when no refresh is expected.
+    pub oauth: Option<DeviceFlowEndpoints>,
+    /// Identity endpoint, or an unreachable fallback when none is expected.
+    pub identity: Option<GitHubApiEndpoint>,
 }
 
-/// A loader whose call would mean installation mode read a user credential.
-#[derive(Clone, Copy, Debug)]
-pub struct UnusedUserTokens;
-
-impl UserTokenLoader for UnusedUserTokens {
-    fn load_user_token(&self, _root: &Utf8Path) -> Result<AccessToken, CredentialError> {
-        Err(CredentialError::UserStore {
-            reason: "installation mode must not read the user store".to_owned(),
-        })
-    }
+/// Builds the production credential source with test adapters.
+///
+/// # Errors
+///
+/// Returns the endpoint construction failure for the fallback loopback API
+/// origin.
+pub fn user_tokens(
+    witnesses: &WitnessRegistry,
+    wiring: SourceWiring,
+) -> Result<EncryptedUserTokens<ReversibleEncryptor>, Box<dyn Error>> {
+    user_tokens_with_encryptor(witnesses, wiring, ReversibleEncryptor)
 }
 
-/// A writer that refuses every byte past a fixed budget.
-#[derive(Debug)]
-pub struct ByteBudgetWriter {
-    /// Bytes accepted so far.
-    pub written: Vec<u8>,
-    /// Total bytes the writer will accept.
-    budget: usize,
+/// Builds the production credential source with an explicit encryptor.
+///
+/// # Errors
+///
+/// Returns the endpoint construction failure for any fallback loopback origin.
+pub fn user_tokens_with_encryptor<E>(
+    witnesses: &WitnessRegistry,
+    wiring: SourceWiring,
+    encryptor: E,
+) -> Result<EncryptedUserTokens<E>, Box<dyn Error>>
+where
+    E: CredentialEncryptor + Clone,
+{
+    let endpoints = wiring
+        .oauth
+        .unwrap_or_else(|| DeviceFlowEndpoints::new(UNUSED_ENDPOINT, UNUSED_ENDPOINT));
+    let identity = match wiring.identity {
+        Some(endpoint) => endpoint,
+        None => GitHubApiEndpoint::new(UNUSED_IDENTITY)?,
+    };
+    Ok(EncryptedUserTokens::with_adapters(
+        witnesses.clone(),
+        wiring.client_id,
+        UserTokenAdapters {
+            endpoints,
+            identity,
+            encryptor,
+        },
+    ))
 }
 
-impl ByteBudgetWriter {
-    /// Creates a writer that accepts exactly `budget` bytes.
-    #[must_use]
-    pub const fn new(budget: usize) -> Self {
-        Self {
-            written: Vec::new(),
-            budget,
-        }
-    }
+/// Commits one `Ready` user credential below `root` and witnesses it.
+///
+/// # Errors
+///
+/// Returns the store, lease, or clock failure that prevented the commit.
+pub fn store_user_token(
+    root: &Utf8Path,
+    secret: &str,
+    witnesses: &WitnessRegistry,
+) -> Result<CredentialGeneration, Box<dyn Error>> {
+    let generation = store_user_credential(root, secret)?;
+    witnesses.mark(generation, std::time::Instant::now());
+    Ok(generation)
 }
 
-impl Write for ByteBudgetWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if self.written.len().saturating_add(buffer.len()) > self.budget {
-            return Err(io::Error::other("the stream is closed"));
-        }
-        self.written.extend_from_slice(buffer);
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+/// Commits one `Ready` user credential below `root` and returns its generation.
+fn store_user_credential(
+    root: &Utf8Path,
+    secret: &str,
+) -> Result<CredentialGeneration, Box<dyn Error>> {
+    let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
+    let now = SystemWallClock.now()?;
+    let lifetime = CredentialLifetime {
+        access: Some(TEST_CREDENTIAL_LIFETIME),
+        refresh: None,
+    };
+    let credential = IssuedCredential {
+        access_token: AccessToken::new(secret, ["repo"]),
+        refresh_token: None,
+        lifetime,
+    };
+    let generation = CredentialGeneration::from_u128(1);
+    let metadata = CredentialMetadata::new(generation, now, lifetime, false);
+    let lease = store.acquire_lease()?;
+    lease.store(&ReadyCredential {
+        credential,
+        metadata,
+    })?;
+    Ok(generation)
 }
 
 /// Runs the composition against a loopback server with buffered streams.
@@ -124,7 +180,7 @@ pub fn run_buffered(
     server: &RecordingServer,
     mode: ListingMode,
     stdin: &mut dyn Read,
-    loader: &dyn UserTokenLoader,
+    source: &dyn UserCredentialSource,
 ) -> Result<(RunStatus, String, String), Box<dyn Error>> {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -132,7 +188,7 @@ pub fn run_buffered(
         mode,
         endpoint: GitHubApiEndpoint::new(server.origin())?,
         limits: ListingLimits::defaults(),
-        load_user_token: loader,
+        credential_source: source,
         stdin,
         stdout: &mut stdout,
         stderr: &mut stderr,

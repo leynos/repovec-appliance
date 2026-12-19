@@ -138,20 +138,62 @@ standard device-flow terminal responses:
 - `access_denied`: stop the login attempt because the user denied access.
 - `expired_token`: stop the login attempt because the device code expired.
 
-The access token is encrypted at rest in
+The credential pair is encrypted at rest in
 `/etc/repovec/github-oauth-token.cred`. Operators should treat that file as
 secret material even though it is encrypted. The encrypted credential is bound
 to the appliance through `systemd-creds` using the credential name
-`repovec-github-oauth-token`.
+`repovec-github-oauth-token`. The decrypted record is a versioned document that
+holds the access and refresh secrets, the advertised lifetimes, the last
+recorded clock observation, the durable lifecycle status, and a random
+credential generation.
 
-After a restart, the appliance restores only the bearer secret from this
-encrypted credential. Scope-dependent permissions must be revalidated against
-GitHub before the control plane relies on them, and operators may need to run a
-fresh login if that revalidation fails.
+### Token expiry, refresh, and reauthentication
 
-Roadmap item `2.1.1` provides the runtime client, encrypted token-store
-adapter, and mock-server test binary. The interactive TUI login screen is a
-later roadmap item and will call this authentication surface.
+GitHub may issue an expiring access token together with a refresh token. The
+appliance uses the lifetimes GitHub reports; it does not assume a fixed
+eight-hour or six-month lifetime and does not guess from token prefixes. When
+the stored access token reaches its known deadline, or GitHub rejects it with
+an authenticated `401`, the control plane refreshes it once when a usable
+refresh credential exists and otherwise starts one device authorization. A
+`403`, a rate limit, a `5xx`, or a transport failure is never treated as proof
+that the token expired.
+
+Refresh rotates both secrets: once the exchange succeeds, the previous pair
+stops working. The appliance therefore records a durable refresh intent before
+sending the request. A lost response, a failed local commit, or a restart that
+finds an unfinished refresh requires a fresh login instead of replaying a
+possibly consumed refresh credential. Every committed access token carries a
+random generation, so a rejection reported by another process retires only the
+credential it actually used.
+
+A credential written by a release before `2.1.2` is a bare bearer. It is
+migrated to the versioned record after a successful live validation. Migrating
+is one-way: downgrading to an older release requires logging in again.
+
+### Lifecycle events
+
+Lifecycle transitions are written to the journal through the appliance's
+structured `tracing` output: `token_loaded`, `token_expired`, `token_rejected`,
+`refresh_started`, `refresh_succeeded`, `refresh_failed`,
+`reauthentication_required`, `token_stored`, `token_rejection_stale`, and
+`token_rejection_unrecorded`. Each event names the credential generation and a
+bounded reason or outcome. No event contains an access token, refresh token,
+device code, user code, authorization header, or upstream error body.
+
+Repository listing in `--user-store` mode uses the same lifecycle source as
+every other consumer. It may refresh silently, never prompts, and reports
+reauthentication required as a credential failure (exit status 3) when the
+stored credential needs a fresh login. Set `REPOVEC_GITHUB_CLIENT_ID` for the
+example to allow a refresh exchange. Without it, an unexpired credential is
+still validated against GitHub; an expired credential that cannot refresh
+reports reauthentication required, while an expired credential with a refresh
+credential reports a configuration failure and keeps its stored record intact
+so it can be retried once the client identifier is supplied.
+
+Roadmap item `2.1.1` provided the runtime client, encrypted token-store
+adapter, and mock-server test binary; roadmap item `2.1.2` adds the lifecycle
+source described here. The interactive TUI login screen is a later roadmap item
+and will call this authentication surface.
 
 ## GitHub repository listing
 
@@ -172,10 +214,15 @@ cargo run -p repovecd --example list_github_repositories -- --help
 
 Exactly one credential mode is required:
 
-- `--user-store <DIR>` loads the encrypted user credential written by the
-  device flow, below the named directory (production: `/etc/repovec`). It lists
-  the repositories that user can see: owned, collaborator, and
-  organization-member repositories.
+- `--user-store <DIR>` obtains the stored user credential through the
+  lifecycle operation, below the named directory (production: `/etc/repovec`).
+  It lists the repositories that user can see: owned, collaborator, and
+  organization-member repositories. It may refresh an expired credential
+  silently when `REPOVEC_GITHUB_CLIENT_ID` names the OAuth app, never prompts,
+  and reports reauthentication required as a credential failure (exit status
+  3). Without that environment variable, an unexpired credential is validated
+  and an expired credential with refresh material fails as a configuration
+  error without retiring the stored record.
 - `--installation-token-stdin` reads an already-issued GitHub App installation
   access token from standard input. It lists the repositories that installation
   was granted. Issuing and refreshing installation tokens is separate work;

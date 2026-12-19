@@ -1,32 +1,60 @@
-//! Encrypted storage adapter for GitHub OAuth access tokens.
+//! Encrypted storage adapter for GitHub OAuth credentials.
+//!
+//! The adapter owns three things: the versioned plaintext record, the exclusive
+//! writer lease, and the `systemd-creds` boundary. A stored credential is
+//! written only through a held [`CredentialLease`], so no path can replace the
+//! record without excluding other writers. The record is encoded before it is
+//! encrypted, and a prefixed record that fails to decode is corrupt: it is
+//! never retried as a legacy bare bearer.
+//!
+//! Consumers obtain credentials through the lifecycle operation
+//! (`repovecd::github_token_lifecycle`), never through a store-level token
+//! reader. The store exposes only the record codec, the exclusive lease, and
+//! the `systemd-creds` encryption boundary.
 
-use std::{ffi::OsStr, time::Instant};
+use std::{
+    io::ErrorKind,
+    time::{Duration, Instant},
+};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use repovec_core::{GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, github_oauth::AccessToken};
-use thiserror::Error;
-use tracing::info_span;
-
-use crate::github_device_flow::TokenStore;
+use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
 mod atomic_write;
+mod backup;
 mod command_runner;
 mod credential_transform;
+mod errors;
+mod lease;
 mod observability;
+mod record;
 mod redaction;
 
 use atomic_write::write_atomically;
+pub use command_runner::{
+    CommandInvocation,
+    CommandOutput,
+    CommandRunner,
+    StdoutCapture,
+    SystemCommandRunner,
+};
 use credential_transform::{SystemdCredsTransform, run_systemd_creds_file_transform};
+pub use errors::{SystemdCredsError, TokenStoreError};
+pub use lease::{CredentialLease, LOCK_FILE, LeaseError};
 use observability::{info_token_store_load, info_token_store_write};
+pub(crate) use record::{LoadedRecord, StoredRecord};
 pub use redaction::LossyStderr;
 
 /// Credential identity supplied to both systemd encryption and decryption.
 const TOKEN_CREDENTIAL_NAME: &str = "repovec-github-oauth-token";
 /// Relative encrypted credential filename shared with the appliance configuration.
 const TOKEN_CREDENTIAL_FILE: &str = GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
+/// Deadline covering one `systemd-creds` invocation, capped by any remaining
+/// operation budget by the caller.
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Encrypts and decrypts token material before filesystem persistence.
+/// Encrypts and decrypts record material before filesystem persistence.
 ///
 /// # Examples
 ///
@@ -59,14 +87,14 @@ pub trait CredentialEncryptor {
     /// Error returned by the encryption adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Encrypts plaintext token bytes.
+    /// Encrypts plaintext record bytes.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when encryption fails.
     fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error>;
 
-    /// Decrypts ciphertext token bytes.
+    /// Decrypts ciphertext record bytes.
     ///
     /// # Errors
     ///
@@ -77,7 +105,7 @@ pub trait CredentialEncryptor {
 /// Encrypted GitHub token store rooted below `/etc/repovec`.
 #[derive(Debug)]
 pub struct EncryptedGitHubTokenStore<E> {
-    /// Directory capability that roots all encrypted token file access.
+    /// Directory capability that roots all encrypted credential file access.
     root: Dir,
     /// Adapter responsible for encrypting writes and decrypting reads.
     encryptor: E,
@@ -88,6 +116,10 @@ where
     E: CredentialEncryptor,
 {
     /// Opens a token store rooted at the supplied directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory cannot be opened.
     ///
     /// # Examples
     ///
@@ -104,10 +136,6 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the directory cannot be opened.
     pub fn open(root: &Utf8Path, encryptor: E) -> Result<Self, TokenStoreError<E::Error>> {
         Dir::open_ambient_dir(root, ambient_authority())
             .map(|opened_root| Self {
@@ -117,91 +145,79 @@ where
             .map_err(TokenStoreError::OpenRoot)
     }
 
-    /// Stores a token encrypted at rest.
+    /// Acquires the exclusive writer lease without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LeaseError::Busy`] immediately when another operation holds
+    /// the lease, and a typed error when the lock file cannot be opened or
+    /// locked.
     ///
     /// # Examples
     ///
     /// ```rust,no_run
-    /// # use repovec_core::github_oauth::AccessToken;
-    /// # use repovecd::github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore};
-    /// # fn store<E>(store: &EncryptedGitHubTokenStore<E>) -> Result<(), Box<dyn std::error::Error>>
-    /// # where E: CredentialEncryptor {
-    /// store.store_token(&AccessToken::new("gho_secret", ["repo"]))?;
-    ///
+    /// # use repovecd::github_token_store::{EncryptedGitHubTokenStore, SystemCommandRunner, SystemdCredsEncryptor};
+    /// # fn lease(root: &camino::Utf8Path) -> Result<(), Box<dyn std::error::Error>> {
+    /// let store =
+    ///     EncryptedGitHubTokenStore::open(root, SystemdCredsEncryptor::new(SystemCommandRunner))?;
+    /// let lease = store.acquire_lease()?;
+    /// drop(lease);
     /// # Ok(())
     /// # }
     /// ```
+    pub fn acquire_lease(&self) -> Result<CredentialLease<'_, E>, LeaseError> {
+        CredentialLease::acquire(self)
+    }
+
+    /// Returns the relative credential filename.
+    #[must_use]
+    pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }
+
+    /// Renames a corrupt record to an exclusive sibling backup and syncs the
+    /// directory, so explicit recovery never destroys the evidence.
     ///
     /// # Errors
     ///
-    /// Returns an error if encryption or atomic persistence fails.
-    pub fn store_token(&self, token: &AccessToken) -> Result<(), TokenStoreError<E::Error>> {
-        let span = info_span!("github_token_store.store");
+    /// Returns a typed storage error when the record cannot be preserved.
+    pub(crate) fn preserve_corrupt(&self) -> Result<(), TokenStoreError<E::Error>> {
+        backup::preserve_corrupt(self)
+    }
+
+    /// Reads, decrypts, and decodes the durable record.
+    fn read_record(&self) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
+        let span = tracing::info_span!("github_token_store.load");
         let _entered = span.enter();
         let started_at = Instant::now();
+        let result = match self.root.read(TOKEN_CREDENTIAL_FILE) {
+            Ok(ciphertext) => self
+                .encryptor
+                .decrypt(&ciphertext)
+                .map_err(TokenStoreError::Decrypt)
+                .and_then(record::decode),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(LoadedRecord::Missing),
+            Err(error) => Err(TokenStoreError::Read(error)),
+        };
+        if result.is_ok() {
+            info_token_store_load(started_at);
+        }
+        result
+    }
+
+    /// Encodes, encrypts, and atomically writes the durable record.
+    fn write_record(&self, record: &StoredRecord) -> Result<(), TokenStoreError<E::Error>> {
+        let span = tracing::info_span!("github_token_store.store");
+        let _entered = span.enter();
+        let started_at = Instant::now();
+        let plaintext = record::encode(record)?;
         let ciphertext = self
             .encryptor
-            .encrypt(token.secret().as_bytes())
+            .encrypt(&plaintext)
             .map_err(TokenStoreError::Encrypt)?;
         write_atomically(&self.root, TOKEN_CREDENTIAL_FILE, &ciphertext)
             .map_err(TokenStoreError::Write)?;
         info_token_store_write(started_at);
         Ok(())
     }
-
-    /// Loads and decrypts a token from disk.
-    ///
-    /// Reloaded tokens contain the persisted bearer secret only. Scope
-    /// information is not persisted because GitHub authorization scope is
-    /// discovered during the live login response and should be revalidated by
-    /// callers that need it after process restart.
-    ///
-    /// # Examples
-    ///
-    /// ```rust,no_run
-    /// # use repovecd::github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore};
-    /// # fn load<E>(store: &EncryptedGitHubTokenStore<E>) -> Result<(), Box<dyn std::error::Error>>
-    /// # where E: CredentialEncryptor {
-    /// let token = store.load_token()?;
-    ///
-    /// assert!(token.scopes().is_empty());
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the file cannot be read, decrypted, or decoded as
-    /// UTF-8.
-    pub fn load_token(&self) -> Result<AccessToken, TokenStoreError<E::Error>> {
-        let span = info_span!("github_token_store.load");
-        let _entered = span.enter();
-        let started_at = Instant::now();
-        let ciphertext = self
-            .root
-            .read(TOKEN_CREDENTIAL_FILE)
-            .map_err(TokenStoreError::Read)?;
-        let plaintext = self
-            .encryptor
-            .decrypt(&ciphertext)
-            .map_err(TokenStoreError::Decrypt)?;
-        let token = String::from_utf8(plaintext).map_err(TokenStoreError::Decode)?;
-        info_token_store_load(started_at);
-        Ok(AccessToken::new(token, std::iter::empty::<String>()))
-    }
-
-    /// Returns the relative credential filename.
-    #[must_use]
-    pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }
-}
-
-impl<E> TokenStore for EncryptedGitHubTokenStore<E>
-where
-    E: CredentialEncryptor,
-{
-    type Error = TokenStoreError<E::Error>;
-
-    fn store(&self, token: &AccessToken) -> Result<(), Self::Error> { self.store_token(token) }
 }
 
 /// Runs `systemd-creds` for credential encryption and decryption.
@@ -231,6 +247,27 @@ where
     pub const fn with_command(runner: R, command: Utf8PathBuf) -> Self { Self { runner, command } }
 }
 
+impl<R> SystemdCredsEncryptor<R>
+where
+    R: CommandRunner,
+{
+    /// Runs one `systemd-creds` transformation over the credential payload.
+    fn transform(
+        &self,
+        operation: &'static str,
+        input: &[u8],
+    ) -> Result<Vec<u8>, SystemdCredsError<R::Error>> {
+        run_systemd_creds_file_transform(&SystemdCredsTransform {
+            runner: &self.runner,
+            command: &self.command,
+            operation,
+            name: Some(TOKEN_CREDENTIAL_NAME),
+            input,
+            timeout: COMMAND_TIMEOUT,
+        })
+    }
+}
+
 impl<R> CredentialEncryptor for SystemdCredsEncryptor<R>
 where
     R: CommandRunner,
@@ -238,109 +275,23 @@ where
     type Error = SystemdCredsError<R::Error>;
 
     fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation: "encrypt",
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input: plaintext,
-        })
+        self.transform("encrypt", plaintext)
     }
 
     fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation: "decrypt",
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input: ciphertext,
-        })
+        self.transform("decrypt", ciphertext)
     }
 }
 
-/// Command runner boundary for invoking `systemd-creds`.
-pub trait CommandRunner {
-    /// Error returned by the runner.
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Runs a command and returns its output bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns the runner error when the process cannot be started, written to,
-    /// or waited on.
-    fn run<I, S>(
-        &self,
-        command: &Utf8Path,
-        args: I,
-        stdin: &[u8],
-    ) -> Result<CommandOutput, Self::Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>;
-}
-
-/// Output returned by a command runner.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CommandOutput {
-    /// Process exit code, or `None` if it was terminated by signal.
-    pub status_code: Option<i32>,
-    /// Captured standard error.
-    pub stderr: Vec<u8>,
-    /// Captured standard output.
-    pub stdout: Vec<u8>,
-}
-
-/// Production command runner backed by `std::process::Command`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemCommandRunner;
-
-/// Errors returned by encrypted token persistence.
-#[derive(Debug, Error)]
-pub enum TokenStoreError<E>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    /// The token store root could not be opened.
-    #[error("failed to open GitHub token store root")]
-    OpenRoot(#[source] std::io::Error),
-    /// The token could not be encrypted.
-    #[error("failed to encrypt GitHub OAuth token")]
-    Encrypt(#[source] E),
-    /// The encrypted token could not be written.
-    #[error("failed to write encrypted GitHub OAuth token")]
-    Write(#[source] std::io::Error),
-    /// The encrypted token could not be read.
-    #[error("failed to read encrypted GitHub OAuth token")]
-    Read(#[source] std::io::Error),
-    /// The encrypted token could not be decrypted.
-    #[error("failed to decrypt GitHub OAuth token")]
-    Decrypt(#[source] E),
-    /// The decrypted token was not UTF-8.
-    #[error("decrypted GitHub OAuth token was not UTF-8")]
-    Decode(#[source] std::string::FromUtf8Error),
-}
-
-/// Errors returned by the `systemd-creds` encryptor.
-#[derive(Debug, Error)]
-pub enum SystemdCredsError<E>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    /// The `systemd-creds` command failed to run.
-    #[error("failed to run systemd-creds")]
-    Run(#[source] E),
-    /// The `systemd-creds` command returned a non-zero exit status.
-    #[error("systemd-creds {operation} failed with status {status:?}: {stderr}")]
-    CommandFailed {
-        /// Operation name.
-        operation: &'static str,
-        /// Process exit status code.
-        status: Option<i32>,
-        /// Captured standard error.
-        stderr: LossyStderr,
-    },
-}
-
+#[cfg(test)]
+mod encryptor_tests;
+#[cfg(test)]
+#[path = "lease_tests.rs"]
+mod lease_tests;
+#[cfg(test)]
+mod record_tests;
+#[cfg(test)]
+#[path = "tests_support.rs"]
+mod support;
 #[cfg(test)]
 mod tests;

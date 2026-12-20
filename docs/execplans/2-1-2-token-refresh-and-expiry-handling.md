@@ -462,6 +462,13 @@ evidence must distinguish the two.
   overflow, adapter mapping cases, a poisoned-witness fail-closed test, listing
   seam tests, and an injection test over fake HTTP, clock, generation, sleeper,
   and cancellation adapters.
+- 2026-12-20 (CodeScene follow-up): The hosted CodeScene delta flagged new
+  duplication and large-assertion advisories introduced with round 5.
+  Device-flow completion and pending entry points share one traced runner while
+  preserving outcome metrics on the standalone path; configuration adapter
+  failures share one mapping; cancellation tests share a fixture and assertion
+  helpers; and the unused device-flow fake builds its error through one helper.
+  `cs delta origin/main` reports no issues.
 
 ## Outcomes & retrospective
 

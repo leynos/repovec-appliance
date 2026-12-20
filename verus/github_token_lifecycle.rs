@@ -14,8 +14,10 @@
 //! - `Obs` maps to `LifecycleObservation`: `now` is the wall-clock observation,
 //!   `clock_consistent` is false when the wall clock precedes recorded
 //!   evidence, `validation` is the live validation evidence, `prompting`
-//!   distinguishes the interactive and non-interactive invocation modes, and
-//!   `witnessed` is whether this process committed or validated the generation.
+//!   distinguishes the interactive and non-interactive invocation modes,
+//!   `client_configured` is whether refresh or device authorization has the
+//!   OAuth client identifier it needs, and `witnessed` is whether this process
+//!   committed or validated the generation.
 //! - `Store` adds the credential generation and the retired generations the
 //!   application records. The generation is an opaque label; only equality and
 //!   freshness matter.
@@ -29,8 +31,12 @@
 //! `allowed_decision` is the independent transition relation for one decision.
 //! `mirror_decide` is the executable mirror of the production kernel's branch
 //! structure; its postcondition proves that every action it returns is one the
-//! relation permits. The transition relation for durable commits is
-//! `commit_allowed`, and the rejection report relation is `apply_rejection`.
+//! relation permits. `rejected_decision` covers rejection recovery, including
+//! `InvalidateRejected` when an absent client identifier blocks refresh or
+//! device authorization. The transition relation for durable commits is
+//! `commit_allowed`, which includes `Commit::InvalidateRejected` rotating to a
+//! fresh generation with an already-reached access deadline; the rejection
+//! report relation is `apply_rejection`.
 //!
 //! Safety is stated as an invariant plus a per-decision guard. The invariant
 //! holds initially (an empty record, or a decoded record whose generation is

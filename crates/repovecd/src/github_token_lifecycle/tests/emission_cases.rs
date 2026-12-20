@@ -131,7 +131,8 @@ fn a_matching_rejection_emits_a_rejected_event() -> Result<(), Box<dyn std::erro
     let harness = ready_eight();
     harness
         .witnesses
-        .mark(CredentialGeneration::from_u128(8), harness.clock.now());
+        .mark(CredentialGeneration::from_u128(8), harness.clock.now())
+        .expect("the witness registry should accept the mark");
 
     let events = rejection_events(&harness, 8)?;
 

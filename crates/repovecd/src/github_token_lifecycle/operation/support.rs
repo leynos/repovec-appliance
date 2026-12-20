@@ -13,6 +13,7 @@ use repovec_core::github_oauth::{
         LifecycleState,
         TimeEvidence,
         UnixSeconds,
+        ValidationEvidence,
         WallClock,
         Witness,
     },
@@ -108,36 +109,97 @@ where
 }
 
 /// Returns the witness this process holds for the metadata's generation.
-pub(super) fn witness_for<H, A, S>(
+pub(super) fn witness_for<H, A, S, StoreError, OAuthError>(
     runtime: &LifecycleRuntime<'_, H, A, S>,
     metadata: &CredentialMetadata,
-) -> Witness {
-    if runtime
+) -> Result<Witness, LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
+    let witnessed = runtime
         .witnesses
         .witnessed_at(metadata.generation)
-        .is_some()
-    {
+        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
+    Ok(if witnessed.is_some() {
         Witness::Witnessed
     } else {
         Witness::Unwitnessed
-    }
+    })
 }
 
 /// Builds the time evidence for one decision, including the monotonic bound
 /// when this process witnessed the generation.
-pub(super) fn evidence_for<H, A, S>(
+pub(super) fn evidence_for<H, A, S, StoreError, OAuthError>(
     runtime: &LifecycleRuntime<'_, H, A, S>,
     metadata: &CredentialMetadata,
     now: UnixSeconds,
-) -> TimeEvidence {
+) -> Result<TimeEvidence, LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
     let elapsed = runtime
         .witnesses
-        .witnessed_at(metadata.generation)
-        .map(|start| runtime.clock.now().saturating_duration_since(start));
-    TimeEvidence {
+        .elapsed_since_issue(metadata.generation, runtime.clock.now())
+        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
+    Ok(TimeEvidence {
         now,
         elapsed_since_issue: elapsed,
-    }
+    })
+}
+
+/// Returns the wall-clock age since issuance, clamped at zero.
+pub(super) fn observed_age(metadata: &CredentialMetadata, now: UnixSeconds) -> Duration {
+    let seconds = now.get().saturating_sub(metadata.issued_at.get()).max(0);
+    Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
+}
+
+/// Marks a witness carrying the wall age accumulated since issuance.
+pub(super) fn mark_current_witness<H, A, S, StoreError, OAuthError>(
+    runtime: &LifecycleRuntime<'_, H, A, S>,
+    metadata: &CredentialMetadata,
+    now: UnixSeconds,
+) -> Result<(), LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
+    runtime
+        .witnesses
+        .mark_with_age(
+            metadata.generation,
+            runtime.clock.now(),
+            observed_age(metadata, now),
+        )
+        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))
+}
+
+/// Records a validation outcome as a witness for the metadata's generation.
+///
+/// The age accumulated from issuance to the witness mark is carried into the
+/// witness, so later decisions keep measuring elapsed time from issuance even
+/// if the wall clock moves backwards.
+pub(super) fn record_validation_witness<H, A, S, StoreError, OAuthError>(
+    runtime: &LifecycleRuntime<'_, H, A, S>,
+    metadata: &CredentialMetadata,
+    evidence: ValidationEvidence,
+    now: UnixSeconds,
+) -> Result<(), LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
+    let result = if evidence == ValidationEvidence::Accepted {
+        runtime.witnesses.mark_with_age(
+            metadata.generation,
+            runtime.clock.now(),
+            observed_age(metadata, now),
+        )
+    } else {
+        runtime.witnesses.clear(metadata.generation)
+    };
+    result.map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))
 }
 
 /// Builds a ready policy state.

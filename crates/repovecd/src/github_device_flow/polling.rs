@@ -142,15 +142,15 @@ where
     S: Sleeper,
 {
     wait_for_next_poll(runtime, polling.interval)?;
+    let timeout = runtime
+        .control
+        .step_limit()
+        .ok_or(DeviceFlowRunError::Aborted)?;
     polling.record_attempt();
     info!(
         attempt = polling.attempt,
         "metric.github_device_flow_poll_attempt_total"
     );
-    let timeout = runtime
-        .control
-        .step_limit()
-        .ok_or(DeviceFlowRunError::Aborted)?;
     runtime
         .api
         .poll_token(&request.client_id, authorization, timeout)

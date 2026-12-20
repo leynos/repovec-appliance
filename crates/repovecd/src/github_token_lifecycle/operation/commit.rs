@@ -106,3 +106,29 @@ where
         })
         .map_err(LifecycleFailure::Storage)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for device-flow failure mapping.
+
+    use std::convert::Infallible;
+
+    use super::{DeviceFlowRunError, LifecycleFailure, map_device_flow_failure};
+
+    #[test]
+    fn aborted_device_flow_maps_to_cancelled_only_when_cancelled() {
+        let cancelled: LifecycleFailure<Infallible, Infallible> =
+            map_device_flow_failure(DeviceFlowRunError::Aborted, true);
+        assert!(
+            matches!(cancelled, LifecycleFailure::Cancelled),
+            "an aborted flow with cancellation must report Cancelled, got {cancelled:?}"
+        );
+
+        let budget: LifecycleFailure<Infallible, Infallible> =
+            map_device_flow_failure(DeviceFlowRunError::Aborted, false);
+        assert!(
+            matches!(budget, LifecycleFailure::BudgetExceeded),
+            "an aborted flow without cancellation must report BudgetExceeded, got {budget:?}"
+        );
+    }
+}

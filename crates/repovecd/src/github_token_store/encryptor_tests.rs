@@ -200,9 +200,9 @@ fn atomic_writes_use_unique_temporary_files_under_concurrency() {
             let writer_root_path = root_path.clone();
             let writer_start_barrier = Arc::clone(&start_barrier);
             thread::spawn(move || {
-                let opened_root = Dir::open_ambient_dir(&writer_root_path, ambient_authority())
-                    .expect("temporary root should open");
+                let opened_result = Dir::open_ambient_dir(&writer_root_path, ambient_authority());
                 writer_start_barrier.wait();
+                let opened_root = opened_result.expect("temporary root should open");
                 let contents = format!("ciphertext-{index}");
                 super::atomic_write::write_atomically(
                     &opened_root,

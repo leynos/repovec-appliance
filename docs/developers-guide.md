@@ -1448,12 +1448,17 @@ otherwise keep the pipes open. Its private `streams` child drives the
 nonblocking standard-input, stdout, and stderr pipes from one event loop, owns
 the record-derived stdout cap, and closes every pipe before returning, so no
 reader or writer thread can remain blocked on a descendant's descriptor. The
-runner signals a process group only while the direct child is unreaped; if it
-terminates a group while standard output is still open, or a grace wait expires
-with standard output still open, it reports `StdoutCapture::Incomplete` rather
-than accepting an interrupted prefix as complete. The `credential_transform`
-child builds the `systemd-creds` arguments and maps command output and failures
-into the transform result. `SystemdCredsTransform`, its fields, and
+runner signals a process group only while the direct child is unreaped; it also
+signals on stdout overflow when the direct child has already exited or overflow
+surfaces during the post-exit grace wait, so a same-group descendant that
+redirects both output streams cannot outlive the run. Post-exit output draining
+is capped at the invocation deadline; if the deadline expires with output still
+open, the runner terminates the group and reports a timeout. If it terminates a
+group while standard output is still open, or a grace wait expires with
+standard output still open, it reports `StdoutCapture::Incomplete` rather than
+accepting an interrupted prefix as complete. The `credential_transform` child
+builds the `systemd-creds` arguments and maps command output and failures into
+the transform result. `SystemdCredsTransform`, its fields, and
 `run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
 and decrypt implementations.
 
@@ -1519,9 +1524,11 @@ The proof inventory is:
   `commits_preserve_invariant`), retirement permanence
   (`retirement_is_permanent` with the sequence lemmas), matching and stale
   rejection behaviour (`matching_rejection_retires`,
-  `stale_rejection_preserves_store`), and refinement of the executable mirror
-  to the independent relation (`mirror_decide`, `mirror_recover`,
-  `prompt_or_reauth`).
+  `stale_rejection_preserves_store`), rejected-token invalidation safety
+  (`invalidation_blocks_release`, with the `rejected_decision` relation and
+  `Commit::InvalidateRejected`), and refinement of the executable mirror to the
+  independent relation (`mirror_decide`, `mirror_recover`, `prompt_or_reauth`).
+  `make verus` reports `21 verified, 0 errors`.
 - The proof does not cover HTTP, TLS, cryptography, filesystem durability,
   journald delivery, or the Rust kernel's arithmetic beyond the tested
   checked-addition bridge. The Verus model carries only wall-clock deadline
@@ -1562,7 +1569,8 @@ writes is a temporary directory it creates and removes. Run the journal smoke
 and capture the unit's output:
 
 ```sh
-systemd-run --user --unit=repovec-token-lifecycle-proof --property=StandardError=journal \
+systemd-run --user --unit=repovec-token-lifecycle-proof --wait \
+  --working-directory="$PWD" --property=StandardError=journal \
   cargo run -p repovecd --example token-lifecycle-test -- --scenario journal
 journalctl --user -u repovec-token-lifecycle-proof -o cat
 ```
@@ -1577,7 +1585,7 @@ cargo run -p repovecd --example token-lifecycle-test -- --scenario corrupt-recov
 
 `repovecd::github_token_lifecycle` is the one stored-user-credential source. Do
 not add a second read path: future consumers such as discovery and the TUI call
-`ensure_usable_token` and quote the returned generation when they report a
+`run_credential_lifecycle` and quote the returned generation when they report a
 rejection.
 
 - `CredentialSession` is a held exclusive lease. The operation never acquires
@@ -1588,21 +1596,39 @@ rejection.
   with the caller's step timeout. A terminal refresh rejection is an outcome; a
   transport or protocol uncertainty is `HttpError::Uncertain` and retires the
   pair, because GitHub rotates the refresh credential once an exchange
-  succeeds. A missing `REPOVEC_GITHUB_CLIENT_ID` is a configuration failure
-  that leaves a refreshable expired record unchanged, so it can be retried
-  after the operator supplies the client identifier. When live validation has
-  already rejected the access token and the client identifier is also missing,
-  the operation commits the preserved pair under a fresh `Ready` generation
-  before returning the configuration failure: other processes' witnesses for
-  the rejected generation no longer authorize release, while a later invocation
-  with the client identifier still validates and refreshes the preserved
-  refresh credential.
+  succeeds. An identity `401` is classified as a rejection independently of
+  draining its body, so a body-read failure cannot discard authenticated
+  rejection evidence; a `200` whose body cannot be drained stays uncertain. A
+  missing `REPOVEC_GITHUB_CLIENT_ID` is a configuration failure that leaves a
+  refreshable expired record unchanged, so it can be retried after the operator
+  supplies the client identifier. When live validation has already rejected the
+  access token and the client identifier is also missing, the pure core selects
+  `LifecycleDecision::InvalidateRejected` from the observation's
+  `client_configured` flag; the adapter only performs the selected rotation.
+  The operation commits the preserved pair under a fresh `Ready` generation
+  with its effective access lifetime set to zero before returning the
+  configuration failure: other processes' witnesses for the rejected generation
+  no longer authorize release, and even a later validation reporting acceptance
+  cannot release the known-rejected access token. The refresh credential and
+  its deadline are preserved, so a later invocation with the client identifier
+  refreshes directly. If a fresh generation cannot be allocated, the operation
+  retires the record with its existing generation instead. If the durable
+  commit fails because storage is unavailable, the previous `Ready` record
+  remains and the storage error is returned; persisting the invalidation is
+  impossible until the store can be written again, which is the unavoidable
+  limit of an unavailable store.
 - `WallClock`, `GenerationSource`, `MonotonicClock`, `Sleeper`, and
   `Cancellation` are injected. Production adapters live beside the operation;
   tests supply fixed values.
-- `WitnessRegistry` records generations this process committed or validated.
-  Losing a witness only causes one extra validation; it never authorizes a
-  release.
+- `WitnessRegistry` records generations this process committed or validated,
+  carrying the elapsed age from issuance to the witness mark so a wall-clock
+  rollback cannot shed the monotonic age bound. Losing a witness only causes
+  one extra validation; it never authorizes a release. Its operations are
+  fallible: a poisoned lock or other registry error returns
+  `WitnessRegistryError`, which maps to `ConfigurationError::Witness`. A
+  rejection report clears the witness before taking the lease and fails closed
+  when that clear fails, so an unreadable registry can never leave a stale
+  witness authorizing release.
 
 The order of checks is fixed: load, recorded clock evidence, known deadlines,
 one validation for an unwitnessed usable candidate, then one refresh or one
@@ -1612,12 +1638,33 @@ non-interactive run; an interactive run that reaches device authorization
 extends its deadline once by 15 minutes. Every HTTP request and credential
 command receives the smaller of its fixed limit and the remaining budget; a
 step that cannot start in at least one second returns budget-exceeded without
-starting. Cancellation is checked between steps and between device-flow polls;
-a polling wait runs in 250 ms slices, re-samples the remaining budget before
-each slice, and aborts without finishing the interval when cancellation or
-expiry leaves it unfit. A request already in flight ends at its own deadline.
-The lease's longest hold is therefore the budget plus the bounded reap
-allowance of a killed credential command.
+starting. The budget is rechecked after the durable `Refreshing` commit before
+a refresh request starts; if the commit left too little budget, the operation
+restores `Ready` without sending the request, and if that restore fails the
+`Refreshing` intent remains so a later invocation requires a fresh login rather
+than replaying the exchange. Cancellation is checked between steps, before
+device-flow retirement and again after device authorization completes before
+publication, and between device-flow polls; a polling wait runs in 250 ms
+slices, re-samples the remaining budget before each slice, and aborts without
+finishing the interval when cancellation or expiry leaves it unfit. A request
+already in flight ends at its own deadline. The lease's longest hold is
+therefore the budget plus the bounded reap allowance of a killed credential
+command. Publication is checked before any new pair becomes durably `Ready`:
+the refresh path runs `decide_publication` on the replacement before committing
+it, and device flow completes into a pending value through
+`complete_device_flow_pending`, rechecks cancellation and budget, and runs
+`decide_publication` before its durable `Ready` commit. The public
+`complete_device_flow` wrapper keeps the earlier pending-then-store contract
+for the standalone device-flow example.
+
+The numeric budget values — `NON_INTERACTIVE_BUDGET`,
+`DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, the 250 ms polling slice, and
+the 30-second step limits in `StepLimits::defaults()` and
+`ControlBridge::step_limit()` — are operational configuration of the
+application adapter, not parts of the pure policy kernel. Adjust them in
+`github_token_lifecycle/budget.rs`, the operation support and device-flow
+bridge, and the polling loop when operating conditions change; changing them
+requires no Verus model change.
 
 The encrypted record is versioned, and a successful live validation migrates a
 legacy bare bearer atomically. The writer lease is a stable sibling file taken
@@ -1887,28 +1934,38 @@ To add a listing:
 ### 9.4 Credential seams
 
 `repository_listing_command::UserCredentialSource` obtains the user credential.
-Production composes the lifecycle operation (`ensure_usable_token`) over
+Production composes the lifecycle operation (`run_credential_lifecycle`) over
 `EncryptedGitHubTokenStore`, `GitHubCredentialHttp`, and the device-flow
-client; tests use a reversible encryptor with scripted endpoints, or a source
-that fails if it is called at all, which proves installation mode never reads
-the user store. The production implementation, `EncryptedUserTokens`, lives in
+client; tests use a reversible encryptor with scripted endpoints, fake adapters
+injected through `UserTokenAdapters`, or a source that fails if it is called at
+all, which proves installation mode never reads the user store. The production
+implementation, `EncryptedUserTokens`, lives in
 `repository_listing_command::production` rather than a diagnostics example, so
-the wiring has a stable home and a future `repovectl` command can reuse it. The
-source acquires the exclusive lease, runs one lifecycle invocation, and returns
-the token with its generation. The store exposes no token-returning reader:
-every release goes through the operation's recorded clock consistency, durable
-status, in-process witness, and known-deadline checks. A legacy, retired, or
-expired record maps to the credential failure with a bounded
-`LifecycleCategory` and a stable reason; it is never reinterpreted as usable.
-The listing run records that category as its failure slug, so the journal
-distinguishes `busy`, `retryable`, and `reauthentication_required` without
-reading source. The listing command reports an authenticated `401` against the
-generation it used, and the operation retires only that generation;
-`report_rejection` returns a `Result<(), LifecycleCategory>` so a failed
-retirement is logged with its category rather than dropped. Installation tokens
-arrive through the injected `Read` stream, bounded to
-`MAX_INSTALLATION_TOKEN_BYTES` and validated into `InstallationAccessToken`
-before the adapter is built.
+the wiring has a stable home and a future `repovectl` command can reuse it.
+`EncryptedUserTokens::with_adapters` receives the complete `UserTokenAdapters`
+bundle — encryptor, HTTP boundary, device API, monotonic clock, wall clock,
+generation source, sleeper, and cancellation source — once at construction. The
+acquisition path builds no clients and reads no clock or environment itself;
+`UserTokenAdapters::production` is only the production convenience that
+constructs that bundle. The source acquires the exclusive lease, runs one
+lifecycle invocation, and returns the token with its generation. The store
+exposes no token-returning reader: every release goes through the operation's
+recorded clock consistency, durable status, in-process witness, and
+known-deadline checks. A legacy, retired, or expired record maps to the
+credential failure with a bounded `LifecycleCategory` and a stable reason; it
+is never reinterpreted as usable. The listing run records that category as its
+failure slug, so the journal distinguishes `busy`, `retryable`, and
+`reauthentication_required` without reading source. Credential acquisition and
+traversal are separate: `run_listing` invokes the injected source through
+`credential::obtain_run_credential`, then passes only the acquired credential
+and endpoint to `run::traverse_listing`, a pure query with no credential
+source, lease, or store-write capability. An authenticated `401` from that
+traversal is reported afterwards against the generation the acquisition
+returned, and the operation retires only that generation; `report_rejection`
+returns a `Result<(), LifecycleCategory>` so a failed retirement is logged with
+its category rather than dropped. Installation tokens arrive through the
+injected `Read` stream, bounded to `MAX_INSTALLATION_TOKEN_BYTES` and validated
+into `InstallationAccessToken` before the adapter is built.
 
 Credential and listing errors carry fixed, secret-free `Display` strings. Keep
 them that way: diagnostics reach an operator terminal, and a captured

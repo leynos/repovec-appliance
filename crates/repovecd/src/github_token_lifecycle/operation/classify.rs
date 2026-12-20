@@ -75,6 +75,7 @@ pub(super) fn classify_loaded<H, A, S, StoreError>(
     runtime: &LifecycleRuntime<'_, H, A, S>,
     loaded: &LoadedCredential,
     prompting: Prompting,
+    client_configured: bool,
 ) -> Result<Classified, LifecycleFailure<StoreError, A::Error>>
 where
     StoreError: std::error::Error + Send + Sync + 'static,
@@ -89,6 +90,7 @@ where
                 },
                 &LifecycleState::Empty,
                 prompting,
+                client_configured,
             ));
         }
         LoadedCredential::Legacy(token) => {
@@ -129,6 +131,7 @@ where
         },
         &state,
         prompting,
+        client_configured,
     ))
 }
 
@@ -140,6 +143,7 @@ fn classify_recovery(
     recovery: Recovery,
     state: &LifecycleState,
     prompting: Prompting,
+    client_configured: bool,
 ) -> Classified {
     let observation = LifecycleObservation {
         time: TimeEvidence {
@@ -148,6 +152,7 @@ fn classify_recovery(
         },
         validation: ValidationEvidence::NotAttempted,
         prompting,
+        client_configured,
     };
     match decide_lifecycle(state, &observation) {
         LifecycleDecision::BeginDeviceFlow => Classified::Recovery(recovery),

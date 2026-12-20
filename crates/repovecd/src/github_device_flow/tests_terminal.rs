@@ -24,6 +24,8 @@ struct TerminalCase {
     api: FakeApi,
     /// Terminal error the flow must report.
     expected_error: TerminalDeviceFlowError,
+    /// Token poll requests the flow must have sent.
+    expected_polls: u32,
     /// Assertion checking the observable post-condition.
     assert_post_condition: fn(&FakeStore, &RecordingSleeper),
 }
@@ -32,12 +34,14 @@ struct TerminalCase {
 #[case::access_denied(TerminalCase {
     api: FakeApi::new(vec![TokenPollOutcome::AccessDenied]),
     expected_error: TerminalDeviceFlowError::AccessDenied,
+    expected_polls: 1,
     assert_post_condition: token_store_is_empty,
 })]
 #[case::local_expiry(TerminalCase {
     api: FakeApi::new(vec![TokenPollOutcome::AuthorizationPending])
         .with_expires_in(Duration::from_secs(4)),
     expected_error: TerminalDeviceFlowError::ExpiredToken,
+    expected_polls: 0,
     assert_post_condition: no_sleep_before_the_deadline,
 })]
 fn terminal_outcomes_stop_without_side_effects(
@@ -56,6 +60,13 @@ fn terminal_outcomes_stop_without_side_effects(
             Err(DeviceFlowRunError::Terminal(error)) if error == case.expected_error
         ),
         "the flow must end with {:?}, got {result:?}",
+        case.expected_error
+    );
+    assert_eq!(
+        case.api.poll_requests(),
+        case.expected_polls,
+        "the flow must send exactly {:?} token polls before {:?}",
+        case.expected_polls,
         case.expected_error
     );
     (case.assert_post_condition)(&store, &recording_sleeper);

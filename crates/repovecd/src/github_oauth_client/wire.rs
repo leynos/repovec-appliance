@@ -90,8 +90,8 @@ impl TokenResponseWire {
     ///
     /// # Errors
     ///
-    /// Returns a typed error when the access token, token type, or lifetimes
-    /// are missing or unusable.
+    /// Returns a typed error when the access token is missing or empty, or the
+    /// token type or lifetimes are missing or unusable.
     pub(super) fn into_issued(self) -> Result<IssuedCredential, OAuthClientError> {
         if !self
             .token_type
@@ -106,6 +106,7 @@ impl TokenResponseWire {
         }
         let access_token = self
             .access_token
+            .filter(|token| !token.is_empty())
             .ok_or(OAuthClientError::MissingAccessToken)?;
         let lifetime = credential_lifetime(
             self.expires_in,

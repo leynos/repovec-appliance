@@ -49,6 +49,9 @@ pub proof fn commits_preserve_invariant(pre: Store, commit: Commit, post: Store)
         Commit::Ready(generation) => {
             assert(!retired_contains(post.retired, post.generation));
         },
+        Commit::InvalidateRejected(_) => {
+            assert(!retired_contains(post.retired, post.generation));
+        },
         Commit::Restart => {
             assert(!is_refreshing(pre.view.status) ==> (
                 post.view.status == pre.view.status
@@ -122,6 +125,7 @@ pub proof fn retirement_is_permanent(pre: Store, commit: Commit, post: Store, ge
             generation,
         ),
         Commit::Ready(_) => {},
+        Commit::InvalidateRejected(_) => {},
         Commit::Restart => {
             if is_refreshing(pre.view.status) {
                 push_preserves_membership(pre.retired, pre.generation, generation);
@@ -150,6 +154,46 @@ pub proof fn matching_rejection_retires(pre: Store, reported: nat)
         apply_rejection(pre, reported).generation == pre.generation,
         apply_rejection(pre, reported).retired == pre.retired.push(pre.generation),
 {
+}
+
+/// Rotating a rejected generation keeps the resulting record unreleasable.
+///
+/// The production commit sets the access lifetime to zero, so every
+/// clock-consistent observation is at or past the access deadline. The model
+/// encodes that already-reached deadline as instant zero. No decision can
+/// select `Use` for the rotated record, even after an accepting validation.
+pub proof fn invalidation_blocks_release(
+    pre: Store,
+    generation: nat,
+    post: Store,
+    obs: Obs,
+)
+    requires
+        commit_allowed(pre, Commit::InvalidateRejected(generation), post),
+    ensures
+        !allowed_decision(post.view, obs, Decision::Use),
+{
+    assert(post.view.access_deadline == Some(0));
+    assert(is_ready(post.view.status));
+    if !obs.clock_consistent {
+        assert(!allowed_decision(post.view, obs, Decision::Use));
+    } else {
+        match obs.validation {
+            Validation::Transient => {
+                assert(!allowed_decision(post.view, obs, Decision::Use));
+            },
+            Validation::Rejected => {
+                assert(!rejected_decision(post.view, obs, Decision::Use));
+                assert(!allowed_decision(post.view, obs, Decision::Use));
+            },
+            _ => {
+                assert(deadline_reached(post.view.access_deadline, obs.now));
+                assert(access_expired(post.view, obs.now));
+                assert(!recovery_decision(post.view, obs, Decision::Use));
+                assert(!allowed_decision(post.view, obs, Decision::Use));
+            },
+        }
+    }
 }
 
 /// Checked deadline arithmetic refines mathematical addition or fails.
@@ -202,8 +246,9 @@ pub fn mirror_decide(view: CredentialView, obs: Obs) -> (decision: Decision)
     match obs.validation {
         // A transient failure changes nothing.
         Validation::Transient => Decision::Retryable,
-        // An authoritative rejection starts recovery.
-        Validation::Rejected => mirror_recover(view, obs),
+        // An authoritative rejection starts recovery, or invalidates the
+        // generation when recovery would need an absent client identifier.
+        Validation::Rejected => mirror_rejected(view, obs),
         _ => {
             // A known deadline is applied before any validation request.
             let expired = match view.access_deadline {
@@ -224,6 +269,39 @@ pub fn mirror_decide(view: CredentialView, obs: Obs) -> (decision: Decision)
                 }
             }
         },
+    }
+}
+
+/// Mirrors the rejected-validation recovery branch.
+fn mirror_rejected(view: CredentialView, obs: Obs) -> (decision: Decision)
+    ensures rejected_decision(view, obs, decision),
+{
+    let usable = view.has_refresh && match view.refresh_deadline {
+        Some(deadline) => obs.now < deadline,
+        None => true,
+    };
+    let interactive = match obs.prompting {
+        Prompting::Interactive => true,
+        _ => false,
+    };
+    assert(usable == refresh_usable(view, obs.now));
+    assert(interactive == is_interactive(obs.prompting));
+    if usable {
+        if obs.client_configured {
+            assert(rejected_decision(view, obs, Decision::Refresh));
+            Decision::Refresh
+        } else {
+            assert(rejected_decision(view, obs, Decision::InvalidateRejected));
+            Decision::InvalidateRejected
+        }
+    } else if !obs.client_configured && interactive {
+        assert(rejected_decision(view, obs, Decision::InvalidateRejected));
+        Decision::InvalidateRejected
+    } else {
+        let decision = prompt_or_reauth(obs.prompting);
+        assert(prompting_decision(obs.prompting, decision));
+        assert(rejected_decision(view, obs, decision));
+        decision
     }
 }
 

@@ -22,15 +22,18 @@ use super::{
         issued,
     },
 };
-use crate::github_device_flow::{
-    CompletedDeviceFlow,
-    DeviceFlowLoginRequest,
-    DeviceFlowRunError,
-    DeviceFlowRuntime,
-    FlowControl,
-    Sleeper,
-    StdMonotonicClock,
-    complete_device_flow,
+use crate::{
+    github_device_flow::{
+        CompletedDeviceFlow,
+        DeviceFlowLoginRequest,
+        DeviceFlowRunError,
+        DeviceFlowRuntime,
+        FlowControl,
+        Sleeper,
+        StdMonotonicClock,
+        complete_device_flow,
+    },
+    tracing_test::capture_info_logs,
 };
 
 /// One device-flow run's outcome and its observable effects.
@@ -288,5 +291,42 @@ fn a_normal_polling_wait_uses_bounded_slices_without_aborting(
         run.store.credentials.borrow().len(),
         1,
         "a completed poll must commit one credential"
+    );
+}
+
+/// Control whose budget expires after the wait and before the token request.
+struct BudgetExpiresBeforeRequest;
+
+impl FlowControl for BudgetExpiresBeforeRequest {
+    fn should_abort(&self) -> bool { false }
+
+    fn step_limit(&self) -> Option<Duration> { None }
+
+    fn sleep_limit(&self) -> Option<Duration> { Some(Duration::from_secs(30)) }
+}
+
+#[rstest]
+fn expiry_before_the_request_records_no_poll_attempt(login_request: DeviceFlowLoginRequest) {
+    let sleeper = RecordingSleeper {
+        sleeps: RefCell::new(Vec::new()),
+        events: None,
+    };
+    let (run, logs) =
+        capture_info_logs(|| execute(&login_request, &BudgetExpiresBeforeRequest, &sleeper))
+            .expect("capturing tracing logs should succeed");
+
+    assert!(
+        matches!(&run.result, Err(DeviceFlowRunError::Aborted)),
+        "expiry before the request must abort, got {:?}",
+        run.result
+    );
+    assert_eq!(
+        run.api.poll_requests(),
+        0,
+        "expiry before the request must not issue a token poll"
+    );
+    assert!(
+        !logs.contains("metric.github_device_flow_poll_attempt_total"),
+        "a refused request must not record a poll attempt metric: {logs}"
     );
 }

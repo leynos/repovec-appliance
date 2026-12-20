@@ -413,12 +413,55 @@ evidence must distinguish the two.
   Device-flow waits run in 250 ms slices and re-sample the budget before each
   slice, and the credential command runner drives nonblocking pipes from one
   event loop and reports `Incomplete` whenever termination interrupted stdout.
+- 2026-12-19: Rejected-token invalidation now commits a zero effective access
+  lifetime with the fresh `Ready` generation, so even a later validation
+  reporting acceptance cannot release the known-rejected access token while the
+  preserved refresh credential and deadline still allow a client-enabled retry.
+  A generation-allocation failure retires the record with its existing
+  generation; a storage commit failure leaves the previous `Ready` record and
+  returns the storage error, the documented limit when durable storage cannot
+  be updated. The command runner terminates the process group on stdout
+  overflow before reaping and when overflow surfaces during the post-exit grace
+  wait, including for same-group descendants that redirect both output streams.
+- 2026-12-19 (review round 4): The witness registry now carries the elapsed age
+  from issuance to the witness mark, so a wall-clock rollback cannot release an
+  aged credential. The refresh path rechecks the budget after committing
+  `Refreshing`, restores `Ready` without sending a request when too little
+  remains, and treats a failed restore as a durable intent requiring login.
+  Device-flow publication rechecks cancellation after the final commit. The
+  identity adapter keeps a `401` rejection when body draining fails, and the
+  token response converter rejects an empty access token. Device-flow polling
+  checks the step budget before recording an attempt or its metric, and
+  `DeviceFlowOAuth` is no longer advertised as retryable without logging in.
+  Post-exit output draining is capped at the invocation deadline and reports a
+  timeout. Cleanup and lifecycle tests now use deterministic gates, explicit
+  descendant-exit checks, ordered prompt/poll observations, and direct
+  stale-event capture.
 - 2026-12-09: EP-M3 removed the temporary token-returning store reader
   (`load_ready_token` and `CredentialReadError`). The store now exposes only
   the record codec, the exclusive lease, and the encryption boundary;
   `CredentialSession` remains the adapter seam the operation and its tests use.
   The listing command reaches credentials only through `UserCredentialSource`,
   and the device-flow example reloads through the held session.
+- 2026-12-19 (review round 5): Rejected-token invalidation moved into the pure
+  core policy. `LifecycleObservation::client_configured` selects
+  `LifecycleDecision::InvalidateRejected`, the adapter only performs the
+  selected rotation, and the Verus model adds `Commit::InvalidateRejected`,
+  `rejected_decision`, `is_interactive`, and `invalidation_blocks_release`;
+  `make verus` reports `21 verified, 0 errors`. Refresh publication and
+  device-flow publication now both run `decide_publication` with wall-clock and
+  monotonic elapsed evidence before committing `Ready`; device flow separates
+  pending completion from persistence through `complete_device_flow_pending`.
+  `WitnessRegistry` operations are fallible, mapping poisoned-lock or registry
+  failures to `ConfigurationError::Witness`, and rejection reporting clears the
+  witness fail-closed before taking the lease. Listing composition injects the
+  full `UserTokenAdapters` bundle through `EncryptedUserTokens::with_adapters`,
+  splits `traverse_listing` from credential acquisition as a pure query, and
+  renames the operation entry to `run_credential_lifecycle`. Tests added
+  cancellation checkpoints, monotonic and wall budget expiry, budget extension
+  overflow, adapter mapping cases, a poisoned-witness fail-closed test, listing
+  seam tests, and an injection test over fake HTTP, clock, generation, sleeper,
+  and cancellation adapters.
 
 ## Outcomes & retrospective
 

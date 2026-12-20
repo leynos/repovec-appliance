@@ -7,6 +7,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    rc::Rc,
     time::Instant,
 };
 
@@ -27,8 +28,8 @@ use repovecd::{
         RefreshOutcome,
         ValidationOutcome,
         WitnessRegistry,
-        ensure_usable_token,
         report_rejection,
+        run_credential_lifecycle,
     },
 };
 
@@ -86,6 +87,8 @@ pub struct World {
     pub commits: Vec<CredentialStatus>,
     /// Prompts presented.
     pub prompts: usize,
+    /// Ordered prompt and poll observations from the last run.
+    pub observations: Vec<&'static str>,
     /// Final durable status.
     pub final_status: Option<CredentialStatus>,
     /// Device authorizations started.
@@ -156,9 +159,11 @@ impl World {
             refreshes: RefCell::new(std::mem::take(&mut self.refreshes)),
             calls: RefCell::new(Vec::new()),
         };
+        let events = Rc::new(RefCell::new(Vec::new()));
         let device = FakeDeviceApi {
             approved: self.approved,
             requests: Cell::new(0),
+            events: Rc::clone(&events),
         };
         let clock = TestClock {
             now: Instant::now(),
@@ -168,7 +173,6 @@ impl World {
         };
         let generations = CountingGenerations { next: Cell::new(9) };
         let witnesses = WitnessRegistry::new();
-        let cancellation = NeverCancelled;
         let sleeper = NoSleep;
         let runtime = LifecycleRuntime {
             http: &http,
@@ -178,30 +182,35 @@ impl World {
             wall: &wall,
             generations: &generations,
             witnesses: &witnesses,
-            cancellation: &cancellation,
+            cancellation: &NeverCancelled,
         };
         let request = LifecycleRequest {
             client_id: Some(ClientId::new("client")),
             scopes: vec!["repo".to_owned()],
         };
         let prompts = Cell::new(0_usize);
-        let present = |_prompt: &DeviceLoginPrompt| prompts.set(prompts.get().saturating_add(1));
+        let present = |_prompt: &DeviceLoginPrompt| {
+            prompts.set(prompts.get().saturating_add(1));
+            events.borrow_mut().push("prompt");
+        };
         let mode = if self.interactive {
             EnsureMode::Interactive(&present)
         } else {
             EnsureMode::NonInteractive
         };
         let captured = repovec_test_helpers::capture_logs(|| {
-            ensure_usable_token(&runtime, &session, &request, &mode)
+            run_credential_lifecycle(&runtime, &session, &request, &mode)
         });
         let Ok((result, logs)) = captured else {
             self.event_log = String::new();
+            self.observations.clear();
             self.result = Some(RunResult::Failure("log_capture_failed"));
             return;
         };
         self.event_log = logs;
         let observed = self.observe_result(result);
         self.calls.clone_from(&http.calls.borrow());
+        self.observations.clone_from(&events.borrow());
         self.commits = session.committed_statuses();
         self.prompts = prompts.get();
         self.device_requests = device.requests.get();
@@ -277,18 +286,33 @@ impl World {
             None,
         );
         let witnesses = WitnessRegistry::new();
-        witnesses.mark(CredentialGeneration::from_u128(stored), Instant::now());
-        let outcome = report_rejection(
-            &session,
-            &witnesses,
-            CredentialGeneration::from_u128(reported),
-        );
+        if witnesses
+            .mark(CredentialGeneration::from_u128(stored), Instant::now())
+            .is_err()
+        {
+            self.event_log = String::new();
+            self.result = Some(RunResult::Failure("witness_registry_unusable"));
+            return;
+        }
+        let captured = repovec_test_helpers::capture_logs(|| {
+            report_rejection(
+                &session,
+                &witnesses,
+                CredentialGeneration::from_u128(reported),
+            )
+        });
+        let Ok((outcome, logs)) = captured else {
+            self.event_log = String::new();
+            self.result = Some(RunResult::Failure("log_capture_failed"));
+            return;
+        };
+        self.event_log = logs;
         self.commits = session.committed_statuses();
         self.final_status = session.status();
         self.final_generation = session.generation();
         self.witness_present = witnesses
             .witnessed_at(CredentialGeneration::from_u128(stored))
-            .is_some();
+            .is_ok_and(|witness| witness.is_some());
         self.result = Some(match outcome {
             Ok(RejectionDecision::Retire) => RunResult::Failure("retire"),
             Ok(RejectionDecision::Superseded) => RunResult::Failure("superseded"),

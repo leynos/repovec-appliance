@@ -244,24 +244,37 @@ fn malformed_json_responses_report_the_offending_endpoint() {
     );
 }
 
-#[test]
-fn an_expiring_refresh_without_a_new_refresh_token_is_rejected() {
-    let endpoint = static_response_endpoint(
-        r#"{"access_token":"gho_new","token_type":"bearer","expires_in":60}"#,
-    )
-    .expect("test server should start");
-    let oauth_client = GitHubOAuthClient::new(DeviceFlowEndpoints::new(&endpoint, &endpoint))
-        .expect("OAuth client should be constructed");
-
-    let result = oauth_client.refresh_credential(
+/// Performs one refresh against a static HTTP response body.
+fn refresh_against_static(
+    body: &'static str,
+) -> Result<Result<RefreshResponse, OAuthClientError>, Box<dyn std::error::Error>> {
+    let endpoint = static_response_endpoint(body)?;
+    let oauth_client = GitHubOAuthClient::new(DeviceFlowEndpoints::new(&endpoint, &endpoint))?;
+    Ok(oauth_client.refresh_credential(
         &ClientId::new("client"),
         &RefreshToken::new("ghr_old"),
         Duration::from_secs(30),
+    ))
+}
+
+#[test]
+fn invalid_refresh_responses_are_rejected() {
+    let expiring = refresh_against_static(
+        r#"{"access_token":"gho_new","token_type":"bearer","expires_in":60}"#,
+    )
+    .expect("the static refresh fixture should run");
+    assert!(
+        matches!(expiring, Err(OAuthClientError::ExpiringRefreshWithoutToken)),
+        "an expiring replacement without a refresh token must be rejected, got {expiring:?}"
     );
 
+    let empty_access = refresh_against_static(
+        r#"{"access_token":"","token_type":"bearer","expires_in":60,"refresh_token":"ghr_replacement"}"#,
+    )
+    .expect("the static refresh fixture should run");
     assert!(
-        matches!(result, Err(OAuthClientError::ExpiringRefreshWithoutToken)),
-        "an expiring replacement without a refresh token must be rejected, got {result:?}"
+        matches!(empty_access, Err(OAuthClientError::MissingAccessToken)),
+        "an empty replacement access token must be rejected, got {empty_access:?}"
     );
 }
 

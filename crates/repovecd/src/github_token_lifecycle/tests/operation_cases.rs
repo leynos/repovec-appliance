@@ -8,7 +8,8 @@ fn a_witnessed_unexpired_credential_is_released_without_a_request() {
     let harness = Harness::new(record, 120);
     harness
         .witnesses
-        .mark(CredentialGeneration::from_u128(7), harness.clock.now());
+        .mark(CredentialGeneration::from_u128(7), harness.clock.now())
+        .expect("the witness registry should accept the mark");
 
     let released = harness
         .run()
@@ -62,6 +63,20 @@ fn an_unwitnessed_credential_is_validated_once_before_release() {
     );
 }
 
+/// Asserts the durable refresh intent existed when the exchange started.
+fn assert_intent_committed_before_exchange(harness: &Harness) {
+    assert_eq!(
+        harness.http.refresh_start_status.get(),
+        Some(CredentialStatus::Refreshing),
+        "the durable refresh intent must exist before the exchange starts"
+    );
+    assert_eq!(
+        harness.session.committed_statuses(),
+        [CredentialStatus::Refreshing, CredentialStatus::Ready],
+        "the intent must be committed before the replacement"
+    );
+}
+
 #[test]
 fn an_expired_credential_with_refresh_commits_intent_then_publishes() {
     let harness = Harness::new(
@@ -85,15 +100,56 @@ fn an_expired_credential_with_refresh_commits_intent_then_publishes() {
         "gho_new",
         "the refresh should release the replacement token"
     );
-    assert_eq!(
-        harness.session.committed_statuses(),
-        [CredentialStatus::Refreshing, CredentialStatus::Ready],
-        "the intent must be committed before the replacement"
-    );
+    assert_intent_committed_before_exchange(&harness);
     assert_eq!(
         harness.http.calls.borrow().as_slice(),
         ["refresh"],
         "a known-expired credential must not be validated"
+    );
+}
+
+#[test]
+fn a_witnessed_credential_keeps_its_age_when_the_wall_clock_rolls_back() {
+    let harness = Harness::new(
+        ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
+        159,
+    );
+    harness
+        .http
+        .validations
+        .borrow_mut()
+        .push_back(Ok(ValidationOutcome::Accepted));
+    harness
+        .http
+        .refreshes
+        .borrow_mut()
+        .push_back(Ok(RefreshOutcome::Refreshed(issued_with_refresh(
+            "gho_new",
+        ))));
+
+    let first = harness
+        .run()
+        .expect("validation should accept the unexpired credential");
+    assert_eq!(
+        first.token.secret(),
+        "gho_old",
+        "the validated credential should be released"
+    );
+    harness.wall.now.set(UnixSeconds::new(100));
+    harness.clock.advance(Duration::from_secs(1));
+    let second = harness
+        .run()
+        .expect("the age-carried witness should refresh rather than release");
+
+    assert_eq!(
+        second.token.secret(),
+        "gho_new",
+        "a rolled-back clock must not release the aged credential"
+    );
+    assert_eq!(
+        harness.http.calls.borrow().as_slice(),
+        ["validate", "refresh"],
+        "the aged witness must drive one refresh exchange"
     );
 }
 

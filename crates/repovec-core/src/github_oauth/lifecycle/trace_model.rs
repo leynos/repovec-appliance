@@ -26,6 +26,8 @@ enum Op {
         validation: u8,
         /// Whether the invocation may prompt.
         interactive: bool,
+        /// Whether an OAuth client identifier is configured.
+        client_configured: bool,
         /// Whether an external refresh or device grant succeeds.
         grant: bool,
         /// Access lifetime offered on a successful grant, in seconds.
@@ -93,17 +95,21 @@ fn arb_op() -> impl Strategy<Value = Op> {
             0_u8..4,
             any::<bool>(),
             any::<bool>(),
+            any::<bool>(),
             arb_lifetime(),
         )
-            .prop_map(|(offset, validation, interactive, grant, lifetime)| {
-                Op::Ensure {
-                    offset,
-                    validation,
-                    interactive,
-                    grant,
-                    fresh_lifetime: lifetime.map(|duration| duration.as_secs()),
-                }
-            }),
+            .prop_map(
+                |(offset, validation, interactive, client_configured, grant, lifetime)| {
+                    Op::Ensure {
+                        offset,
+                        validation,
+                        interactive,
+                        client_configured,
+                        grant,
+                        fresh_lifetime: lifetime.map(|duration| duration.as_secs()),
+                    }
+                },
+            ),
         prop_oneof![
             Just(Op::Report(ReportTarget::Stored)),
             Just(Op::Report(ReportTarget::Previous)),

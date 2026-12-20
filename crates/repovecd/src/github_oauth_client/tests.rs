@@ -128,6 +128,11 @@ impl ExpectedPollError {
     false,
     ExpectedPollError::MissingErrorField
 )]
+#[case::empty_access_token(
+    token_response(Some(""), None),
+    true,
+    ExpectedPollError::MissingAccessToken
+)]
 #[case::missing_access_token(
     TokenResponseWire {
         access_token: None,

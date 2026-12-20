@@ -10,6 +10,7 @@
 mod classify;
 mod commit;
 mod device;
+mod entry;
 mod invalidate;
 mod recovery;
 mod rejection;
@@ -18,8 +19,8 @@ mod support;
 
 use classify::{Classified, Recovery, RecoveryStep, Step, classify_loaded, is_recovery};
 use commit::{require_reauthentication, retire};
-use invalidate::should_invalidate_rejection;
-pub use rejection::{rejection_unrecorded, report_rejection};
+pub use entry::{recover_credential, run_credential_lifecycle};
+pub use rejection::{RejectionReportError, rejection_unrecorded, report_rejection};
 use repovec_core::github_oauth::lifecycle::{
     CredentialStatus,
     LifecycleDecision,
@@ -37,8 +38,15 @@ pub(super) use support::{
     legacy_candidate,
     wall_now,
 };
-use support::{evidence_for, ready_state, record_loaded, released, witness_for};
-use tracing::info_span;
+use support::{
+    evidence_for,
+    mark_current_witness,
+    ready_state,
+    record_loaded,
+    record_validation_witness,
+    released,
+    witness_for,
+};
 
 use super::{
     budget::{NON_INTERACTIVE_BUDGET, OperationBudget},
@@ -52,7 +60,7 @@ use super::{
         ValidationOutcome,
     },
 };
-use crate::github_device_flow::{DeviceFlowApi, DeviceLoginPrompt, Sleeper};
+use crate::github_device_flow::{DeviceFlowApi, Sleeper};
 
 /// One invocation's adapters, request, mode, and budget.
 struct Invocation<'r, 'a, H, A, S> {
@@ -100,7 +108,13 @@ where
         check_cancel(self.runtime.cancellation)?;
         let loaded = session.load().map_err(LifecycleFailure::Storage)?;
         record_loaded(&loaded);
-        let candidate = match classify_loaded(self.runtime, &loaded, self.mode.prompting())? {
+        let client_configured = self.request.client_id.is_some();
+        let candidate = match classify_loaded(
+            self.runtime,
+            &loaded,
+            self.mode.prompting(),
+            client_configured,
+        )? {
             Classified::Ready(candidate) => candidate,
             Classified::Recovery(recovery) => {
                 return self.recover(session, &recovery, LifecycleDecision::BeginDeviceFlow);
@@ -111,14 +125,15 @@ where
             }
         };
         let now = wall_now(self.runtime.wall)?;
-        let witness = witness_for(self.runtime, &candidate.metadata);
-        let time = evidence_for(self.runtime, &candidate.metadata, now);
+        let witness = witness_for(self.runtime, &candidate.metadata)?;
+        let time = evidence_for(self.runtime, &candidate.metadata, now)?;
         let decision = decide_lifecycle(
             &ready_state(&candidate.metadata, witness),
             &LifecycleObservation {
                 time,
                 validation: ValidationEvidence::NotAttempted,
                 prompting: self.mode.prompting(),
+                client_configured,
             },
         );
         self.act_on_decision(
@@ -187,14 +202,11 @@ where
                 retire(session, Some(&candidate.retirement()), retire_reason)?;
                 Err(LifecycleFailure::ReauthenticationRequired)
             }
-            LifecycleDecision::Retryable => Err(LifecycleFailure::Retryable),
+            LifecycleDecision::Retryable
+            | LifecycleDecision::Use
+            | LifecycleDecision::Validate
+            | LifecycleDecision::InvalidateRejected => Err(LifecycleFailure::Retryable),
             LifecycleDecision::FailClosed(error) => Err(LifecycleFailure::Policy(error)),
-            // `Use` is dispatched by both callers before this helper, and a
-            // repeated `Validate` after a validation would make no progress.
-            // Treating both as retryable keeps this helper total.
-            LifecycleDecision::Use | LifecycleDecision::Validate => {
-                Err(LifecycleFailure::Retryable)
-            }
         }
     }
 
@@ -232,21 +244,16 @@ where
                 return Err(LifecycleFailure::Retryable);
             }
         };
-        if evidence == ValidationEvidence::Accepted {
-            self.runtime
-                .witnesses
-                .mark(candidate.metadata.generation, self.runtime.clock.now());
-        } else {
-            self.runtime.witnesses.clear(candidate.metadata.generation);
-        }
         let now = wall_now(self.runtime.wall)?;
-        let time = evidence_for(self.runtime, &candidate.metadata, now);
+        record_validation_witness(self.runtime, &candidate.metadata, evidence, now)?;
+        let time = evidence_for(self.runtime, &candidate.metadata, now)?;
         let decision = decide_lifecycle(
             &ready_state(&candidate.metadata, Witness::Unwitnessed),
             &LifecycleObservation {
                 time,
                 validation: evidence,
                 prompting: self.mode.prompting(),
+                client_configured: self.request.client_id.is_some(),
             },
         );
         self.act_on_validated(
@@ -281,13 +288,20 @@ where
                 "deadline_reached_during_validation",
             );
         }
-        // Without a client identifier recovery cannot commit its retirement
-        // intent, so rotate the generation to invalidate other witnesses.
-        if should_invalidate_rejection(&step, self.request.client_id.is_some()) {
-            self.invalidate_rejected_generation(session, &mut candidate)?;
-        }
         match step.decision {
             LifecycleDecision::Use => self.release(session, candidate),
+            LifecycleDecision::InvalidateRejected => {
+                self.invalidate_rejected_generation(
+                    session,
+                    &mut candidate,
+                    "validation_rejected",
+                )?;
+                Err(LifecycleFailure::Configuration(
+                    ConfigurationError::Request {
+                        reason: "GitHub OAuth client identifier is not configured",
+                    },
+                ))
+            }
             decision => self.act_on_recovery(
                 session,
                 RecoveryStep {
@@ -318,80 +332,10 @@ where
                     metadata: metadata.clone(),
                 })
                 .map_err(LifecycleFailure::Storage)?;
-            self.runtime
-                .witnesses
-                .mark(metadata.generation, self.runtime.clock.now());
+            mark_current_witness(self.runtime, &metadata, now)?;
             events::token_stored(metadata.generation, "migrated");
             return Ok(released(candidate.credential, &metadata));
         }
         Ok(released(candidate.credential, &candidate.metadata))
     }
-}
-
-/// Obtains a usable stored user credential, or a typed failure.
-///
-/// The checks run in the plan's fixed order: recorded clock evidence and known
-/// deadlines before any request, one live validation for an unwitnessed
-/// candidate, then recovery by refresh or one device authorization. No step
-/// loops back, so an invocation performs at most one refresh and one device
-/// flow.
-///
-/// # Errors
-///
-/// Returns [`LifecycleFailure`] naming the category: reauthentication required,
-/// retryable, storage, policy, terminal login, configuration, cancelled, or
-/// budget-exceeded.
-pub fn ensure_usable_token<H, A, S, St>(
-    runtime: &LifecycleRuntime<'_, H, A, S>,
-    session: &St,
-    request: &LifecycleRequest,
-    mode: &EnsureMode<'_>,
-) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
-where
-    H: CredentialHttp,
-    A: DeviceFlowApi,
-    S: Sleeper,
-    St: CredentialSession,
-{
-    let span = info_span!("github_token_lifecycle.ensure");
-    let _entered = span.enter();
-    let mut invocation = Invocation::new(runtime, request, mode);
-    invocation.ensure(session)
-}
-
-/// Preserves a corrupt record and runs one explicit recovery login.
-///
-/// The encrypted credential is renamed to an exclusive sibling backup and the
-/// directory is synced before any device authorization starts. If the file
-/// cannot be preserved, recovery fails without starting a login.
-///
-/// # Errors
-///
-/// Returns a storage failure when the corrupt record cannot be preserved, and
-/// the same failures as [`ensure_usable_token`] for the device flow.
-pub fn recover_credential<H, A, S, St>(
-    runtime: &LifecycleRuntime<'_, H, A, S>,
-    session: &St,
-    request: &LifecycleRequest,
-    present_prompt: &dyn Fn(&DeviceLoginPrompt),
-) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
-where
-    H: CredentialHttp,
-    A: DeviceFlowApi,
-    S: Sleeper,
-    St: CredentialSession,
-{
-    session
-        .preserve_corrupt()
-        .map_err(LifecycleFailure::Storage)?;
-    let mode = EnsureMode::Interactive(present_prompt);
-    let mut invocation = Invocation::new(runtime, request, &mode);
-    invocation.recover(
-        session,
-        &Recovery {
-            retirement: None,
-            generation: None,
-        },
-        LifecycleDecision::BeginDeviceFlow,
-    )
 }

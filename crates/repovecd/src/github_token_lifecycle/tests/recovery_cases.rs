@@ -5,7 +5,7 @@
 //! drive the real `recover_credential` entry point.
 
 use super::*;
-use crate::github_token_lifecycle::recover_credential;
+use crate::github_token_lifecycle::{NON_INTERACTIVE_BUDGET, recover_credential};
 
 /// A session whose corrupt-record preservation always fails.
 struct FailingPreservation {
@@ -114,5 +114,79 @@ fn a_successful_preservation_precedes_the_device_flow() {
         harness.device.requests.get(),
         1,
         "a successful recovery must start exactly one device authorization"
+    );
+}
+
+/// Session wrapper that advances the monotonic clock after a refresh intent.
+struct SlowRefreshCommit<'a> {
+    /// Wrapped session.
+    inner: &'a FakeSession,
+    /// Clock to advance after the intent commit.
+    clock: &'a TestClock,
+    /// Amount by which to advance the clock.
+    advance: Duration,
+}
+
+impl CredentialSession for SlowRefreshCommit<'_> {
+    type Error = FakeStoreError;
+
+    fn load(&self) -> Result<LoadedCredential, Self::Error> { self.inner.load() }
+
+    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error> {
+        let result = self.inner.commit(record);
+        if result.is_ok() && record.status == CredentialStatus::Refreshing {
+            self.clock.advance(self.advance);
+        }
+        result
+    }
+
+    fn preserve_corrupt(&self) -> Result<(), Self::Error> { self.inner.preserve_corrupt() }
+}
+
+#[test]
+fn a_refresh_intent_commit_that_exhausts_the_budget_sends_no_request() {
+    let harness = Harness::new(
+        ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
+        200,
+    );
+    let session = SlowRefreshCommit {
+        inner: &harness.session,
+        clock: &harness.clock,
+        advance: NON_INTERACTIVE_BUDGET + Duration::from_secs(1),
+    };
+    let request = LifecycleRequest {
+        client_id: Some(ClientId::new("client")),
+        scopes: vec!["repo".to_owned()],
+    };
+
+    let result = run_credential_lifecycle(
+        &harness.runtime(),
+        &session,
+        &request,
+        &EnsureMode::NonInteractive,
+    );
+
+    assert!(
+        matches!(result, Err(LifecycleFailure::BudgetExceeded)),
+        "an exhausted budget after the intent commit must fail, got {result:?}"
+    );
+    assert_eq!(
+        harness.session.committed_statuses(),
+        [CredentialStatus::Refreshing, CredentialStatus::Ready],
+        "a request never sent must restore the Ready status"
+    );
+    assert!(
+        harness.http.calls.borrow().is_empty(),
+        "an exhausted budget must not start a refresh request"
+    );
+    assert!(
+        matches!(
+            &*harness.session.state.borrow(),
+            LoadedCredential::Versioned {
+                status: CredentialStatus::Ready,
+                ..
+            }
+        ),
+        "the restored record must remain ready for a later retry"
     );
 }

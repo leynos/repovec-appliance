@@ -7,7 +7,7 @@
 
 use thiserror::Error;
 
-use super::{CredentialGeneration, CredentialMetadata, TimeEvidence};
+use super::{CredentialMetadata, TimeEvidence};
 
 /// Durable status of the stored credential record.
 ///
@@ -116,6 +116,7 @@ pub enum ValidationEvidence {
 ///     time: TimeEvidence::at(UnixSeconds::new(100)),
 ///     validation: ValidationEvidence::NotAttempted,
 ///     prompting: Prompting::NonInteractive,
+///     client_configured: true,
 /// };
 ///
 /// let prompting = observation.prompting;
@@ -133,6 +134,12 @@ pub struct LifecycleObservation {
     pub validation: ValidationEvidence,
     /// Whether the invocation may prompt for device authorization.
     pub prompting: Prompting,
+    /// Whether an OAuth client identifier is configured for recovery.
+    ///
+    /// A rejection cannot start refresh or device authorization without one;
+    /// the policy then selects [`LifecycleDecision::InvalidateRejected`]
+    /// instead of an impossible external exchange.
+    pub client_configured: bool,
 }
 
 /// What one invocation knows about the stored credential before deciding.
@@ -202,7 +209,10 @@ impl LifecycleState {
 /// `Refresh` and `BeginDeviceFlow` each require a durable intent commit before
 /// their external effect: `Refreshing` before the refresh request, and
 /// `NeedsDeviceFlow` before device authorization. `ReauthenticationRequired`
-/// likewise commits `NeedsDeviceFlow` before returning.
+/// likewise commits `NeedsDeviceFlow` before returning. `InvalidateRejected`
+/// rotates a rejected generation to a fresh `Ready` record whose effective
+/// access lifetime is zero, keeping any refresh credential for a corrected
+/// retry without making the rejected access token releasable.
 ///
 /// # Examples
 ///
@@ -224,6 +234,8 @@ pub enum LifecycleDecision {
     BeginDeviceFlow,
     /// Commit `NeedsDeviceFlow`, then report that login is required.
     ReauthenticationRequired,
+    /// Rotate a rejected generation to a fresh unreleasable `Ready` record.
+    InvalidateRejected,
     /// A transient failure changed nothing; retry later.
     Retryable,
     /// Fail closed without releasing or changing anything.
@@ -254,144 +266,4 @@ pub enum LifecycleError {
     /// A replacement was already expired at its publication check.
     #[error("the replacement credential was already expired")]
     UnusableReplacement,
-}
-
-/// Persisted status and identity a rejection report is compared with.
-///
-/// # Examples
-///
-/// ```
-/// use repovec_core::github_oauth::lifecycle::{
-///     CredentialGeneration,
-///     CredentialStatus,
-///     StoredIdentity,
-/// };
-///
-/// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(1));
-///
-/// assert!(identity.is_ready(), "a Ready identity must report ready");
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StoredIdentity {
-    /// Status of the durable record.
-    status: CredentialStatus,
-    /// Generation currently recorded, whatever the status.
-    generation: CredentialGeneration,
-}
-
-impl StoredIdentity {
-    /// Creates the identity a rejection report is compared with.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use repovec_core::github_oauth::lifecycle::{
-    ///     CredentialGeneration,
-    ///     CredentialStatus,
-    ///     StoredIdentity,
-    /// };
-    ///
-    /// let identity = StoredIdentity::new(
-    ///     CredentialStatus::Refreshing,
-    ///     CredentialGeneration::from_u128(2),
-    /// );
-    ///
-    /// assert_eq!(
-    ///     identity.generation(),
-    ///     CredentialGeneration::from_u128(2),
-    ///     "the stored identity must retain its generation"
-    /// );
-    /// ```
-    #[must_use]
-    pub const fn new(status: CredentialStatus, generation: CredentialGeneration) -> Self {
-        Self { status, generation }
-    }
-
-    /// Returns the status of the durable record.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use repovec_core::github_oauth::lifecycle::{
-    ///     CredentialGeneration,
-    ///     CredentialStatus,
-    ///     StoredIdentity,
-    /// };
-    ///
-    /// let identity = StoredIdentity::new(
-    ///     CredentialStatus::NeedsDeviceFlow,
-    ///     CredentialGeneration::from_u128(3),
-    /// );
-    ///
-    /// assert_eq!(
-    ///     identity.status(),
-    ///     CredentialStatus::NeedsDeviceFlow,
-    ///     "the stored identity must return its recorded status"
-    /// );
-    /// ```
-    #[must_use]
-    pub const fn status(self) -> CredentialStatus { self.status }
-
-    /// Returns the generation currently recorded.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use repovec_core::github_oauth::lifecycle::{
-    ///     CredentialGeneration,
-    ///     CredentialStatus,
-    ///     StoredIdentity,
-    /// };
-    ///
-    /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(4));
-    ///
-    /// assert_eq!(
-    ///     identity.generation(),
-    ///     CredentialGeneration::from_u128(4),
-    ///     "the stored identity must return its recorded generation"
-    /// );
-    /// ```
-    #[must_use]
-    pub const fn generation(self) -> CredentialGeneration { self.generation }
-
-    /// Returns whether the record currently holds a releasable credential.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use repovec_core::github_oauth::lifecycle::{
-    ///     CredentialGeneration,
-    ///     CredentialStatus,
-    ///     StoredIdentity,
-    /// };
-    ///
-    /// let identity = StoredIdentity::new(CredentialStatus::Ready, CredentialGeneration::from_u128(5));
-    ///
-    /// assert!(identity.is_ready(), "a Ready identity must report ready");
-    /// ```
-    #[must_use]
-    pub const fn is_ready(self) -> bool { matches!(self.status, CredentialStatus::Ready) }
-}
-
-/// How a rejection report applies to the stored record.
-///
-/// # Examples
-///
-/// ```
-/// use repovec_core::github_oauth::lifecycle::RejectionDecision;
-///
-/// assert_eq!(
-///     RejectionDecision::Superseded,
-///     RejectionDecision::Superseded,
-///     "a superseded rejection must equal the Superseded variant"
-/// );
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RejectionDecision {
-    /// Retire the stored credential by committing `NeedsDeviceFlow`.
-    Retire,
-    /// The named credential is already retired; commit nothing.
-    AlreadyRetired,
-    /// The named credential is not the stored one; leave the record unchanged.
-    Superseded,
 }

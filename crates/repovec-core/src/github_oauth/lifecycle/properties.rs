@@ -98,10 +98,18 @@ fn arb_observation(
         arb_validation(),
         arb_prompting(),
         any::<bool>(),
+        any::<bool>(),
         arb_lifetime(),
     )
         .prop_map(
-            move |(offset, validation, prompting, has_elapsed, elapsed_lifetime)| {
+            move |(
+                offset,
+                validation,
+                prompting,
+                client_configured,
+                has_elapsed,
+                elapsed_lifetime,
+            )| {
                 let now = low.saturating_add(i64::try_from(offset).unwrap_or(i64::MAX));
                 let time = TimeEvidence {
                     now: UnixSeconds::new(now),
@@ -112,6 +120,7 @@ fn arb_observation(
                     time,
                     validation,
                     prompting,
+                    client_configured,
                 };
                 (metadata.clone(), observation)
             },
@@ -161,6 +170,7 @@ proptest! {
             time: TimeEvidence::at(metadata.issued_at),
             validation: ValidationEvidence::NotAttempted,
             prompting: Prompting::Interactive,
+            client_configured: true,
         };
         let decision = decide_lifecycle(&state, &evidence);
         if metadata.access_usable(evidence.time) == Ok(true) {
@@ -185,6 +195,7 @@ proptest! {
         offset in 0_i64..100_000,
         validation in arb_validation(),
         prompting in arb_prompting(),
+        client_configured in any::<bool>(),
     ) {
         let state = LifecycleState::Ready {
             metadata: metadata.clone(),
@@ -196,6 +207,7 @@ proptest! {
             )),
             validation,
             prompting,
+            client_configured,
         };
         let decision = decide_lifecycle(&state, &evidence);
         if decision == LifecycleDecision::Refresh {
@@ -204,7 +216,12 @@ proptest! {
                 Ok(true),
                 "refresh requires a usable refresh credential",
             );
-            if !matches!(validation, ValidationEvidence::Rejected) {
+            if matches!(validation, ValidationEvidence::Rejected) {
+                prop_assert!(
+                    client_configured,
+                    "refresh after rejection requires a configured client",
+                );
+            } else {
                 prop_assert_eq!(
                     metadata.access_usable(evidence.time),
                     Ok(false),
@@ -217,6 +234,28 @@ proptest! {
                 metadata.refresh_usable(evidence.time),
                 Ok(false),
                 "device authorization follows only an unusable refresh credential",
+            );
+            if matches!(validation, ValidationEvidence::Rejected) {
+                prop_assert!(
+                    client_configured,
+                    "device authorization after rejection requires a configured client",
+                );
+            }
+        }
+        if decision == LifecycleDecision::InvalidateRejected {
+            prop_assert_eq!(
+                validation,
+                ValidationEvidence::Rejected,
+                "generation invalidation follows only an authoritative rejection",
+            );
+            prop_assert!(
+                !client_configured,
+                "generation invalidation requires the client identifier to be absent",
+            );
+            prop_assert!(
+                metadata.refresh_usable(evidence.time) == Ok(true)
+                    || prompting == Prompting::Interactive,
+                "invalidation rotates only a pair whose recovery would need a client",
             );
         }
     }

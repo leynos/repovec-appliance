@@ -29,6 +29,19 @@ use super::{
     Store,
 };
 
+/// Inputs that describe the observation offered to the lifecycle kernel.
+#[derive(Clone, Copy)]
+struct ObservationSpec {
+    /// Wall time offset from the stored credential's issuance time.
+    offset: i64,
+    /// Selector for the validation evidence offered to the decision.
+    validation: u8,
+    /// Whether the invocation may prompt.
+    interactive: bool,
+    /// Whether an OAuth client identifier is configured.
+    client_configured: bool,
+}
+
 /// The independent abstract model.
 pub(super) struct Model {
     /// Durable record the model believes is stored.
@@ -140,13 +153,19 @@ impl Model {
             offset,
             validation,
             interactive,
+            client_configured,
             grant,
             fresh_lifetime,
         } = op
         else {
             return Err(TestCaseError::fail("an Ensure operation was expected"));
         };
-        let evidence = self.evidence(*offset, *validation, *interactive);
+        let evidence = self.evidence(ObservationSpec {
+            offset: *offset,
+            validation: *validation,
+            interactive: *interactive,
+            client_configured: *client_configured,
+        });
         let decision = decide_lifecycle(&self.state(), &evidence);
         match decision {
             LifecycleDecision::Use => self.release(evidence.time, evidence.validation),
@@ -158,6 +177,7 @@ impl Model {
                 }
                 Ok(())
             }
+            LifecycleDecision::InvalidateRejected => self.invalidate_rejected(),
             LifecycleDecision::Refresh => {
                 self.intend_refresh();
                 self.grant(evidence.time, *grant, *fresh_lifetime)
@@ -172,6 +192,36 @@ impl Model {
             }
             LifecycleDecision::Retryable | LifecycleDecision::FailClosed(_) => Ok(()),
         }
+    }
+
+    /// Rotates a rejected credential to a fresh unreleasable generation.
+    fn invalidate_rejected(&mut self) -> Result<(), TestCaseError> {
+        let Some(metadata) = self.store.metadata().cloned() else {
+            return Err(TestCaseError::fail(
+                "invalidated a rejection without a ready credential",
+            ));
+        };
+        if self.retired.contains(&metadata.generation) {
+            return Err(TestCaseError::fail(
+                "invalidated a generation that was already retired",
+            ));
+        }
+        let generation = CredentialGeneration::from_u128(self.next_generation);
+        self.next_generation = self.next_generation.saturating_add(1);
+        let rotated = CredentialMetadata::new(
+            generation,
+            metadata.issued_at,
+            CredentialLifetime {
+                access: Some(Duration::ZERO),
+                refresh: metadata.lifetime.refresh,
+            },
+            metadata.has_refresh,
+        );
+        self.store = Store::Ready {
+            metadata: rotated,
+            witnessed: false,
+        };
+        Ok(())
     }
 
     /// Releases the current credential after checking its guards.
@@ -269,23 +319,24 @@ impl Model {
     }
 
     /// Builds the observation the model offers to the kernel.
-    fn evidence(&self, offset: i64, validation: u8, interactive: bool) -> LifecycleObservation {
-        let now = self.store.metadata().map_or(offset, |metadata| {
-            metadata.issued_at.get().saturating_add(offset)
+    fn evidence(&self, spec: ObservationSpec) -> LifecycleObservation {
+        let now = self.store.metadata().map_or(spec.offset, |metadata| {
+            metadata.issued_at.get().saturating_add(spec.offset)
         });
         LifecycleObservation {
             time: TimeEvidence::at(UnixSeconds::new(now)),
-            validation: match validation {
+            validation: match spec.validation {
                 1 => ValidationEvidence::Accepted,
                 2 => ValidationEvidence::Rejected,
                 3 => ValidationEvidence::TransientFailure,
                 _ => ValidationEvidence::NotAttempted,
             },
-            prompting: if interactive {
+            prompting: if spec.interactive {
                 Prompting::Interactive
             } else {
                 Prompting::NonInteractive
             },
+            client_configured: spec.client_configured,
         }
     }
 

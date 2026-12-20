@@ -1,18 +1,29 @@
-//! Durable generation invalidation for a rejected credential whose recovery
-//! cannot commit a retirement intent.
+//! Durable invalidation for a rejected credential whose recovery needs an
+//! absent OAuth client identifier.
 //!
-//! When validation rejects an unexpired access token and recovery needs an
-//! OAuth client identifier that is not configured, the operation still
-//! returns a configuration failure. Before returning, it commits the preserved
-//! pair under a fresh `Ready` generation so no other process's witness for the
-//! rejected generation can release the token, while the refresh credential
-//! remains available for a later corrected invocation.
+//! Core policy selects `LifecycleDecision::InvalidateRejected` when validation
+//! rejects an access token and refresh or device authorization would need a
+//! client identifier that is not configured. The operation then commits the
+//! preserved pair under a fresh `Ready` generation with a zero access lifetime,
+//! so no other process's witness for the rejected generation can release the
+//! token, while the refresh credential and its deadline remain available for a
+//! later corrected invocation. Setting the effective access lifetime to zero
+//! makes the access token unreleasable even if a later validation reports
+//! acceptance.
+//!
+//! If a fresh generation cannot be allocated, the operation retires the record
+//! with its existing generation so the credential is still unreleasable. When
+//! durable storage rejects the commit, the previous `Ready` record remains and
+//! the storage failure is returned; persisting the invalidation is impossible
+//! until the store can be written again, which is the unavoidable limit of an
+//! unavailable store.
+
+use std::time::Duration;
 
 use repovec_core::github_oauth::lifecycle::{
+    CredentialGeneration,
     CredentialMetadata,
     CredentialStatus,
-    LifecycleDecision,
-    ValidationEvidence,
 };
 
 use super::{
@@ -22,19 +33,24 @@ use super::{
     },
     Candidate,
     Invocation,
-    Step,
+    commit::retire,
 };
 use crate::github_device_flow::{DeviceFlowApi, Sleeper};
 
-/// Returns whether a validated step must rotate its rejected generation before
-/// returning a missing-client-identifier configuration failure.
-pub(super) fn should_invalidate_rejection(step: &Step, has_client_id: bool) -> bool {
-    step.evidence == ValidationEvidence::Rejected
-        && !has_client_id
-        && matches!(
-            step.decision,
-            LifecycleDecision::Refresh | LifecycleDecision::BeginDeviceFlow
-        )
+/// Builds metadata for a preserved rejected pair under a fresh generation.
+///
+/// The access lifetime is set to zero so the policy treats the access token as
+/// already expired and never releases it, even after a later validation
+/// reports acceptance. The refresh deadline is preserved so a client-enabled
+/// invocation can still exchange the refresh credential.
+fn rejected_access_metadata(
+    metadata: &CredentialMetadata,
+    generation: CredentialGeneration,
+) -> CredentialMetadata {
+    let mut invalidated = metadata.clone();
+    invalidated.generation = generation;
+    invalidated.lifetime.access = Some(Duration::ZERO);
+    invalidated
 }
 
 impl<H, A, S> Invocation<'_, '_, H, A, S>
@@ -43,33 +59,34 @@ where
     A: DeviceFlowApi,
     S: Sleeper,
 {
-    /// Commits the rejected pair under a fresh generation while keeping it
-    /// `Ready`, invalidating any witness for the rejected generation.
+    /// Commits the rejected pair under a fresh, expired-access generation
+    /// while keeping it `Ready`.
     ///
     /// # Errors
     ///
     /// Returns a configuration failure when a fresh generation cannot be
-    /// allocated, or a storage failure when the rotated record cannot be
-    /// committed.
+    /// allocated and the fallback retirement succeeds, or a storage failure
+    /// when the rotated or retirement record cannot be committed.
     pub(super) fn invalidate_rejected_generation<St>(
         &self,
         session: &St,
         candidate: &mut Candidate,
+        retire_reason: &'static str,
     ) -> Result<(), LifecycleFailure<St::Error, A::Error>>
     where
         St: CredentialSession,
     {
-        let generation = self
-            .runtime
-            .generations
-            .next_generation()
-            .map_err(|error| {
-                LifecycleFailure::Configuration(ConfigurationError::Generation(error))
-            })?;
-        let metadata = CredentialMetadata {
-            generation,
-            ..candidate.metadata.clone()
+        let generation = match self.runtime.generations.next_generation() {
+            Ok(generation) => generation,
+            Err(error) => {
+                let retirement = candidate.retirement();
+                retire(session, Some(&retirement), retire_reason)?;
+                return Err(LifecycleFailure::Configuration(
+                    ConfigurationError::Generation(error),
+                ));
+            }
         };
+        let metadata = rejected_access_metadata(&candidate.metadata, generation);
         session
             .commit(&CommittedCredential {
                 status: CredentialStatus::Ready,

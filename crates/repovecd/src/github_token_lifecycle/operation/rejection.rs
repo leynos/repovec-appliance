@@ -8,15 +8,30 @@ use repovec_core::github_oauth::lifecycle::{
     StoredIdentity,
     decide_rejection,
 };
+use thiserror::Error;
 
 use super::{
     super::{
         events,
         session::{CommittedCredential, CredentialSession, LoadedCredential},
-        witness::WitnessRegistry,
+        witness::{WitnessRegistry, WitnessRegistryError},
     },
     support::loaded_generation,
 };
+
+/// Failure to record a rejection report.
+#[derive(Debug, Error)]
+pub enum RejectionReportError<E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    /// The in-process witness registry could not be accessed safely.
+    #[error("the in-process witness registry is unusable")]
+    Witness(#[from] WitnessRegistryError),
+    /// The credential store failed while loading or retiring the record.
+    #[error("the GitHub credential could not be stored")]
+    Store(#[source] E),
+}
 
 /// Reports a rejection of the given generation under the session lease.
 ///
@@ -31,11 +46,11 @@ pub fn report_rejection<St: CredentialSession>(
     session: &St,
     witnesses: &WitnessRegistry,
     reported: CredentialGeneration,
-) -> Result<RejectionDecision, St::Error> {
+) -> Result<RejectionDecision, RejectionReportError<St::Error>> {
     // The reporting process saw this generation rejected, so any witness it
     // held for it is no longer evidence of acceptance.
-    witnesses.clear(reported);
-    let loaded = session.load()?;
+    witnesses.clear(reported)?;
+    let loaded = session.load().map_err(RejectionReportError::Store)?;
     let stored = match &loaded {
         LoadedCredential::Versioned {
             status, metadata, ..
@@ -50,11 +65,13 @@ pub fn report_rejection<St: CredentialSession>(
                 ..
             } = &loaded
             {
-                session.commit(&CommittedCredential {
-                    status: CredentialStatus::NeedsDeviceFlow,
-                    credential: credential.clone(),
-                    metadata: metadata.clone(),
-                })?;
+                session
+                    .commit(&CommittedCredential {
+                        status: CredentialStatus::NeedsDeviceFlow,
+                        credential: credential.clone(),
+                        metadata: metadata.clone(),
+                    })
+                    .map_err(RejectionReportError::Store)?;
             }
             events::token_rejected(reported);
             Ok(RejectionDecision::Retire)

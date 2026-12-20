@@ -52,6 +52,7 @@
 //!     time: TimeEvidence::at(UnixSeconds::new(200)),
 //!     validation: ValidationEvidence::NotAttempted,
 //!     prompting: Prompting::NonInteractive,
+//!     client_configured: true,
 //! };
 //!
 //! // The known deadline has passed, so no validation request is sent.
@@ -65,9 +66,12 @@
 mod credentials;
 mod decision;
 mod ports;
+mod rejection;
 mod types;
 mod usability;
 
+#[cfg(test)]
+mod client_availability_tests;
 #[cfg(test)]
 mod properties;
 #[cfg(test)]
@@ -83,12 +87,11 @@ pub use decision::{
     LifecycleObservation,
     LifecycleState,
     Prompting,
-    RejectionDecision,
-    StoredIdentity,
     ValidationEvidence,
     Witness,
 };
 pub use ports::{ClockError, GenerationError, GenerationSource, WallClock};
+pub use rejection::{RejectionDecision, StoredIdentity};
 pub use types::{
     CredentialGeneration,
     CredentialLifetime,
@@ -142,6 +145,7 @@ pub use types::{
 ///     time: TimeEvidence::at(UnixSeconds::new(120)),
 ///     validation: ValidationEvidence::NotAttempted,
 ///     prompting: Prompting::Interactive,
+///     client_configured: true,
 /// };
 ///
 /// // An unwitnessed credential that is not known-expired must be validated.
@@ -187,10 +191,37 @@ fn decide_ready(
     }
     match observation.validation {
         ValidationEvidence::TransientFailure => LifecycleDecision::Retryable,
-        ValidationEvidence::Rejected => recover(metadata, observation),
+        ValidationEvidence::Rejected => decide_rejected(metadata, observation),
         ValidationEvidence::Accepted | ValidationEvidence::NotAttempted => {
             decide_usable_credential(metadata, witness, observation)
         }
+    }
+}
+
+/// Selects recovery for an authoritative rejection.
+///
+/// Without an OAuth client identifier, refresh and device authorization cannot
+/// run. A rejection that would otherwise enter recovery then rotates the
+/// preserved pair to a fresh `Ready` generation with zero effective access
+/// lifetime, so other witnesses for the rejected generation cannot release it
+/// while a refresh credential stays available for a corrected invocation. A
+/// non-interactive rejection without refresh still retires through
+/// `ReauthenticationRequired`, which needs no client identifier.
+fn decide_rejected(
+    metadata: &CredentialMetadata,
+    observation: &LifecycleObservation,
+) -> LifecycleDecision {
+    match metadata.refresh_usable(observation.time) {
+        Err(error) => LifecycleDecision::FailClosed(error),
+        Ok(true) if !observation.client_configured => LifecycleDecision::InvalidateRejected,
+        Ok(true) => LifecycleDecision::Refresh,
+        Ok(false)
+            if !observation.client_configured
+                && matches!(observation.prompting, Prompting::Interactive) =>
+        {
+            LifecycleDecision::InvalidateRejected
+        }
+        Ok(false) => prompt_or_reauth(observation.prompting),
     }
 }
 

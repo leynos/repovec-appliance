@@ -25,6 +25,7 @@ use repovecd::{
     github_token_lifecycle::WitnessRegistry,
     repository_listing_command::{
         EncryptedUserTokens,
+        RunStatus,
         cli::{CliRun, run},
         configured_client_id,
     },
@@ -52,7 +53,16 @@ fn main() -> ExitCode {
     let mut stdout = process_stdout.lock();
     let process_stderr = io::stderr();
     let mut stderr = process_stderr.lock();
-    let source = EncryptedUserTokens::new(WitnessRegistry::new(), configured_client_id());
+    let source = match EncryptedUserTokens::new(WitnessRegistry::new(), configured_client_id()) {
+        Ok(source) => source,
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                "the production GitHub credential source could not be constructed"
+            );
+            return ExitCode::from(RunStatus::CredentialFailure.code());
+        }
+    };
     let mut command_line = CliRun {
         arguments: &arguments,
         stdin: &mut stdin,

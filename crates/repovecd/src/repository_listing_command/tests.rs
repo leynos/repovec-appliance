@@ -208,7 +208,10 @@ fn repository(id: u64, owner: &str, name: &str) -> RepositorySummary {
 struct NoUserStore;
 
 impl UserCredentialSource for NoUserStore {
-    fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
+    fn run_credential_lifecycle(
+        &self,
+        _root: &camino::Utf8Path,
+    ) -> Result<IssuedUserToken, CredentialError> {
         Err(CredentialError::UserStore {
             reason: "not used by this test".to_owned(),
             category: LifecycleCategory::ReauthenticationRequired,

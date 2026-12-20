@@ -27,19 +27,21 @@ use super::{
     Recovery,
     check_cancel,
     commit::{map_device_flow_failure, require_reauthentication, retire},
+    mark_current_witness,
     released,
     wall_now,
 };
 use crate::github_device_flow::{
-    CompletedDeviceFlow,
     DeviceFlowApi,
     DeviceFlowLoginRequest,
     DeviceFlowRuntime,
     DeviceLoginPrompt,
     FlowControl,
+    PendingDeviceFlow,
     Sleeper,
     TokenStore,
-    complete_device_flow,
+    complete_device_flow_pending,
+    record_storage_success,
 };
 
 /// Commits device-flow records through the held lifecycle session.
@@ -147,6 +149,7 @@ where
                 },
             ));
         };
+        check_cancel(self.runtime.cancellation)?;
         retire(
             session,
             recovery.retirement.as_ref(),
@@ -160,18 +163,46 @@ where
             present_prompt: *present_prompt,
             deadline: self.budget.deadline(),
         };
-        let completed = self.run_device_flow(session, &plan)?;
+        let started = self.runtime.clock.now();
+        let pending = self.run_device_flow(session, &plan)?;
+        self.publish_device_flow(session, pending, started)
+    }
+
+    /// Checks publication evidence and commits the pending device-flow pair.
+    fn publish_device_flow<St>(
+        &self,
+        session: &St,
+        pending: PendingDeviceFlow,
+        started: Instant,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        check_cancel(self.runtime.cancellation)?;
         if self.budget.remaining().is_none() {
             return Err(LifecycleFailure::BudgetExceeded);
         }
         let checked_at = wall_now(self.runtime.wall)?;
-        decide_publication(&completed.metadata, TimeEvidence::at(checked_at))
-            .map_err(LifecycleFailure::Policy)?;
-        self.runtime
-            .witnesses
-            .mark(completed.generation, self.runtime.clock.now());
-        events::token_stored(completed.generation, "device_flow");
-        Ok(released(completed.credential, &completed.metadata))
+        let elapsed = self.runtime.clock.now().saturating_duration_since(started);
+        decide_publication(
+            &pending.metadata,
+            TimeEvidence {
+                now: checked_at,
+                elapsed_since_issue: Some(elapsed),
+            },
+        )
+        .map_err(LifecycleFailure::Policy)?;
+        session
+            .commit(&CommittedCredential {
+                status: CredentialStatus::Ready,
+                credential: pending.credential.clone(),
+                metadata: pending.metadata.clone(),
+            })
+            .map_err(LifecycleFailure::Storage)?;
+        record_storage_success();
+        mark_current_witness(self.runtime, &pending.metadata, checked_at)?;
+        events::token_stored(pending.generation, "device_flow");
+        Ok(released(pending.credential, &pending.metadata))
     }
 
     /// Runs exactly one device authorization through the held session.
@@ -179,7 +210,7 @@ where
         &self,
         session: &St,
         plan: &FlowPlan<'_>,
-    ) -> Result<CompletedDeviceFlow, LifecycleFailure<St::Error, A::Error>>
+    ) -> Result<PendingDeviceFlow, LifecycleFailure<St::Error, A::Error>>
     where
         St: CredentialSession,
     {
@@ -202,8 +233,8 @@ where
             client_id: plan.client_id.clone(),
             scopes: plan.scopes.to_vec(),
         };
-        complete_device_flow(&device_runtime, &login, plan.present_prompt).map_err(|error| {
-            map_device_flow_failure(error, self.runtime.cancellation.is_cancelled())
-        })
+        complete_device_flow_pending(&device_runtime, &login, plan.present_prompt).map_err(
+            |error| map_device_flow_failure(error, self.runtime.cancellation.is_cancelled()),
+        )
     }
 }

@@ -221,6 +221,15 @@ fn no_device_authorization(world: &World) {
 fn one_prompt(world: &World) {
     assert_eq!(world.prompts, 1, "one prompt should be presented");
     assert_eq!(world.device_requests, 1, "one device flow should start");
+    let position = |event| world.observations.iter().position(|item| *item == event);
+    let ordered = position("prompt")
+        .zip(position("poll"))
+        .is_some_and(|(prompt, poll)| prompt < poll);
+    assert!(
+        ordered,
+        "prompt must precede poll: {:?}",
+        world.observations
+    );
 }
 
 #[then("approval commits the new credential before success")]
@@ -299,6 +308,11 @@ fn stale_rejection(world: &World) {
         world,
         "superseded",
         "the report must be classified as superseded",
+    );
+    assert!(
+        world.event_log.contains("token_rejection_stale"),
+        "stale event missing: {}",
+        world.event_log
     );
 }
 

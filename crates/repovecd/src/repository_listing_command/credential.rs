@@ -59,18 +59,24 @@ pub enum CredentialError {
 /// operation and its encrypted store stay composition-root concerns. The
 /// listing command never reads the store itself.
 ///
-/// Both methods are commands with external effects, not queries: `acquire` may
-/// hold the writer lease, send a refresh, an identity-validation request, or a
-/// device authorization, and commit a new durable record; `report_rejection`
-/// may commit a retirement. Neither name hides that.
+/// Both methods are commands with external effects, not queries:
+/// `run_credential_lifecycle` may hold the writer lease, validate over the
+/// network, refresh, migrate or retire a durable record, or run one device
+/// authorization; `report_rejection` may commit a retirement. The names state
+/// those lifecycle side effects.
 pub trait UserCredentialSource {
-    /// Obtains a usable stored user credential below `root`.
+    /// Runs the user credential lifecycle below `root` until a token is usable.
+    ///
+    /// This command may take the writer lease, validate or refresh over the
+    /// network, migrate a legacy record, invalidate a rejected generation,
+    /// retire a record, or start one device authorization before returning.
     ///
     /// # Errors
     ///
     /// Returns [`CredentialError::UserStore`] with a stable reason and its
     /// bounded [`LifecycleCategory`] when no usable credential can be obtained.
-    fn acquire(&self, root: &Utf8Path) -> Result<IssuedUserToken, CredentialError>;
+    fn run_credential_lifecycle(&self, root: &Utf8Path)
+    -> Result<IssuedUserToken, CredentialError>;
 
     /// Reports an authoritative rejection of the generation the run used.
     ///
@@ -99,15 +105,18 @@ pub(super) struct AcquiredCredential {
     pub(super) generation: Option<CredentialGeneration>,
 }
 
-/// Acquires the credential the mode names, before any request is attempted.
-pub(super) fn acquire(
+/// Obtains the credential the mode names through the lifecycle command.
+///
+/// The caller receives a typed value only after any lease, network exchange,
+/// store write, or standard-input read has finished.
+pub(super) fn obtain_run_credential(
     mode: &ListingMode,
     source: &dyn UserCredentialSource,
     stdin: &mut dyn Read,
 ) -> Result<AcquiredCredential, CredentialError> {
     match mode {
         ListingMode::UserStore { root } => {
-            let issued = source.acquire(root)?;
+            let issued = source.run_credential_lifecycle(root)?;
             Ok(AcquiredCredential {
                 credential: GitHubCredential::User(issued.token),
                 generation: Some(issued.generation),

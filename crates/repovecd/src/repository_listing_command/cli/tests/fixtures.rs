@@ -185,7 +185,7 @@ struct CountingUserStore {
 }
 
 impl UserCredentialSource for CountingUserStore {
-    fn acquire(
+    fn run_credential_lifecycle(
         &self,
         _root: &Utf8Path,
     ) -> Result<crate::repository_listing_command::IssuedUserToken, CredentialError> {

@@ -12,6 +12,8 @@ use std::{
 };
 
 use camino::Utf8Path;
+#[cfg(target_os = "linux")]
+use cleanup::{ProcessGuard, parse_pid, wait_for_process_exit};
 
 use super::{
     CommandInvocation,
@@ -107,15 +109,19 @@ fn assert_within(elapsed: Duration, limit: Duration, outcome: &str) {
     );
 }
 
-#[test]
-fn a_command_that_never_exits_is_killed_and_reaped() {
-    let (elapsed, outcome) = run_shell("sleep 30", b"", Duration::from_millis(150));
-
+/// Runs `script` until its deadline and asserts bounded termination.
+fn assert_deadline_terminates(script: &str, timeout: Duration, outcome_label: &str) {
+    let (elapsed, outcome) = run_shell(script, b"", timeout);
     let output = outcome.expect("the runner itself should not fail");
     assert_timed_out_and_reaped(&output);
-    assert_within(
-        elapsed,
-        Duration::from_secs(3),
+    assert_within(elapsed, Duration::from_secs(3), outcome_label);
+}
+
+#[test]
+fn a_command_that_never_exits_is_killed_and_reaped() {
+    assert_deadline_terminates(
+        "sleep 30",
+        Duration::from_millis(150),
         "a command killed at its deadline",
     );
 }
@@ -202,25 +208,35 @@ fn a_successful_command_returns_its_captured_output() {
     assert_within(elapsed, Duration::from_secs(5), "a fast command");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_timed_out_command_tree_releases_its_output_readers() {
     // The shell waits for its child while both inherit the output pipe. Only
     // killing the whole process group closes the pipe and releases the reader.
-    let (elapsed, outcome) = run_shell("sleep 30 & wait", b"", Duration::from_millis(150));
+    let script = "sleep 30 & child=$!; printf '%s\\n' \"$child\"; wait";
+    let (elapsed, outcome) = run_shell(script, b"", Duration::from_millis(150));
 
     let output = outcome.expect("the runner itself should not fail");
-    assert!(
-        output.timed_out,
-        "a command tree that outlives its deadline must report a timeout"
+    let pid = parse_pid(&output.stdout).expect("the script must print its descendant pid");
+    let _guard = ProcessGuard::for_pid(pid);
+    assert_timed_out_and_reaped(&output);
+    assert_within(
+        elapsed,
+        Duration::from_secs(3),
+        "terminating the process group",
     );
-    assert_eq!(
-        output.stdout_capture,
-        StdoutCapture::Incomplete,
-        "a terminated process tree must not report a complete capture"
-    );
     assert!(
-        elapsed < Duration::from_secs(3),
-        "terminating the process group must stay within the bound, took {elapsed:?}"
+        wait_for_process_exit(pid, Duration::from_secs(1)),
+        "a timed-out process group must terminate its descendant"
+    );
+}
+
+#[test]
+fn output_drain_after_exit_reports_a_deadline_timeout() {
+    assert_deadline_terminates(
+        "sleep 0.2 & exit 0",
+        Duration::from_millis(50),
+        "a deadline-bounded output drain",
     );
 }
 

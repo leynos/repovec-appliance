@@ -8,7 +8,7 @@
 use std::{
     io::{self, Read, Write},
     process::{Child, ChildStderr, ChildStdin, ChildStdout},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::super::record::MAX_RECORD_BYTES;
@@ -148,6 +148,26 @@ impl Streams {
 
     /// Reports whether standard output exceeded its cap or failed.
     pub(super) const fn stdout_overflowed(&self) -> bool { self.stdout_overflow }
+
+    /// Pumps outputs for the grace period, capped at `deadline`, and reports EOF.
+    pub(super) fn wait_for_grace(&mut self, deadline: Instant) -> bool {
+        let grace_deadline = Instant::now()
+            .checked_add(READER_GRACE)
+            .map_or(deadline, |grace| grace.min(deadline));
+        while self.outputs_open() {
+            let progressed = self.pump();
+            if !self.outputs_open() {
+                return true;
+            }
+            if Instant::now() >= grace_deadline {
+                return false;
+            }
+            if !progressed {
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        }
+        true
+    }
 
     /// Closes every remaining pipe descriptor and returns captured bytes.
     pub(super) fn finish(mut self) -> Captured {

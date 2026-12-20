@@ -108,10 +108,13 @@ fn the_lease_is_exclusive_across_threads(
 
     let fixture = store_fixture?;
     let (acquired_tx, acquired_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
+    let (release_sender, release_rx) = mpsc::channel();
     let store = &fixture.store;
 
     thread::scope(|scope| {
+        // Move the sender into the closure so returning or unwinding
+        // disconnects the channel and releases the holder.
+        let release_tx = release_sender;
         let holder = scope.spawn(move || {
             let lease = match store.acquire_lease() {
                 Ok(lease) => lease,
@@ -121,8 +124,7 @@ fn the_lease_is_exclusive_across_threads(
                 }
             };
             let _sent_acquired = acquired_tx.send(Ok(()));
-            // Bounded so a panicking contender cannot hang the holder forever.
-            let _waited = release_rx.recv_timeout(Duration::from_secs(10));
+            let _waited = release_rx.recv();
             drop(lease);
         });
 

@@ -56,6 +56,8 @@ pub enum Decision {
     BeginDeviceFlow,
     /// Commit `NeedsDeviceFlow`, then report reauthentication required.
     ReauthenticationRequired,
+    /// Rotate a rejected generation to a fresh unreleasable Ready record.
+    InvalidateRejected,
     /// Retry later; nothing changed.
     Retryable,
     /// Fail closed without releasing or changing anything.
@@ -86,6 +88,8 @@ pub struct Obs {
     pub validation: Validation,
     /// Prompting permission.
     pub prompting: Prompting,
+    /// Whether an OAuth client identifier is configured for recovery.
+    pub client_configured: bool,
     /// Whether this process holds a witness for the generation.
     pub witnessed: bool,
 }
@@ -108,6 +112,10 @@ pub enum Commit {
     NeedsDeviceFlow,
     /// Commit a fresh replacement generation as Ready.
     Ready(nat),
+    /// Rotate a rejected generation to a fresh Ready record with access
+    /// lifetime zero, which the model represents as an already reached
+    /// deadline at instant zero.
+    InvalidateRejected(nat),
     /// Reload the durable record after a process restart.
     Restart,
 }
@@ -212,7 +220,7 @@ pub open spec fn allowed_decision(view: CredentialView, obs: Obs, decision: Deci
                 Decision::Retryable => true,
                 _ => false,
             },
-            Validation::Rejected => recovery_decision(view, obs, decision),
+            Validation::Rejected => rejected_decision(view, obs, decision),
             _ => if access_expired(view, obs.now) {
                 recovery_decision(view, obs, decision)
             } else if is_releasable(obs) {
@@ -227,6 +235,43 @@ pub open spec fn allowed_decision(view: CredentialView, obs: Obs, decision: Deci
                 }
             },
         }
+    }
+}
+
+/// Returns whether the prompting permission is interactive.
+pub open spec fn is_interactive(prompting: Prompting) -> bool {
+    match prompting {
+        Prompting::Interactive => true,
+        _ => false,
+    }
+}
+
+/// The relation's rejected-validation branch.
+///
+/// A configured client selects refresh when usable and otherwise the prompt
+/// outcome. Without a client, a recovery that would need one rotates the
+/// rejected generation instead; an unrefreshable non-interactive rejection can
+/// still retire directly.
+pub open spec fn rejected_decision(view: CredentialView, obs: Obs, decision: Decision) -> bool {
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            match decision {
+                Decision::Refresh => true,
+                _ => false,
+            }
+        } else {
+            match decision {
+                Decision::InvalidateRejected => true,
+                _ => false,
+            }
+        }
+    } else if !obs.client_configured && is_interactive(obs.prompting) {
+        match decision {
+            Decision::InvalidateRejected => true,
+            _ => false,
+        }
+    } else {
+        prompting_decision(obs.prompting, decision)
     }
 }
 
@@ -282,6 +327,16 @@ pub open spec fn commit_allowed(pre: Store, commit: Commit, post: Store) -> bool
             && is_ready(post.view.status)
             && post.generation == generation
             && post.retired == pre.retired,
+        Commit::InvalidateRejected(generation) => is_ready(pre.view.status)
+            && generation != 0
+            && generation != pre.generation
+            && !retired_contains(pre.retired, generation)
+            && is_ready(post.view.status)
+            && post.generation == generation
+            && post.retired == pre.retired
+            && post.view.access_deadline == Some(0)
+            && post.view.refresh_deadline == pre.view.refresh_deadline
+            && post.view.has_refresh == pre.view.has_refresh,
         Commit::Restart => post.generation == pre.generation && (if is_refreshing(pre.view.status) {
             same_credentials(pre.view, post.view)
                 && is_retired_status(post.view.status)

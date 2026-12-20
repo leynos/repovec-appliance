@@ -91,7 +91,7 @@ pub struct SourceWiring {
 pub fn user_tokens(
     witnesses: &WitnessRegistry,
     wiring: SourceWiring,
-) -> Result<EncryptedUserTokens<ReversibleEncryptor>, Box<dyn Error>> {
+) -> Result<EncryptedUserTokens<UserTokenAdapters<ReversibleEncryptor>>, Box<dyn Error>> {
     user_tokens_with_encryptor(witnesses, wiring, ReversibleEncryptor)
 }
 
@@ -104,7 +104,7 @@ pub fn user_tokens_with_encryptor<E>(
     witnesses: &WitnessRegistry,
     wiring: SourceWiring,
     encryptor: E,
-) -> Result<EncryptedUserTokens<E>, Box<dyn Error>>
+) -> Result<EncryptedUserTokens<UserTokenAdapters<E>>, Box<dyn Error>>
 where
     E: CredentialEncryptor + Clone,
 {
@@ -118,11 +118,7 @@ where
     Ok(EncryptedUserTokens::with_adapters(
         witnesses.clone(),
         wiring.client_id,
-        UserTokenAdapters {
-            endpoints,
-            identity,
-            encryptor,
-        },
+        UserTokenAdapters::production(encryptor, endpoints, identity)?,
     ))
 }
 
@@ -137,7 +133,7 @@ pub fn store_user_token(
     witnesses: &WitnessRegistry,
 ) -> Result<CredentialGeneration, Box<dyn Error>> {
     let generation = store_user_credential(root, secret)?;
-    witnesses.mark(generation, std::time::Instant::now());
+    witnesses.mark(generation, std::time::Instant::now())?;
     Ok(generation)
 }
 

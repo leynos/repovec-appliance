@@ -12,6 +12,8 @@ use repovec_core::github_oauth::{
 };
 use thiserror::Error;
 
+use super::witness::WitnessRegistryError;
+
 /// Configuration failures from the lifecycle's injected adapters.
 ///
 /// # Examples
@@ -40,6 +42,9 @@ pub enum ConfigurationError {
         /// Stable, secret-free reason.
         reason: &'static str,
     },
+    /// The in-process witness registry could not be accessed safely.
+    #[error("the in-process witness registry is unusable")]
+    Witness(#[source] WitnessRegistryError),
 }
 
 /// Failure categories returned by one lifecycle invocation.
@@ -235,11 +240,13 @@ impl LifecycleCategory {
     ///     !LifecycleCategory::Storage.is_retryable(),
     ///     "the Storage category must not report itself retryable"
     /// );
+    /// assert!(
+    ///     !LifecycleCategory::DeviceFlowOAuth.is_retryable(),
+    ///     "a device-flow OAuth failure needs a fresh authorization, not a retry"
+    /// );
     /// ```
     #[must_use]
-    pub const fn is_retryable(self) -> bool {
-        matches!(self, Self::Busy | Self::Retryable | Self::DeviceFlowOAuth)
-    }
+    pub const fn is_retryable(self) -> bool { matches!(self, Self::Busy | Self::Retryable) }
 }
 
 impl std::fmt::Display for LifecycleCategory {

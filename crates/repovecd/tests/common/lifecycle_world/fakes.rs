@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -188,6 +189,8 @@ pub(super) struct FakeDeviceApi {
     pub(super) approved: bool,
     /// Authorization requests made.
     pub(super) requests: Cell<u32>,
+    /// Ordered prompt and poll observations.
+    pub(super) events: Rc<RefCell<Vec<&'static str>>>,
 }
 
 impl DeviceFlowApi for FakeDeviceApi {
@@ -215,6 +218,7 @@ impl DeviceFlowApi for FakeDeviceApi {
         _authorization: &DeviceAuthorization,
         _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
+        self.events.borrow_mut().push("poll");
         if self.approved {
             Ok(TokenPollOutcome::Authorized(IssuedCredential {
                 access_token: AccessToken::new("gho_new", ["repo"]),

@@ -52,8 +52,8 @@ use repovecd::{
         SystemWallClock,
         ValidationOutcome,
         WitnessRegistry,
-        ensure_usable_token,
         recover_credential,
+        run_credential_lifecycle,
     },
     github_token_store::EncryptedGitHubTokenStore,
 };
@@ -279,7 +279,7 @@ fn journal_scenario() -> Result<(), Box<dyn Error>> {
         witnesses: &witnesses,
         cancellation: &cancellation,
     };
-    let refreshed = ensure_usable_token(
+    let refreshed = run_credential_lifecycle(
         &runtime,
         &refresh_lease,
         &request,
@@ -298,7 +298,7 @@ fn journal_scenario() -> Result<(), Box<dyn Error>> {
     let fallback_lease = fallback_store.acquire_lease()?;
     let prompts = std::cell::Cell::new(0_u32);
     let present = |_prompt: &DeviceLoginPrompt| prompts.set(prompts.get().saturating_add(1));
-    let approved = ensure_usable_token(
+    let approved = run_credential_lifecycle(
         &runtime,
         &fallback_lease,
         &request,

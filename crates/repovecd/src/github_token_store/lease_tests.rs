@@ -11,6 +11,7 @@ use rstest::{fixture, rstest};
 
 use crate::{
     github_token_lifecycle::{
+        ConfigurationError,
         CredentialSession,
         LifecycleFailure,
         LoadedCredential,
@@ -52,7 +53,7 @@ fn a_busy_lease_leaves_a_rejection_unrecorded(
 ) -> Result<(), Box<dyn Error>> {
     let fixture = store_fixture?;
     let witnesses = WitnessRegistry::new();
-    witnesses.mark(CredentialGeneration::from_u128(1), Instant::now());
+    witnesses.mark(CredentialGeneration::from_u128(1), Instant::now())?;
     let held = fixture.store.acquire_lease()?;
 
     let result = report_rejection_for_store(
@@ -68,10 +69,63 @@ fn a_busy_lease_leaves_a_rejection_unrecorded(
     assert!(
         witnesses
             .witnessed_at(CredentialGeneration::from_u128(1))
+            .expect("the witness registry should remain readable")
             .is_none(),
         "a busy report must still clear the in-process witness"
     );
     drop(held);
+    Ok(())
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions are the failure report for a test that propagates fixture setup errors"
+)]
+fn a_poisoned_witness_registry_fails_closed_without_retiring(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let generation = CredentialGeneration::from_u128(1);
+    let seeding = fixture.store.acquire_lease()?;
+    seeding.commit_record(&stored(
+        CredentialStatus::Ready,
+        RecordShape::plain("gho_secret", 1, 100),
+    ))?;
+    drop(seeding);
+    let witnesses = WitnessRegistry::new();
+    witnesses.mark(generation, Instant::now())?;
+    assert!(
+        witnesses.poison_for_test(),
+        "the test helper must poison the witness lock"
+    );
+
+    let result = report_rejection_for_store(&fixture.store, &witnesses, generation);
+
+    assert!(
+        matches!(
+            result,
+            Err(LifecycleFailure::Configuration(
+                ConfigurationError::Witness(_)
+            ))
+        ),
+        "a poisoned witness registry must fail closed before taking the lease"
+    );
+    assert!(
+        witnesses.witnessed_at(generation).is_err(),
+        "a poisoned registry must not expose a rejected generation as witnessed"
+    );
+    let lease = fixture.store.acquire_lease()?;
+    let loaded = lease.load()?;
+    let status = match loaded {
+        LoadedCredential::Versioned { status, .. } => Some(status),
+        _ => None,
+    };
+    assert_eq!(
+        status,
+        Some(CredentialStatus::Ready),
+        "failing before the lease must leave the rejected record unretired"
+    );
     Ok(())
 }
 

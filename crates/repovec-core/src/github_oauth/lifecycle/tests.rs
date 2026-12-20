@@ -48,6 +48,7 @@ fn observation(
         time: TimeEvidence::at(UnixSeconds::new(now)),
         validation,
         prompting,
+        client_configured: true,
     }
 }
 
@@ -258,6 +259,7 @@ fn a_monotonic_elapsed_time_reaches_the_advertised_lifetime() {
         },
         validation: ValidationEvidence::NotAttempted,
         prompting: Prompting::NonInteractive,
+        client_configured: true,
     };
 
     assert_eq!(
@@ -380,5 +382,17 @@ fn a_rejection_without_a_stored_credential_is_superseded() {
         decide_rejection(None, CredentialGeneration::from_u128(1)),
         RejectionDecision::Superseded,
         "a report with no stored credential has nothing to retire"
+    );
+}
+
+#[test]
+fn an_accepted_validation_cannot_release_a_zero_access_lifetime() {
+    let state = ready(metadata(Some(0), Some(600), true), Witness::Witnessed);
+    let evidence = observation(120, ValidationEvidence::Accepted, Prompting::NonInteractive);
+
+    assert_eq!(
+        decide_lifecycle(&state, &evidence),
+        LifecycleDecision::Refresh,
+        "an accepted validation must still refresh a rejected access token"
     );
 }

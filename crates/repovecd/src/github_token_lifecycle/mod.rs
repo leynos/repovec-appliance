@@ -24,10 +24,11 @@ pub use operation::{
     IssuedUserToken,
     LifecycleRequest,
     LifecycleRuntime,
-    ensure_usable_token,
+    RejectionReportError,
     recover_credential,
     rejection_unrecorded,
     report_rejection,
+    run_credential_lifecycle,
 };
 use repovec_core::github_oauth::lifecycle::{CredentialGeneration, RejectionDecision};
 pub use session::{
@@ -41,7 +42,7 @@ pub use session::{
     RefreshOutcome,
     ValidationOutcome,
 };
-pub use witness::WitnessRegistry;
+pub use witness::{WitnessRegistry, WitnessRegistryError};
 
 use crate::github_token_store::{
     CredentialEncryptor,
@@ -69,11 +70,19 @@ where
 {
     // The reporting process saw this generation rejected, so any witness it
     // held stops being evidence of acceptance even when the lease cannot be
-    // taken.
-    witnesses.clear(reported);
+    // taken. A poisoned registry fails closed before any lease is acquired.
+    witnesses
+        .clear(reported)
+        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
     match store.acquire_lease() {
         Ok(lease) => {
-            report_rejection(&lease, witnesses, reported).map_err(LifecycleFailure::Storage)
+            report_rejection(&lease, witnesses, reported).map_err(|report_error| match report_error
+            {
+                RejectionReportError::Witness(witness_error) => {
+                    LifecycleFailure::Configuration(ConfigurationError::Witness(witness_error))
+                }
+                RejectionReportError::Store(store_error) => LifecycleFailure::Storage(store_error),
+            })
         }
         Err(LeaseError::Busy) => {
             rejection_unrecorded(reported);

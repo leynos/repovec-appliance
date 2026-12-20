@@ -16,20 +16,19 @@ use repovec_core::github_oauth::{
         GenerationError,
         GenerationSource,
         ReadyCredential,
-        UnixSeconds,
         WallClock,
     },
 };
 use thiserror::Error;
-use tracing::info;
 
+mod completion;
 mod observability;
 mod polling;
 mod runtime_debug;
 
+pub(crate) use completion::{PendingDeviceFlow, record_storage_success};
 pub use monotony::{MonotonicClock, StdMonotonicClock};
 use observability::{device_flow_span, info_device_flow_result, info_device_flow_started};
-use polling::poll_until_token;
 
 pub use crate::github_token_lifecycle::{OsGenerationSource, SystemWallClock};
 
@@ -264,109 +263,35 @@ where
     let flow_span = device_flow_span(request);
     let _entered = flow_span.enter();
     info_device_flow_started();
-    let result = complete_device_flow_in_span(runtime, request, present_prompt);
+    let result = completion::complete_pending_in_span(runtime, request, present_prompt)
+        .and_then(|pending| completion::store_completed(runtime, pending));
     info_device_flow_result(&result);
     result
 }
 
-/// Completes the protocol steps while the caller's tracing span is entered.
+/// Runs the device flow and returns the completed credential before persistence.
 ///
-/// For a successful request, this obtains authorization, polls until a token
-/// is returned, and stores that token before constructing the result.
-fn complete_device_flow_in_span<A, T, S, P>(
+/// The lifecycle operation uses this entry point when it must recheck
+/// publication before committing a durable `Ready` record. The returned value
+/// carries the prompt, credential, generation, and metadata; the caller owns
+/// the commit and the storage-success metric.
+pub(crate) fn complete_device_flow_pending<A, T, S, P>(
     runtime: &DeviceFlowRuntime<'_, A, T, S>,
     request: &DeviceFlowLoginRequest,
     present_prompt: P,
-) -> Result<CompletedDeviceFlow, DeviceFlowRunError<A::Error, T::Error>>
+) -> Result<PendingDeviceFlow, DeviceFlowRunError<A::Error, T::Error>>
 where
     A: DeviceFlowApi,
     T: TokenStore,
     S: Sleeper,
     P: FnOnce(&DeviceLoginPrompt),
 {
-    let issued_at = runtime.wall.now().map_err(DeviceFlowRunError::Clock)?;
-    let (authorization, prompt) = begin_device_flow(runtime, request, present_prompt)?;
-    let credential = poll_until_token(runtime, request, &authorization)?;
-    let generation = runtime
-        .generations
-        .next_generation()
-        .map_err(DeviceFlowRunError::Generation)?;
-    let metadata = store_completed_credential(runtime, &credential, generation, issued_at)?;
-    Ok(CompletedDeviceFlow {
-        prompt,
-        credential,
-        generation,
-        metadata,
-    })
-}
-
-/// Requests device authorization and presents the resulting verification prompt.
-///
-/// For a request containing `repo` and `read:user` scopes, the callback receives
-/// GitHub's verification URI and user code before the function returns the
-/// authorization data and the same prompt.
-fn begin_device_flow<A, T, S, P>(
-    runtime: &DeviceFlowRuntime<'_, A, T, S>,
-    request: &DeviceFlowLoginRequest,
-    present_prompt: P,
-) -> Result<(DeviceAuthorization, DeviceLoginPrompt), DeviceFlowRunError<A::Error, T::Error>>
-where
-    A: DeviceFlowApi,
-    T: TokenStore,
-    S: Sleeper,
-    P: FnOnce(&DeviceLoginPrompt),
-{
-    info!(
-        scope_count = request.scopes.len(),
-        "requesting GitHub device code"
-    );
-    let timeout = runtime
-        .control
-        .step_limit()
-        .ok_or(DeviceFlowRunError::Aborted)?;
-    let authorization = runtime
-        .api
-        .request_device_code(&request.client_id, &request.scopes, timeout)
-        .map_err(DeviceFlowRunError::OAuth)?;
-    let prompt = DeviceLoginPrompt {
-        verification_uri: authorization.verification_uri.clone(),
-        user_code: authorization.user_code.clone(),
-    };
-    present_prompt(&prompt);
-    Ok((authorization, prompt))
-}
-
-/// Persists a completed credential pair without logging its secrets.
-///
-/// Given the pair returned by polling, success commits a `Ready` record with a
-/// fresh generation and the conservative issuance time, then emits the
-/// storage-success metric; adapter errors are propagated.
-fn store_completed_credential<A, T, S>(
-    runtime: &DeviceFlowRuntime<'_, A, T, S>,
-    credential: &IssuedCredential,
-    generation: CredentialGeneration,
-    issued_at: UnixSeconds,
-) -> Result<CredentialMetadata, DeviceFlowRunError<A::Error, T::Error>>
-where
-    A: DeviceFlowApi,
-    T: TokenStore,
-    S: Sleeper,
-{
-    let metadata = CredentialMetadata::new(
-        generation,
-        issued_at,
-        credential.lifetime,
-        credential.refresh_token.is_some(),
-    );
-    runtime
-        .store
-        .store(&ReadyCredential {
-            credential: credential.clone(),
-            metadata: metadata.clone(),
-        })
-        .map_err(DeviceFlowRunError::Storage)?;
-    info!("metric.github_device_flow_storage_success_total");
-    Ok(metadata)
+    let flow_span = device_flow_span(request);
+    let _entered = flow_span.enter();
+    info_device_flow_started();
+    let result = completion::complete_pending_in_span(runtime, request, present_prompt);
+    info_device_flow_result(&result);
+    result
 }
 
 /// Errors returned while running the device flow.

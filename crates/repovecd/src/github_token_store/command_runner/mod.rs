@@ -19,7 +19,7 @@ use std::{
 };
 
 use camino::Utf8Path;
-use streams::{POLL_INTERVAL, READER_GRACE, Streams};
+use streams::{POLL_INTERVAL, Streams};
 
 mod streams;
 
@@ -197,16 +197,16 @@ fn wait_for_child(
         .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     loop {
         let progressed = streams.pump();
+        if streams.stdout_overflowed() {
+            return stop_interrupted(child, streams, false);
+        }
         match child_exited_unreaped(pid) {
-            Ok(true) => return finish_exited_child(child, streams, pid),
+            Ok(true) => return finish_exited_child(child, streams, pid, deadline),
             Ok(false) => {}
             Err(error) => {
                 let _ignored = kill_and_reap(child, false);
                 return Err(error);
             }
-        }
-        if streams.stdout_overflowed() {
-            return stop_interrupted(child, streams, false);
         }
         if Instant::now() >= deadline {
             return stop_interrupted(child, streams, true);
@@ -242,16 +242,20 @@ fn wait_for_child(
         .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     loop {
         let progressed = streams.pump();
+        if streams.stdout_overflowed() {
+            return stop_interrupted(child, streams, false);
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
-                let readers_complete = wait_for_grace(streams);
+                let complete = streams.wait_for_grace(deadline);
                 let interrupted_stdout = streams.stdout_open();
+                let timed_out = !complete && Instant::now() >= deadline;
                 streams.close_stdin();
                 return Ok(ChildOutcome {
                     status: status.code(),
-                    timed_out: false,
+                    timed_out,
                     reaped: true,
-                    interrupted_stdout: !readers_complete && interrupted_stdout,
+                    interrupted_stdout: !complete && interrupted_stdout,
                 });
             }
             Ok(None) => {}
@@ -259,9 +263,6 @@ fn wait_for_child(
                 let _ignored = kill_and_reap(child, false);
                 return Err(error);
             }
-        }
-        if streams.stdout_overflowed() {
-            return stop_interrupted(child, streams, false);
         }
         if Instant::now() >= deadline {
             return stop_interrupted(child, streams, true);
@@ -277,29 +278,22 @@ fn wait_for_child(
 /// Keeping the direct child unreaped until after group termination keeps its
 /// process-group identifier owned, so a reused identifier is never signalled.
 #[cfg(unix)]
-fn finish_exited_child(child: Child, streams: &mut Streams, pid: u32) -> io::Result<ChildOutcome> {
+fn finish_exited_child(
+    child: Child,
+    streams: &mut Streams,
+    pid: u32,
+    deadline: Instant,
+) -> io::Result<ChildOutcome> {
     streams.close_stdin();
-    let outputs_complete = wait_for_grace(streams);
+    let outputs_complete = streams.wait_for_grace(deadline);
     let interrupted_stdout = streams.stdout_open();
-    if !outputs_complete {
+    let timed_out = !outputs_complete && Instant::now() >= deadline;
+    if streams.stdout_overflowed() || !outputs_complete {
         terminate_process_group(pid);
     }
-    reap_exited_child(child, interrupted_stdout)
-}
-
-/// Pumps outputs for the grace period and reports whether both reached EOF.
-fn wait_for_grace(streams: &mut Streams) -> bool {
-    let deadline = Instant::now() + READER_GRACE;
-    while streams.outputs_open() {
-        let progressed = streams.pump();
-        if Instant::now() >= deadline {
-            return !streams.outputs_open();
-        }
-        if !progressed {
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-    true
+    let mut outcome = reap_exited_child(child, interrupted_stdout)?;
+    outcome.timed_out = timed_out;
+    Ok(outcome)
 }
 
 /// Reaps a child already known to have exited without signalling its group.

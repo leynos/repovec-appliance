@@ -105,13 +105,19 @@ impl GitHubIdentityClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .map_err(|_| HttpError::Uncertain)?;
-        let outcome = match response.status().as_u16() {
-            200 => ValidationOutcome::Accepted,
-            401 => ValidationOutcome::Rejected,
-            _ => return Err(HttpError::Uncertain),
-        };
-        drain(response)?;
-        Ok(outcome)
+        match response.status().as_u16() {
+            200 => {
+                drain(response)?;
+                Ok(ValidationOutcome::Accepted)
+            }
+            401 => {
+                // A 401 already carries authenticated rejection evidence; a
+                // body-read failure must not turn it into uncertainty.
+                let _drained = drain(response);
+                Ok(ValidationOutcome::Rejected)
+            }
+            _ => Err(HttpError::Uncertain),
+        }
     }
 }
 
@@ -202,7 +208,12 @@ mod tests {
     //! nothing. These cases drive the real client against a loopback server so a
     //! change that widened the reject branch would fail here.
 
-    use std::time::Duration;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
 
     use repovec_core::github_oauth::AccessToken;
     use repovec_test_helpers::recording_http::{RecordingServer, ScriptedResponse};
@@ -287,5 +298,51 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// Serves one response whose declared body is truncated by an early close.
+    fn truncated_body_endpoint(status: u16) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0_u8; 1024];
+                let _read = stream.read(&mut request);
+                let head = format!(
+                    "HTTP/1.1 {status} Response\r\nContent-Length: 64\r\nConnection: close\r\n\r\n"
+                );
+                let _written = stream.write_all(head.as_bytes());
+            }
+        });
+        Ok(format!("http://{address}"))
+    }
+
+    /// Sends one identity request to a raw endpoint origin.
+    fn check_origin(
+        origin: &str,
+    ) -> Result<Result<ValidationOutcome, HttpError>, Box<dyn std::error::Error>> {
+        let endpoint = GitHubApiEndpoint::new(origin)?;
+        let client = GitHubIdentityClient::new(endpoint)?;
+        Ok(client.check(&AccessToken::new(TOKEN, ["repo"]), Duration::from_secs(5)))
+    }
+
+    #[test]
+    fn a_truncated_401_body_still_rejects_but_a_truncated_200_is_uncertain() {
+        let rejected_origin =
+            truncated_body_endpoint(401).expect("the truncated 401 server should start");
+        let rejected = check_origin(&rejected_origin).expect("401 check should run");
+        assert_eq!(
+            rejected,
+            Ok(ValidationOutcome::Rejected),
+            "a truncated 401 body must still reject the credential"
+        );
+
+        let accepted_origin =
+            truncated_body_endpoint(200).expect("the truncated 200 server should start");
+        let accepted = check_origin(&accepted_origin).expect("200 check should run");
+        assert!(
+            matches!(accepted, Err(HttpError::Uncertain)),
+            "a truncated 200 body must stay uncertain, got {accepted:?}"
+        );
     }
 }

@@ -23,7 +23,10 @@
 //! struct NoUserStore;
 //!
 //! impl UserCredentialSource for NoUserStore {
-//!     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
+//!     fn run_credential_lifecycle(
+//!         &self,
+//!         _root: &camino::Utf8Path,
+//!     ) -> Result<IssuedUserToken, CredentialError> {
 //!         Err(CredentialError::UserStore {
 //!             reason: "not configured in this example".to_owned(),
 //!             category: LifecycleCategory::Configuration,
@@ -118,7 +121,10 @@ pub struct CliRun<'a> {
 /// struct NoUserStore;
 ///
 /// impl UserCredentialSource for NoUserStore {
-///     fn acquire(&self, _root: &camino::Utf8Path) -> Result<IssuedUserToken, CredentialError> {
+///     fn run_credential_lifecycle(
+///         &self,
+///         _root: &camino::Utf8Path,
+///     ) -> Result<IssuedUserToken, CredentialError> {
 ///         Err(CredentialError::UserStore {
 ///             reason: "not configured in this example".to_owned(),
 ///             category: LifecycleCategory::Configuration,

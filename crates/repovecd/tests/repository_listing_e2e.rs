@@ -55,7 +55,10 @@ use rstest::rstest;
 pub struct UnusedUserTokens;
 
 impl UserCredentialSource for UnusedUserTokens {
-    fn acquire(&self, _root: &Utf8Path) -> Result<IssuedUserToken, CredentialError> {
+    fn run_credential_lifecycle(
+        &self,
+        _root: &Utf8Path,
+    ) -> Result<IssuedUserToken, CredentialError> {
         Err(CredentialError::UserStore {
             reason: "installation mode must not read the user store".to_owned(),
             category: LifecycleCategory::Configuration,

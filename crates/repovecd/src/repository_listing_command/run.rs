@@ -47,14 +47,16 @@ impl RunContext<'_> {
     }
 }
 
-/// Acquires one credential, runs one completed traversal, and writes it out.
+/// Runs the credential lifecycle command, one completed traversal, and output.
 ///
-/// Acquisition is a command with external effects, not a read: in `UserStore`
-/// mode it may take the writer lease, refresh over the network, validate once
-/// against GitHub, migrate a legacy record, or retire a rejected generation in
-/// the encrypted store; presenting a rejected token also reports the rejection.
-/// `InstallationStdin` mode only reads the supplied token. The traversal that
-/// follows is a read of repositories and writes nothing to the store.
+/// Credential acquisition is a named command with external effects, not a
+/// read: in `UserStore` mode it may take the writer lease, refresh over the
+/// network, validate once against GitHub, migrate a legacy record, invalidate
+/// or retire a generation in the encrypted store; presenting a rejected token
+/// also reports the rejection. `InstallationStdin` mode only reads the supplied
+/// token. `traverse_listing` then receives only the acquired credential and
+/// endpoint, so the traversal cannot hold a lease or write the credential
+/// store.
 ///
 /// A failed traversal writes nothing to stdout. An output failure can leave a
 /// prefix of the observations on stdout, because a stream cannot be rolled
@@ -87,18 +89,18 @@ fn record_completion(context: &RunContext<'_>, records: usize) {
     );
 }
 
-/// Acquires the credential and runs the adapter for its principal.
+/// Obtains a credential through its command, then runs the separate traversal.
 fn attempt(
     run: &mut ListingRun<'_>,
     context: &RunContext<'_>,
 ) -> Result<Vec<RepositorySummary>, RunFailure> {
-    let acquired = credential::acquire(&run.mode, run.credential_source, run.stdin)
+    let acquired = credential::obtain_run_credential(&run.mode, run.credential_source, run.stdin)
         .map_err(RunFailure::Credential)?;
     let credential::AcquiredCredential {
         credential,
         generation,
     } = acquired;
-    match list(&run.endpoint, credential, run.limits) {
+    match traverse_listing(&run.endpoint, credential, run.limits) {
         Ok(repositories) => Ok(repositories),
         Err(RepositoryListingError::AuthenticationRejected) => {
             report_rejection(run, generation, context);
@@ -133,8 +135,13 @@ fn report_rejection(
     }
 }
 
-/// Runs the adapter for the credential's principal and returns its observations.
-fn list(
+/// Runs the listing traversal with an already-acquired credential.
+///
+/// This is a pure query over the repository endpoint: it has no credential
+/// source, lease, refresh, retirement, or store-write capability. The caller
+/// owns reporting a rejection separately after the traversal returns an
+/// authentication failure.
+pub(super) fn traverse_listing(
     endpoint: &GitHubApiEndpoint,
     credential: GitHubCredential,
     limits: ListingLimits,

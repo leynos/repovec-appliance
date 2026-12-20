@@ -121,8 +121,7 @@ where
         // Prepare every local input before durably recording the refresh
         // intent: a budget, clock, or generation failure must leave the record
         // `Ready`, not stranded behind an intent for a request never sent.
-        let timeout = self
-            .budget
+        self.budget
             .step_limit(self.limits.refresh)
             .ok_or(LifecycleFailure::BudgetExceeded)?;
         // Capture both clocks before the request so latency cannot extend the
@@ -141,6 +140,15 @@ where
             events::refresh_failed(setup.generation, "intent_commit_failed");
             return Err(error);
         }
+        // The intent commit consumed budget. If too little remains to start
+        // the request, restore `Ready` without sending it. If that restore
+        // fails, the durable `Refreshing` intent remains and forces a fresh
+        // login instead of replaying the exchange.
+        let Some(timeout) = self.budget.step_limit(self.limits.refresh) else {
+            events::refresh_failed(setup.generation, "budget_exceeded");
+            commit_status(session, CredentialStatus::Ready, &setup.retirement)?;
+            return Err(LifecycleFailure::BudgetExceeded);
+        };
         events::refresh_started(setup.generation);
         let outcome = self
             .runtime
@@ -233,7 +241,7 @@ where
         }
     }
 
-    /// Commits and publishes a replacement pair after a final deadline recheck.
+    /// Rechecks both deadlines, then commits and publishes a replacement pair.
     fn publish<St>(
         &self,
         session: &St,
@@ -251,19 +259,8 @@ where
             replacement.credential.lifetime,
             replacement.credential.refresh_token.is_some(),
         );
-        if let Err(error) = session
-            .commit(&CommittedCredential {
-                status: CredentialStatus::Ready,
-                credential: replacement.credential.clone(),
-                metadata: metadata.clone(),
-            })
-            .map_err(LifecycleFailure::Storage)
-        {
-            events::refresh_failed(replacement.generation, "replacement_commit_failed");
-            return Err(error);
-        }
-        // Observe time again after the commit and recheck both bounds before
-        // publishing.
+        // Observe time again and recheck both bounds before the durable Ready
+        // commit, so a refused replacement never becomes durable Ready.
         let checked_at = wall_now(self.runtime.wall)?;
         let elapsed = self
             .runtime
@@ -278,9 +275,21 @@ where
             },
         )
         .map_err(LifecycleFailure::Policy)?;
+        if let Err(error) = session
+            .commit(&CommittedCredential {
+                status: CredentialStatus::Ready,
+                credential: replacement.credential.clone(),
+                metadata: metadata.clone(),
+            })
+            .map_err(LifecycleFailure::Storage)
+        {
+            events::refresh_failed(replacement.generation, "replacement_commit_failed");
+            return Err(error);
+        }
         self.runtime
             .witnesses
-            .mark(replacement.generation, replacement.started);
+            .mark(replacement.generation, replacement.started)
+            .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
         events::refresh_succeeded(replacement.generation);
         events::token_stored(replacement.generation, "refreshed");
         Ok(released(replacement.credential, &metadata))

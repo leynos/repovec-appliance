@@ -241,6 +241,32 @@ where
     }
 }
 
+/// Runs one device-flow attempt inside its span, finishes it, and records the
+/// outcome.
+fn run_device_flow<A, T, S, P, R>(
+    runtime: &DeviceFlowRuntime<'_, A, T, S>,
+    request: &DeviceFlowLoginRequest,
+    present_prompt: P,
+    finish: impl FnOnce(
+        &DeviceFlowRuntime<'_, A, T, S>,
+        PendingDeviceFlow,
+    ) -> Result<R, DeviceFlowRunError<A::Error, T::Error>>,
+) -> Result<R, DeviceFlowRunError<A::Error, T::Error>>
+where
+    A: DeviceFlowApi,
+    T: TokenStore,
+    S: Sleeper,
+    P: FnOnce(&DeviceLoginPrompt),
+{
+    let flow_span = device_flow_span(request);
+    let _entered = flow_span.enter();
+    info_device_flow_started();
+    let result = completion::complete_pending_in_span(runtime, request, present_prompt)
+        .and_then(|pending| finish(runtime, pending));
+    info_device_flow_result(&result);
+    result
+}
+
 /// Runs the device flow until it succeeds or reaches a terminal outcome.
 #[doc = include_str!("examples/complete_device_flow.rsdoc")]
 ///
@@ -260,13 +286,9 @@ where
     S: Sleeper,
     P: FnOnce(&DeviceLoginPrompt),
 {
-    let flow_span = device_flow_span(request);
-    let _entered = flow_span.enter();
-    info_device_flow_started();
-    let result = completion::complete_pending_in_span(runtime, request, present_prompt)
-        .and_then(|pending| completion::store_completed(runtime, pending));
-    info_device_flow_result(&result);
-    result
+    run_device_flow(runtime, request, present_prompt, |flow_runtime, pending| {
+        completion::store_completed(flow_runtime, pending)
+    })
 }
 
 /// Runs the device flow and returns the completed credential before persistence.
@@ -275,23 +297,17 @@ where
 /// publication before committing a durable `Ready` record. The returned value
 /// carries the prompt, credential, generation, and metadata; the caller owns
 /// the commit and the storage-success metric.
-pub(crate) fn complete_device_flow_pending<A, T, S, P>(
+pub(crate) fn complete_device_flow_pending<A, T, S>(
     runtime: &DeviceFlowRuntime<'_, A, T, S>,
     request: &DeviceFlowLoginRequest,
-    present_prompt: P,
+    present_prompt: &dyn Fn(&DeviceLoginPrompt),
 ) -> Result<PendingDeviceFlow, DeviceFlowRunError<A::Error, T::Error>>
 where
     A: DeviceFlowApi,
     T: TokenStore,
     S: Sleeper,
-    P: FnOnce(&DeviceLoginPrompt),
 {
-    let flow_span = device_flow_span(request);
-    let _entered = flow_span.enter();
-    info_device_flow_started();
-    let result = completion::complete_pending_in_span(runtime, request, present_prompt);
-    info_device_flow_result(&result);
-    result
+    run_device_flow(runtime, request, present_prompt, |_, pending| Ok(pending))
 }
 
 /// Errors returned while running the device flow.

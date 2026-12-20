@@ -6,10 +6,12 @@ use repovec_core::github_oauth::{
     AccessToken,
     IssuedCredential,
     lifecycle::{
+        ClockError,
         CredentialGeneration,
         CredentialLifetime,
         CredentialMetadata,
         CredentialStatus,
+        GenerationError,
         LifecycleState,
         TimeEvidence,
         UnixSeconds,
@@ -24,6 +26,7 @@ use super::{
         events,
         failure::{ConfigurationError, LifecycleFailure},
         session::{Cancellation, LoadedCredential},
+        witness::WitnessRegistryError,
     },
     request::{IssuedUserToken, LifecycleRuntime},
 };
@@ -84,14 +87,8 @@ where
     StoreError: std::error::Error + Send + Sync + 'static,
     A: DeviceFlowApi,
 {
-    let generation = runtime
-        .generations
-        .next_generation()
-        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Generation(error)))?;
-    let issued_at = runtime
-        .wall
-        .now()
-        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Clock(error)))?;
+    let generation = configuration_failure(runtime.generations.next_generation())?;
+    let issued_at = configuration_failure(runtime.wall.now())?;
     Ok(Candidate {
         credential: IssuedCredential {
             access_token: token.clone(),
@@ -108,6 +105,36 @@ where
     })
 }
 
+/// Adapter failures that map to a configuration failure.
+trait IntoConfigurationError {
+    /// Converts the adapter failure into its configuration variant.
+    fn into_configuration_error(self) -> ConfigurationError;
+}
+
+impl IntoConfigurationError for ClockError {
+    fn into_configuration_error(self) -> ConfigurationError { ConfigurationError::Clock(self) }
+}
+
+impl IntoConfigurationError for GenerationError {
+    fn into_configuration_error(self) -> ConfigurationError { ConfigurationError::Generation(self) }
+}
+
+impl IntoConfigurationError for WitnessRegistryError {
+    fn into_configuration_error(self) -> ConfigurationError { ConfigurationError::Witness(self) }
+}
+
+/// Maps an adapter failure to a configuration failure.
+fn configuration_failure<StoreError, OAuthError, E, T>(
+    outcome: Result<T, E>,
+) -> Result<T, LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+    E: IntoConfigurationError,
+{
+    outcome.map_err(|error| LifecycleFailure::Configuration(error.into_configuration_error()))
+}
+
 /// Returns the witness this process holds for the metadata's generation.
 pub(super) fn witness_for<H, A, S, StoreError, OAuthError>(
     runtime: &LifecycleRuntime<'_, H, A, S>,
@@ -117,10 +144,7 @@ where
     StoreError: std::error::Error + Send + Sync + 'static,
     OAuthError: std::error::Error + Send + Sync + 'static,
 {
-    let witnessed = runtime
-        .witnesses
-        .witnessed_at(metadata.generation)
-        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
+    let witnessed = configuration_failure(runtime.witnesses.witnessed_at(metadata.generation))?;
     Ok(if witnessed.is_some() {
         Witness::Witnessed
     } else {
@@ -139,10 +163,11 @@ where
     StoreError: std::error::Error + Send + Sync + 'static,
     OAuthError: std::error::Error + Send + Sync + 'static,
 {
-    let elapsed = runtime
-        .witnesses
-        .elapsed_since_issue(metadata.generation, runtime.clock.now())
-        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
+    let elapsed = configuration_failure(
+        runtime
+            .witnesses
+            .elapsed_since_issue(metadata.generation, runtime.clock.now()),
+    )?;
     Ok(TimeEvidence {
         now,
         elapsed_since_issue: elapsed,
@@ -165,14 +190,11 @@ where
     StoreError: std::error::Error + Send + Sync + 'static,
     OAuthError: std::error::Error + Send + Sync + 'static,
 {
-    runtime
-        .witnesses
-        .mark_with_age(
-            metadata.generation,
-            runtime.clock.now(),
-            observed_age(metadata, now),
-        )
-        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))
+    configuration_failure(runtime.witnesses.mark_with_age(
+        metadata.generation,
+        runtime.clock.now(),
+        observed_age(metadata, now),
+    ))
 }
 
 /// Records a validation outcome as a witness for the metadata's generation.
@@ -190,16 +212,11 @@ where
     StoreError: std::error::Error + Send + Sync + 'static,
     OAuthError: std::error::Error + Send + Sync + 'static,
 {
-    let result = if evidence == ValidationEvidence::Accepted {
-        runtime.witnesses.mark_with_age(
-            metadata.generation,
-            runtime.clock.now(),
-            observed_age(metadata, now),
-        )
+    if evidence == ValidationEvidence::Accepted {
+        mark_current_witness(runtime, metadata, now)
     } else {
-        runtime.witnesses.clear(metadata.generation)
-    };
-    result.map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))
+        configuration_failure(runtime.witnesses.clear(metadata.generation))
+    }
 }
 
 /// Builds a ready policy state.
@@ -237,8 +254,7 @@ where
     StoreError: std::error::Error + Send + Sync + 'static,
     OAuthError: std::error::Error + Send + Sync + 'static,
 {
-    wall.now()
-        .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Clock(error)))
+    configuration_failure(wall.now())
 }
 
 /// Fails with `Cancelled` when the caller's signal has fired.

@@ -157,6 +157,13 @@ impl CredentialHttp for RecordingHttp {
     }
 }
 
+/// Builds the error for a device-flow call that must not happen.
+fn unexpected_device_flow(action: &str) -> std::io::Error {
+    std::io::Error::other(format!(
+        "device flow must not {action} in an injected refresh test"
+    ))
+}
+
 /// Device-flow boundary that fails if an unexpected login runs.
 struct UnusedDeviceApi;
 
@@ -169,9 +176,7 @@ impl DeviceFlowApi for UnusedDeviceApi {
         _scopes: &[String],
         _timeout: Duration,
     ) -> Result<DeviceAuthorization, Self::Error> {
-        Err(std::io::Error::other(
-            "device flow must not run in an injected refresh test",
-        ))
+        Err(unexpected_device_flow("run"))
     }
 
     fn poll_token(
@@ -180,9 +185,7 @@ impl DeviceFlowApi for UnusedDeviceApi {
         _authorization: &DeviceAuthorization,
         _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
-        Err(std::io::Error::other(
-            "device flow must not poll in an injected refresh test",
-        ))
+        Err(unexpected_device_flow("poll"))
     }
 }
 

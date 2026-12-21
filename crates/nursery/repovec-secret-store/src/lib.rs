@@ -2,6 +2,78 @@
 //!
 //! This crate is in the repovec nursery. It separates secret protection from
 //! persistence and makes exposure of secret bytes explicit.
+//!
+//! # Store and recover a test value
+//!
+//! This single-slot test double uses a fixed marker for a known fixture. It
+//! provides no protection or durability. Production adapters supply both.
+//!
+//! ```
+//! use std::{cell::RefCell, convert::Infallible};
+//!
+//! use repovec_secret_store::*;
+//!
+//! struct Fixture;
+//! impl SecretCodec for Fixture {
+//!     type Error = Infallible;
+//!
+//!     fn protect(
+//!         &self,
+//!         name: &SecretName,
+//!         input: &SecretBytes,
+//!         policy: ProtectionPolicy,
+//!     ) -> Result<ProtectedSecret, Self::Error> {
+//!         assert_eq!(name.as_str(), "example");
+//!         assert_eq!(input.expose(), b"fixture");
+//!         assert_eq!(policy, ProtectionPolicy::Host);
+//!         Ok(ProtectedSecret::new(b"marker".to_vec()))
+//!     }
+//!
+//!     fn unprotect(
+//!         &self,
+//!         _: &SecretName,
+//!         input: &ProtectedSecret,
+//!     ) -> Result<SecretBytes, Self::Error> {
+//!         assert_eq!(input.expose(), b"marker");
+//!         Ok(SecretBytes::new(b"fixture".to_vec()))
+//!     }
+//! }
+//!
+//! #[derive(Default)]
+//! struct Slot(RefCell<Option<ProtectedSecret>>);
+//! impl SecretRepository for Slot {
+//!     type Error = Infallible;
+//!
+//!     fn replace(&self, _: &SecretName, value: &ProtectedSecret) -> Result<(), Self::Error> {
+//!         self.0.replace(Some(value.clone()));
+//!         Ok(())
+//!     }
+//!
+//!     fn load(&self, _: &SecretName) -> Result<Option<ProtectedSecret>, Self::Error> {
+//!         Ok(self.0.borrow().clone())
+//!     }
+//!
+//!     fn remove(&self, _: &SecretName) -> Result<(), Self::Error> {
+//!         self.0.take();
+//!         Ok(())
+//!     }
+//! }
+//!
+//! let store = CodecBackedSecretStore::new(Fixture, Slot::default());
+//! let name = SecretName::new("example");
+//! let value = SecretBytes::new(b"fixture".to_vec());
+//! let policy = ProtectionPolicy::Host;
+//! let marker = store.codec().protect(&name, &value, policy)?;
+//! assert_eq!(store.codec().unprotect(&name, &marker)?, value);
+//! store.store(&name, &value, policy)?;
+//! assert_eq!(store.repository().load(&name)?, Some(marker.clone()));
+//! assert_eq!(marker.into_exposed(), b"marker");
+//! let recovered = store.load(&name)?.expect("stored fixture");
+//! assert_eq!(recovered.into_exposed(), b"fixture");
+//! store.remove(&name)?;
+//! assert_eq!(store.load(&name)?, None);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use std::{error::Error, fmt};
 

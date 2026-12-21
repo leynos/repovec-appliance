@@ -3,6 +3,41 @@
 //! This crate is in the repovec nursery. It defines source-aware unit views,
 //! validation rules, and structured diagnostics without choosing a parser,
 //! renderer, or product policy.
+//!
+//! # Collect a finding
+//!
+//! ```
+//! use repovec_unit_contract::*;
+//! let id = ArtefactId::new("demo.service");
+//! assert_eq!(id.as_str(), "demo.service");
+//! let span = SourceSpan::new(0, 7).expect("ordered span");
+//! let source = OccurrenceSource::new(SourceOrigin::DropIn).with_span(span);
+//! assert_eq!(source.origin(), SourceOrigin::DropIn);
+//! assert_eq!(source.span(), Some(span));
+//! let item = DirectiveOccurrence::new(
+//!     "Service",
+//!     "ExecStart",
+//!     DirectiveValue::new("/bin/sh", "/bin/sh"),
+//!     source,
+//! );
+//! assert_eq!(item.section(), "Service");
+//! assert_eq!(item.directive(), "ExecStart");
+//! assert_eq!(item.span(), Some(span));
+//! assert_eq!(item.origin(), SourceOrigin::DropIn);
+//! let mut report = ValidationReport::new();
+//! let finding =
+//!     Diagnostic::new("command", Severity::Warning, "check command", id.clone()).with_span(span);
+//! report.emit(finding);
+//! assert!(report.is_valid());
+//! assert_eq!(report.diagnostics().len(), 1);
+//! let findings = report.into_diagnostics();
+//! assert_eq!(findings[0].code(), "command");
+//! assert_eq!(findings[0].severity(), Severity::Warning);
+//! assert_eq!(findings[0].artefact(), &id);
+//! assert_eq!(findings[0].span(), item.span());
+//! assert_eq!(findings[0].sensitivity(), Sensitivity::Public);
+//! assert_eq!(findings[0].message(), "check command");
+//! ```
 
 mod diagnostic;
 mod source;

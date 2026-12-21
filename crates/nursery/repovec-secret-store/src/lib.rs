@@ -1,80 +1,8 @@
 //! Backend-neutral interfaces for protecting and durably storing secrets.
 //!
-//! This crate is in the repovec nursery. It separates secret protection from
-//! persistence and makes exposure of secret bytes explicit.
-//!
-//! # Store and recover a test value
-//!
-//! This single-slot test double uses a fixed marker for a known fixture. It
-//! provides no protection or durability. Production adapters supply both.
-//!
-//! ```
-//! use std::{cell::RefCell, convert::Infallible};
-//!
-//! use repovec_secret_store::*;
-//!
-//! struct Fixture;
-//! impl SecretCodec for Fixture {
-//!     type Error = Infallible;
-//!
-//!     fn protect(
-//!         &self,
-//!         name: &SecretName,
-//!         input: &SecretBytes,
-//!         policy: ProtectionPolicy,
-//!     ) -> Result<ProtectedSecret, Self::Error> {
-//!         assert_eq!(name.as_str(), "example");
-//!         assert_eq!(input.expose(), b"fixture");
-//!         assert_eq!(policy, ProtectionPolicy::Host);
-//!         Ok(ProtectedSecret::new(b"marker".to_vec()))
-//!     }
-//!
-//!     fn unprotect(
-//!         &self,
-//!         _: &SecretName,
-//!         input: &ProtectedSecret,
-//!     ) -> Result<SecretBytes, Self::Error> {
-//!         assert_eq!(input.expose(), b"marker");
-//!         Ok(SecretBytes::new(b"fixture".to_vec()))
-//!     }
-//! }
-//!
-//! #[derive(Default)]
-//! struct Slot(RefCell<Option<ProtectedSecret>>);
-//! impl SecretRepository for Slot {
-//!     type Error = Infallible;
-//!
-//!     fn replace(&self, _: &SecretName, value: &ProtectedSecret) -> Result<(), Self::Error> {
-//!         self.0.replace(Some(value.clone()));
-//!         Ok(())
-//!     }
-//!
-//!     fn load(&self, _: &SecretName) -> Result<Option<ProtectedSecret>, Self::Error> {
-//!         Ok(self.0.borrow().clone())
-//!     }
-//!
-//!     fn remove(&self, _: &SecretName) -> Result<(), Self::Error> {
-//!         self.0.take();
-//!         Ok(())
-//!     }
-//! }
-//!
-//! let store = CodecBackedSecretStore::new(Fixture, Slot::default());
-//! let name = SecretName::new("example");
-//! let value = SecretBytes::new(b"fixture".to_vec());
-//! let policy = ProtectionPolicy::Host;
-//! let marker = store.codec().protect(&name, &value, policy)?;
-//! assert_eq!(store.codec().unprotect(&name, &marker)?, value);
-//! store.store(&name, &value, policy)?;
-//! assert_eq!(store.repository().load(&name)?, Some(marker.clone()));
-//! assert_eq!(marker.into_exposed(), b"marker");
-//! let recovered = store.load(&name)?.expect("stored fixture");
-//! assert_eq!(recovered.into_exposed(), b"fixture");
-//! store.remove(&name)?;
-//! assert_eq!(store.load(&name)?, None);
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
-
+//! The nursery separates secret protection from persistence and makes
+//! exposure of secret bytes explicit.
+#![doc = include_str!("examples/secret_store.md")]
 use std::{error::Error, fmt};
 
 /// A logical name used to address one secret.
@@ -83,10 +11,12 @@ pub struct SecretName(String);
 
 impl SecretName {
     /// Creates a secret name.
+    #[doc = include_str!("examples/name.md")]
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self { Self(value.into()) }
 
     /// Returns the name text.
+    #[doc = include_str!("examples/name.md")]
     #[must_use]
     pub fn as_str(&self) -> &str { &self.0 }
 }
@@ -97,14 +27,17 @@ pub struct SecretBytes(Vec<u8>);
 
 impl SecretBytes {
     /// Creates a plaintext secret value.
+    #[doc = include_str!("examples/plaintext.md")]
     #[must_use]
     pub fn new(value: impl Into<Vec<u8>>) -> Self { Self(value.into()) }
 
     /// Explicitly exposes the plaintext bytes.
+    #[doc = include_str!("examples/plaintext.md")]
     #[must_use]
     pub fn expose(&self) -> &[u8] { &self.0 }
 
     /// Consumes the wrapper and exposes the plaintext bytes.
+    #[doc = include_str!("examples/plaintext.md")]
     #[must_use]
     pub fn into_exposed(self) -> Vec<u8> { self.0 }
 }
@@ -124,14 +57,17 @@ pub struct ProtectedSecret(Vec<u8>);
 
 impl ProtectedSecret {
     /// Creates a protected secret value.
+    #[doc = include_str!("examples/protected.md")]
     #[must_use]
     pub fn new(value: impl Into<Vec<u8>>) -> Self { Self(value.into()) }
 
     /// Explicitly exposes the protected representation to an adapter.
+    #[doc = include_str!("examples/protected.md")]
     #[must_use]
     pub fn expose(&self) -> &[u8] { &self.0 }
 
     /// Consumes the wrapper and exposes the protected representation.
+    #[doc = include_str!("examples/protected.md")]
     #[must_use]
     pub fn into_exposed(self) -> Vec<u8> { self.0 }
 }
@@ -171,6 +107,7 @@ pub trait SecretCodec {
     /// # Errors
     ///
     /// Returns the adapter error when protection fails.
+    #[doc = include_str!("examples/secret_store.md")]
     fn protect(
         &self,
         name: &SecretName,
@@ -183,6 +120,7 @@ pub trait SecretCodec {
     /// # Errors
     ///
     /// Returns the adapter error when authentication or recovery fails.
+    #[doc = include_str!("examples/secret_store.md")]
     fn unprotect(
         &self,
         name: &SecretName,
@@ -206,6 +144,7 @@ pub trait SecretRepository {
     /// # Errors
     ///
     /// Returns the repository error when the value cannot be read.
+    #[doc = include_str!("examples/secret_store.md")]
     fn load(&self, name: &SecretName) -> Result<Option<ProtectedSecret>, Self::Error>;
 
     /// Durably replaces a protected secret.
@@ -213,6 +152,7 @@ pub trait SecretRepository {
     /// # Errors
     ///
     /// Returns the repository error when the replacement cannot be committed.
+    #[doc = include_str!("examples/secret_store.md")]
     fn replace(&self, name: &SecretName, protected: &ProtectedSecret) -> Result<(), Self::Error>;
 
     /// Removes a protected secret when present.
@@ -220,6 +160,7 @@ pub trait SecretRepository {
     /// # Errors
     ///
     /// Returns the repository error when removal cannot be committed.
+    #[doc = include_str!("examples/secret_store.md")]
     fn remove(&self, name: &SecretName) -> Result<(), Self::Error>;
 }
 
@@ -233,6 +174,7 @@ pub trait SecretStore {
     /// # Errors
     ///
     /// Returns a codec or repository error.
+    #[doc = include_str!("examples/secret_store.md")]
     fn store(
         &self,
         name: &SecretName,
@@ -245,6 +187,7 @@ pub trait SecretStore {
     /// # Errors
     ///
     /// Returns a repository or codec error.
+    #[doc = include_str!("examples/secret_store.md")]
     fn load(&self, name: &SecretName) -> Result<Option<SecretBytes>, Self::Error>;
 
     /// Removes a protected value when present.
@@ -252,6 +195,7 @@ pub trait SecretStore {
     /// # Errors
     ///
     /// Returns a repository error.
+    #[doc = include_str!("examples/secret_store.md")]
     fn remove(&self, name: &SecretName) -> Result<(), Self::Error>;
 }
 
@@ -286,14 +230,17 @@ impl<C, R> fmt::Debug for CodecBackedSecretStore<C, R> {
 
 impl<C, R> CodecBackedSecretStore<C, R> {
     /// Creates a composed secret store.
+    #[doc = include_str!("examples/secret_store.md")]
     #[must_use]
     pub const fn new(codec: C, repository: R) -> Self { Self { codec, repository } }
 
     /// Returns the protection codec.
+    #[doc = include_str!("examples/secret_store.md")]
     #[must_use]
     pub const fn codec(&self) -> &C { &self.codec }
 
     /// Returns the protected-secret repository.
+    #[doc = include_str!("examples/secret_store.md")]
     #[must_use]
     pub const fn repository(&self) -> &R { &self.repository }
 }

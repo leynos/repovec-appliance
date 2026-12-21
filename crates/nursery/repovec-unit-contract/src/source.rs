@@ -2,89 +2,7 @@
 
 use std::{borrow::Cow, fmt};
 
-/// Identifies one source or generated artefact under validation.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ArtefactId(String);
-
-impl ArtefactId {
-    /// Creates an artefact identifier.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self { Self(value.into()) }
-
-    /// Returns the identifier text.
-    #[must_use]
-    pub fn as_str(&self) -> &str { &self.0 }
-}
-
-/// Identifies a half-open byte range in an artefact.
-///
-/// A span includes its start offset and excludes its end offset.
-///
-/// # Examples
-///
-/// ```
-/// use repovec_unit_contract::SourceSpan;
-///
-/// let span = SourceSpan::new(4, 9).expect("ordered offsets form a span");
-/// assert_eq!(span.start(), 4, "the span starts at the supplied offset");
-/// assert_eq!(span.end(), 9, "the span excludes its end offset");
-/// assert_eq!(
-///     span.len(),
-///     5,
-///     "the span length is the difference of its offsets"
-/// );
-/// assert!(!span.is_empty(), "a non-empty range has a positive length");
-/// assert!(
-///     SourceSpan::new(9, 4).is_none(),
-///     "reversed offsets are rejected"
-/// );
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SourceSpan {
-    start: usize,
-    end: usize,
-}
-
-impl SourceSpan {
-    /// Creates a span when `start` does not follow `end`.
-    #[must_use]
-    pub const fn new(start: usize, end: usize) -> Option<Self> {
-        if start <= end {
-            Some(Self { start, end })
-        } else {
-            None
-        }
-    }
-
-    /// Returns the inclusive start byte offset.
-    #[must_use]
-    pub const fn start(self) -> usize { self.start }
-
-    /// Returns the exclusive end byte offset.
-    #[must_use]
-    pub const fn end(self) -> usize { self.end }
-
-    /// Returns the span length in bytes.
-    #[must_use]
-    pub const fn len(self) -> usize { self.end - self.start }
-
-    /// Returns whether the span contains no bytes.
-    #[must_use]
-    pub const fn is_empty(self) -> bool { self.start == self.end }
-}
-
-/// Describes where a directive occurrence originated.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceOrigin {
-    /// A package or administrator supplied base unit.
-    BaseUnit,
-    /// A unit drop-in applied after a base unit.
-    DropIn,
-    /// Output produced by a unit generator.
-    Generated,
-    /// A synthetic source used by tests or tooling.
-    Synthetic,
-}
+use crate::{OccurrenceSource, SourceOrigin, SourceSpan};
 
 /// Raw and decoded forms of one directive value.
 ///
@@ -139,40 +57,30 @@ impl<'source> DirectiveValue<'source> {
     }
 
     /// Returns the value as written after the directive separator.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let value = DirectiveValue::new(r#""two words""#, "two words");
+    /// assert_eq!(value.raw(), r#""two words""#);
+    /// ```
     #[must_use]
     pub fn raw(&self) -> &str { &self.raw }
 
     /// Returns the parser-decoded value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let value = DirectiveValue::new(r#""two words""#, "two words");
+    /// assert_eq!(value.decoded(), "two words");
+    /// ```
     #[must_use]
     pub fn decoded(&self) -> &str { &self.decoded }
-}
-
-/// Source context attached to one directive occurrence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OccurrenceSource {
-    span: Option<SourceSpan>,
-    origin: SourceOrigin,
-}
-
-impl OccurrenceSource {
-    /// Creates source context without a source span.
-    #[must_use]
-    pub const fn new(origin: SourceOrigin) -> Self { Self { span: None, origin } }
-
-    /// Attaches a source span.
-    #[must_use]
-    pub const fn with_span(mut self, span: SourceSpan) -> Self {
-        self.span = Some(span);
-        self
-    }
-
-    /// Returns the source span when the adapter can provide one.
-    #[must_use]
-    pub const fn span(self) -> Option<SourceSpan> { self.span }
-
-    /// Returns the source origin.
-    #[must_use]
-    pub const fn origin(self) -> SourceOrigin { self.origin }
 }
 
 /// One ordered occurrence of a directive in a unit view.
@@ -234,66 +142,150 @@ impl<'source> DirectiveOccurrence<'source> {
     }
 
     /// Returns the section name without brackets.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let item = DirectiveOccurrence::new(
+    ///     "Unit",
+    ///     "Description",
+    ///     DirectiveValue::new(r#""two words""#, "two words"),
+    ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
+    /// );
+    /// assert_eq!(item.section(), "Unit");
+    /// ```
     #[must_use]
     pub fn section(&self) -> &str { &self.section }
 
     /// Returns the directive name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let item = DirectiveOccurrence::new(
+    ///     "Unit",
+    ///     "Description",
+    ///     DirectiveValue::new(r#""two words""#, "two words"),
+    ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
+    /// );
+    /// assert_eq!(item.directive(), "Description");
+    /// ```
     #[must_use]
     pub fn directive(&self) -> &str { &self.directive }
 
     /// Returns the value as written after the directive separator.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let item = DirectiveOccurrence::new(
+    ///     "Unit",
+    ///     "Description",
+    ///     DirectiveValue::new(r#""two words""#, "two words"),
+    ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
+    /// );
+    /// assert_eq!(item.raw_value(), r#""two words""#);
+    /// ```
     #[must_use]
     pub fn raw_value(&self) -> &str { self.value.raw() }
 
     /// Returns the parser-decoded value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let item = DirectiveOccurrence::new(
+    ///     "Unit",
+    ///     "Description",
+    ///     DirectiveValue::new(r#""two words""#, "two words"),
+    ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
+    /// );
+    /// assert_eq!(item.decoded_value(), "two words");
+    /// ```
     #[must_use]
     pub fn decoded_value(&self) -> &str { self.value.decoded() }
 
     /// Returns the source span when the adapter can provide one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let item = DirectiveOccurrence::new(
+    ///     "Unit",
+    ///     "Description",
+    ///     DirectiveValue::new(r#""two words""#, "two words"),
+    ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
+    /// );
+    /// assert_eq!(item.span(), None);
+    /// ```
     #[must_use]
     pub const fn span(&self) -> Option<SourceSpan> { self.source.span() }
 
     /// Returns the source origin.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let item = DirectiveOccurrence::new(
+    ///     "Unit",
+    ///     "Description",
+    ///     DirectiveValue::new(r#""two words""#, "two words"),
+    ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
+    /// );
+    /// assert_eq!(item.origin(), SourceOrigin::BaseUnit);
+    /// ```
     #[must_use]
     pub const fn origin(&self) -> SourceOrigin { self.source.origin() }
 }
 
 /// Presents ordered directive occurrences without exposing a parser type.
-///
-/// # Examples
-///
-/// ```
-/// use repovec_unit_contract::{
-///     DirectiveOccurrence,
-///     DirectiveValue,
-///     OccurrenceSource,
-///     SourceOrigin,
-///     UnitView,
-/// };
-///
-/// struct EmptyUnit;
-/// impl UnitView for EmptyUnit {
-///     fn occurrences<'view>(
-///         &'view self,
-///         _section: &str,
-///         _directive: &str,
-///     ) -> Box<dyn Iterator<Item = DirectiveOccurrence<'view>> + 'view> {
-///         Box::new(std::iter::empty())
-///     }
-/// }
-///
-/// let unit = EmptyUnit;
-/// assert_eq!(
-///     unit.occurrences("Service", "ExecStart").count(),
-///     0,
-///     "an empty unit has no matching directive occurrences",
-/// );
-/// ```
 pub trait UnitView {
     /// Returns matching occurrences in effective source order.
     ///
     /// The iterator owns each occurrence while retaining source borrows for at
     /// most the lifetime of the view.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::{
+    ///     DirectiveOccurrence,
+    ///     DirectiveValue,
+    ///     OccurrenceSource,
+    ///     SourceOrigin,
+    ///     UnitView,
+    /// };
+    ///
+    /// struct EmptyUnit;
+    /// impl UnitView for EmptyUnit {
+    ///     fn occurrences<'view>(
+    ///         &'view self,
+    ///         _section: &str,
+    ///         _directive: &str,
+    ///     ) -> Box<dyn Iterator<Item = DirectiveOccurrence<'view>> + 'view> {
+    ///         Box::new(std::iter::empty())
+    ///     }
+    /// }
+    ///
+    /// let unit = EmptyUnit;
+    /// assert_eq!(
+    ///     unit.occurrences("Service", "ExecStart").count(),
+    ///     0,
+    ///     "an empty unit has no matching directive occurrences",
+    /// );
+    /// ```
     fn occurrences<'view>(
         &'view self,
         section: &str,

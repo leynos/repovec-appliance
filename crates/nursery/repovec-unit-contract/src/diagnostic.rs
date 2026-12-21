@@ -87,6 +87,17 @@ impl Diagnostic {
     }
 
     /// Attaches a source span.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let id = ArtefactId::new("demo.service");
+    /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
+    /// let span = SourceSpan::new(0, 4).expect("ordered offsets");
+    /// assert_eq!(finding.with_span(span).span(), Some(span));
+    /// ```
     #[must_use]
     pub const fn with_span(mut self, span: SourceSpan) -> Self {
         self.span = Some(span);
@@ -120,10 +131,30 @@ impl Diagnostic {
     }
 
     /// Returns the stable diagnostic code.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let id = ArtefactId::new("demo.service");
+    /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
+    /// assert_eq!(finding.code(), "missing");
+    /// ```
     #[must_use]
     pub const fn code(&self) -> &'static str { self.code }
 
     /// Returns the diagnostic severity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let id = ArtefactId::new("demo.service");
+    /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
+    /// assert_eq!(finding.severity(), Severity::Warning);
+    /// ```
     #[must_use]
     pub const fn severity(&self) -> Severity { self.severity }
 
@@ -173,14 +204,44 @@ impl Diagnostic {
     }
 
     /// Returns the artefact identity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let id = ArtefactId::new("demo.service");
+    /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
+    /// assert_eq!(finding.artefact(), &id);
+    /// ```
     #[must_use]
     pub const fn artefact(&self) -> &ArtefactId { &self.artefact }
 
     /// Returns the source span when one is available.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let id = ArtefactId::new("demo.service");
+    /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
+    /// assert_eq!(finding.span(), None);
+    /// ```
     #[must_use]
     pub const fn span(&self) -> Option<SourceSpan> { self.span }
 
     /// Returns the diagnostic sensitivity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let id = ArtefactId::new("demo.service");
+    /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
+    /// assert_eq!(finding.sensitivity(), Sensitivity::Public);
+    /// ```
     #[must_use]
     pub const fn sensitivity(&self) -> Sensitivity { self.sensitivity }
 }

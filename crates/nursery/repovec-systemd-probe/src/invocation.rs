@@ -50,6 +50,23 @@ impl fmt::Debug for ProbeInvocation {
 
 impl ProbeInvocation {
     /// Creates probe invocation metadata.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_systemd_probe::{ProbeInvocation, ProbeStage};
+    /// let call = ProbeInvocation::new(
+    ///     ProbeStage::SystemdVerification,
+    ///     "systemd-analyze",
+    ///     vec!["verify".into()],
+    ///     None,
+    /// );
+    /// assert_eq!(
+    ///     call.arguments(),
+    ///     &[String::from("verify")],
+    ///     "the argument vector is retained"
+    /// );
+    /// ```
     #[must_use]
     pub fn new(
         stage: ProbeStage,
@@ -66,18 +83,81 @@ impl ProbeInvocation {
     }
 
     /// Returns the probe stage.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_systemd_probe::{ProbeInvocation, ProbeStage};
+    /// let call = ProbeInvocation::new(ProbeStage::QuadletGeneration, "podman", vec![], None);
+    /// assert_eq!(
+    ///     call.stage(),
+    ///     ProbeStage::QuadletGeneration,
+    ///     "the probe stage is retained"
+    /// );
+    /// ```
     #[must_use]
     pub const fn stage(&self) -> ProbeStage { self.stage }
 
     /// Returns the invoked program.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_systemd_probe::{ProbeInvocation, ProbeStage};
+    /// let call = ProbeInvocation::new(
+    ///     ProbeStage::SystemdVerification,
+    ///     "systemd-analyze",
+    ///     vec![],
+    ///     None,
+    /// );
+    /// assert_eq!(
+    ///     call.program(),
+    ///     "systemd-analyze",
+    ///     "the program name is retained"
+    /// );
+    /// ```
     #[must_use]
     pub fn program(&self) -> &str { &self.program }
 
     /// Returns the exact argument vector.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_systemd_probe::{ProbeInvocation, ProbeStage};
+    /// let call = ProbeInvocation::new(
+    ///     ProbeStage::SystemdVerification,
+    ///     "systemd-analyze",
+    ///     vec!["verify".into(), "demo.service".into()],
+    ///     None,
+    /// );
+    /// assert_eq!(
+    ///     call.arguments()[0],
+    ///     "verify",
+    ///     "the first argument is returned"
+    /// );
+    /// ```
     #[must_use]
     pub fn arguments(&self) -> &[String] { &self.arguments }
 
     /// Returns the recorded tool version when available.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_systemd_probe::{ProbeInvocation, ProbeStage};
+    /// let call = ProbeInvocation::new(
+    ///     ProbeStage::SystemdVerification,
+    ///     "systemd-analyze",
+    ///     vec![],
+    ///     Some("256.1".into()),
+    /// );
+    /// assert_eq!(
+    ///     call.version(),
+    ///     Some("256.1"),
+    ///     "the available version is returned"
+    /// );
+    /// ```
     #[must_use]
     pub fn version(&self) -> Option<&str> { self.version.as_deref() }
 }

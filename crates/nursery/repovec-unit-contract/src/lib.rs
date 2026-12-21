@@ -40,75 +40,84 @@
 //! ```
 
 mod diagnostic;
+mod location;
 mod source;
 
 pub use diagnostic::{Diagnostic, Sensitivity, Severity};
-pub use source::{
-    ArtefactId,
-    DirectiveOccurrence,
-    DirectiveValue,
-    OccurrenceSource,
-    SourceOrigin,
-    SourceSpan,
-    UnitView,
-};
+pub use location::{ArtefactId, OccurrenceSource, SourceOrigin, SourceSpan};
+pub use source::{DirectiveOccurrence, DirectiveValue, UnitView};
 
 /// Receives structured diagnostics from validation rules.
 pub trait DiagnosticSink {
     /// Records one diagnostic.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let mut report = ValidationReport::new();
+    /// report.emit(Diagnostic::new(
+    ///     "missing",
+    ///     Severity::Error,
+    ///     "no command",
+    ///     ArtefactId::new("demo"),
+    /// ));
+    /// assert!(!report.is_valid());
+    /// ```
     fn emit(&mut self, diagnostic: Diagnostic);
 }
 
 /// Checks one aspect of an artefact contract.
-///
-/// # Examples
-///
-/// ```
-/// use repovec_unit_contract::{
-///     ArtefactId,
-///     Diagnostic,
-///     DiagnosticSink,
-///     DirectiveOccurrence,
-///     Rule,
-///     Severity,
-///     UnitView,
-/// };
-///
-/// struct EmptyUnit;
-/// impl UnitView for EmptyUnit {
-///     fn occurrences<'view>(
-///         &'view self,
-///         _section: &str,
-///         _directive: &str,
-///     ) -> Box<dyn Iterator<Item = DirectiveOccurrence<'view>> + 'view> {
-///         Box::new(std::iter::empty())
-///     }
-/// }
-///
-/// struct WarnWhenChecked;
-/// impl Rule for WarnWhenChecked {
-///     fn check(
-///         &self,
-///         artefact: &ArtefactId,
-///         _unit: &dyn UnitView,
-///         diagnostics: &mut dyn DiagnosticSink,
-///     ) {
-///         diagnostics.emit(Diagnostic::new(
-///             "example.checked",
-///             Severity::Note,
-///             "unit was checked",
-///             artefact.clone(),
-///         ));
-///     }
-/// }
-///
-/// let artefact = ArtefactId::new("worker.service");
-/// let mut report = repovec_unit_contract::ValidationReport::new();
-/// WarnWhenChecked.check(&artefact, &EmptyUnit, &mut report);
-/// assert_eq!(report.diagnostics().len(), 1, "the rule emits its note");
-/// ```
 pub trait Rule {
     /// Evaluates the rule and emits zero or more diagnostics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::{
+    ///     ArtefactId,
+    ///     Diagnostic,
+    ///     DiagnosticSink,
+    ///     DirectiveOccurrence,
+    ///     Rule,
+    ///     Severity,
+    ///     UnitView,
+    /// };
+    ///
+    /// struct EmptyUnit;
+    /// impl UnitView for EmptyUnit {
+    ///     fn occurrences<'view>(
+    ///         &'view self,
+    ///         _section: &str,
+    ///         _directive: &str,
+    ///     ) -> Box<dyn Iterator<Item = DirectiveOccurrence<'view>> + 'view> {
+    ///         Box::new(std::iter::empty())
+    ///     }
+    /// }
+    ///
+    /// struct WarnWhenChecked;
+    /// impl Rule for WarnWhenChecked {
+    ///     fn check(
+    ///         &self,
+    ///         artefact: &ArtefactId,
+    ///         _unit: &dyn UnitView,
+    ///         diagnostics: &mut dyn DiagnosticSink,
+    ///     ) {
+    ///         diagnostics.emit(Diagnostic::new(
+    ///             "example.checked",
+    ///             Severity::Note,
+    ///             "unit was checked",
+    ///             artefact.clone(),
+    ///         ));
+    ///     }
+    /// }
+    ///
+    /// let artefact = ArtefactId::new("worker.service");
+    /// let mut report = repovec_unit_contract::ValidationReport::new();
+    /// WarnWhenChecked.check(&artefact, &EmptyUnit, &mut report);
+    /// assert_eq!(report.diagnostics().len(), 1, "the rule emits its note");
+    /// ```
     fn check(
         &self,
         artefact: &ArtefactId,
@@ -125,6 +134,14 @@ pub struct ValidationReport {
 
 impl ValidationReport {
     /// Creates an empty validation report.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// assert!(ValidationReport::new().is_valid());
+    /// ```
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -133,14 +150,60 @@ impl ValidationReport {
     }
 
     /// Returns all diagnostics in emission order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let mut report = ValidationReport::new();
+    /// report.emit(Diagnostic::new(
+    ///     "missing",
+    ///     Severity::Error,
+    ///     "no command",
+    ///     ArtefactId::new("demo"),
+    /// ));
+    /// assert_eq!(report.diagnostics()[0].code(), "missing");
+    /// ```
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] { &self.diagnostics }
 
     /// Consumes the report and returns its diagnostics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let mut report = ValidationReport::new();
+    /// report.emit(Diagnostic::new(
+    ///     "missing",
+    ///     Severity::Error,
+    ///     "no command",
+    ///     ArtefactId::new("demo"),
+    /// ));
+    /// let findings = report.into_diagnostics();
+    /// assert_eq!(findings.len(), 1);
+    /// ```
     #[must_use]
     pub fn into_diagnostics(self) -> Vec<Diagnostic> { self.diagnostics }
 
     /// Returns whether the report contains no error-severity diagnostics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_unit_contract::*;
+    ///
+    /// let mut report = ValidationReport::new();
+    /// report.emit(Diagnostic::new(
+    ///     "missing",
+    ///     Severity::Error,
+    ///     "no command",
+    ///     ArtefactId::new("demo"),
+    /// ));
+    /// assert!(!report.is_valid());
+    /// ```
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.diagnostics

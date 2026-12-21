@@ -1,4 +1,9 @@
 //! Shared proptest strategies for systemd unit parser and validator tests.
+//!
+//! The sibling `tests_proptest` module uses these generators to vary whitespace,
+//! comments and dependency names independently of the checked-in unit text.
+//! Restricting malformed lines to non-headers and non-comments keeps shrinking
+//! from turning a failing example into valid syntax.
 
 use proptest::prelude::*;
 

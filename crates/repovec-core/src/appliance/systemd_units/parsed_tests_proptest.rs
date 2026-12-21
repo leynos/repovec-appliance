@@ -178,3 +178,26 @@ fn service_directive_pair() -> impl Strategy<Value = (&'static str, &'static str
 fn non_service_section() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec!["Unit", "Install", "Socket"])
 }
+
+proptest! {
+    /// Compare the full set so neither missing extras nor substring matches pass.
+    #[test]
+    fn dependency_tokens_match_exactly(
+        tokens in prop::collection::vec("extra-[a-z]{1,12}\\.service", 0..8),
+        left in whitespace(),
+        right in whitespace(),
+        separator in nonempty_whitespace(),
+    ) {
+        let mut expected = tokens.into_iter().collect::<std::collections::BTreeSet<_>>();
+        expected.insert("qdrant.service.backup".to_owned());
+        let value = expected.iter().cloned().collect::<Vec<_>>().join(&separator);
+        for key in ["Wants", "Requires", "After"] {
+            let unit = parse_valid(&format!("[Unit]\n{key}={left}{value}{right}\n"))?;
+            prop_assert_eq!(&unit.directive_tokens("Unit", key), &expected);
+            prop_assert_eq!(unit.require_dependency("Unit", key, "qdrant.service"),
+                Err(SystemdUnitError::MissingDependency {
+                    unit: UNIT, section: "Unit", key, dependency: "qdrant.service",
+                }));
+        }
+    }
+}

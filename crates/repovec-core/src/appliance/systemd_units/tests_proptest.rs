@@ -56,17 +56,20 @@ proptest! {
         count in 0_usize..=4,
     ) {
         let mut lines: Vec<_> = TARGET.lines().collect();
-        let extra = format!("{pad}{comment}{}", "\n".repeat(count));
+        let extra = format!("{pad}{comment}{}", format!("\n{pad}").repeat(count));
         lines.insert(position, &extra);
         prop_assert_eq!(validate_systemd_units(&lines.join("\n"), DAEMON, MCPD), Ok(()));
     }
 
     #[test]
-    fn section_order_is_irrelevant(target_first in any::<bool>(), service_first in any::<bool>()) {
+    fn section_order_is_irrelevant(target_first in any::<bool>(), service_first in any::<bool>(), pad in whitespace()) {
         let target = reorder(TARGET, "[Install]").ok_or_else(|| TestCaseError::fail("missing Install section"))?;
         let daemon = reorder(DAEMON, "[Service]").ok_or_else(|| TestCaseError::fail("missing Service section"))?;
+        let ordered = if target_first { TARGET } else { &target };
+        let padded = ordered.lines().map(|line| format!("{pad}{line}{pad}"))
+            .collect::<Vec<_>>().join("\n");
         prop_assert_eq!(validate_systemd_units(
-            if target_first { TARGET } else { &target },
+            &padded,
             if service_first { &daemon } else { DAEMON },
             MCPD,
         ), Ok(()));
@@ -124,16 +127,45 @@ proptest! {
             } else {
                 (MCPD, "repovec-mcpd.service")
             };
-            let edited = rewrite(unit, key, |_| format!("{key}={tokens}"))
-                .ok_or_else(|| TestCaseError::fail("missing dependency directive"))?;
-            let result = if key == "Wants" {
-                validate_systemd_units(&edited, DAEMON, MCPD)
-            } else {
-                validate_systemd_units(TARGET, DAEMON, &edited)
-            };
-            prop_assert_eq!(result, Err(SystemdUnitError::UsesQuadletSourceDependency {
-                unit: name, section: "Unit", key, dependency: source.clone(),
-            }));
+            let variants = insertions(unit, key, &tokens);
+            prop_assert!(!variants.is_empty(), "missing {key} directive");
+            for edited in variants {
+                let result = if key == "Wants" {
+                    validate_systemd_units(&edited, DAEMON, MCPD)
+                } else {
+                    validate_systemd_units(TARGET, DAEMON, &edited)
+                };
+                prop_assert_eq!(result, Err(SystemdUnitError::UsesQuadletSourceDependency {
+                    unit: name, section: "Unit", key, dependency: source.clone(),
+                }));
+            }
         }
     }
+}
+
+/// Keep every required token and mutate just one occurrence of a repeated key.
+fn insertions(unit: &str, key: &str, extra: &str) -> Vec<String> {
+    let prefix = format!("{key}=");
+    let mut variants = Vec::new();
+    for (index, line) in unit.lines().enumerate() {
+        let Some(value) = line.strip_prefix(&prefix) else {
+            continue;
+        };
+        let required: Vec<_> = value.split_whitespace().collect();
+        for position in 0..=required.len() {
+            let mut tokens = required.clone();
+            tokens.insert(position, extra);
+            let replacement = format!("{prefix}{}", tokens.join(" "));
+            variants.push(replace_line(unit, index, &replacement));
+        }
+    }
+    variants
+}
+
+fn replace_line(unit: &str, index: usize, replacement: &str) -> String {
+    unit.lines()
+        .enumerate()
+        .map(|(i, original)| if i == index { replacement } else { original })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

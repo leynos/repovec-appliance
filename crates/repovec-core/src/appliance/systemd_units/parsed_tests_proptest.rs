@@ -1,4 +1,9 @@
-//! Property-based tests for systemd unit parser invariants.
+//! Check how `ParsedUnit` interprets generated systemd directives.
+//!
+//! `parsed.rs` includes this child module with `#[path]`, giving the properties
+//! access to private token sets. Check whitespace normalization, section scope,
+//! repeated directives, exact dependency tokens and service values. Match
+//! `SystemdUnitError` variants to distinguish missing tokens from near matches.
 
 use proptest::{prelude::*, test_runner::TestCaseError};
 

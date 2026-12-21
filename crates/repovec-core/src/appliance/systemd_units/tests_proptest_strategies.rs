@@ -1,9 +1,9 @@
-//! Shared proptest strategies for systemd unit parser and validator tests.
+//! Generate inputs for the validator properties in `tests_proptest.rs`.
 //!
-//! The sibling `tests_proptest` module uses these generators to vary whitespace,
-//! comments and dependency names independently of the checked-in unit text.
-//! Restricting malformed lines to non-headers and non-comments keeps shrinking
-//! from turning a failing example into valid syntax.
+//! Keep the generators `pub(super)` so sibling tests can vary whitespace,
+//! comments, insertion positions and dependency names independently of the
+//! checked-in fixtures. Exclude headers and comments from malformed lines
+//! so shrinking cannot turn a failing example into valid syntax.
 
 use proptest::prelude::*;
 

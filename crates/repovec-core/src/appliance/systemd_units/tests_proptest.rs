@@ -1,9 +1,11 @@
-//! Property tests for systemd parser diagnostics and the appliance dependency contract.
+//! Check parser diagnostics and the appliance dependency contract.
 //!
-//! These tests mutate the units embedded by the parent module and pass them to
-//! `validate_systemd_units`. Keeping the other directives intact isolates the
-//! effect of each edit, including changes to just one repeated dependency.
-//! Malformed inputs go directly to `ParsedUnit::parse` to check line diagnostics.
+//! Use `checked_in_repovec_target`, `checked_in_repovecd_service` and
+//! `checked_in_repovec_mcpd_service` as baselines. Apply generators from
+//! `tests_proptest_strategies` to vary comments, whitespace and section order.
+//! Pass each variant to `validate_systemd_units` and check that inserting a
+//! Quadlet source into one dependency line fails even when all required tokens
+//! remain. Check pre-section errors directly with `ParsedUnit::parse`.
 
 use proptest::{prelude::*, test_runner::TestCaseError};
 

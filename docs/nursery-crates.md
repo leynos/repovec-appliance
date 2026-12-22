@@ -124,10 +124,11 @@ pub trait SystemdVerifier {
 }
 ```
 
-`ToolEvidence` retains the program, arguments, exit status, standard output,
-and standard error. Its default `Debug` representation reveals buffer lengths
-only. Callers must opt in through explicit accessors before processing raw
-evidence.
+`ToolEvidence` retains the invocation and raw process output. Its `Debug`
+representation shows the probe stage, exit status and lengths of standard
+output and standard error. It omits the program, arguments and version because
+even version text can contain sensitive data. Use the explicit accessors only
+where raw evidence is needed.
 
 ### Probe adoption constraints
 
@@ -195,10 +196,17 @@ to bytes requires `expose()` or `into_exposed()`. `CodecBackedSecretStore`
 returns only codec or repository error categories. Adapter messages and source
 chains cannot escape through `SecretStoreError`.
 
-The nursery uses `rstest` for shared fixtures and named cases. The nightly test
-suite uses `trybuild` for field privacy and codec error bounds. Property tests
-exercise round trips and redaction with generated inputs. Review each compiler
-diagnostic when updating the pinned nightly.
+The nursery uses `rstest` for shared fixtures and named cases. Each crate owns
+its nightly `trybuild` diagnostics in `tests/ui`:
+
+- `repovec-unit-contract` checks that the diagnostic message is private.
+- `repovec-systemd-probe` checks stage-specific inputs and probe error bounds.
+- `repovec-secret-store` checks secret field privacy and codec error bounds.
+
+Rustdoc illustrates rejected calls. Review the compiler diagnostics when
+updating the pinned nightly. Inline `insta` snapshots pin the redacted debug
+output of `Diagnostic` and `ProbeInvocation` alongside semantic assertions.
+Property tests exercise round trips and redaction with generated inputs.
 
 ### Secret repository contract
 

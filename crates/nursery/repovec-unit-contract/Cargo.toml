@@ -8,8 +8,10 @@ publish.workspace = true
 description = "Nursery interfaces for parser-neutral unit contract validation"
 
 [dev-dependencies]
+insta.workspace = true
 proptest.workspace = true
 rstest.workspace = true
+trybuild.workspace = true
 
 [lints]
 workspace = true

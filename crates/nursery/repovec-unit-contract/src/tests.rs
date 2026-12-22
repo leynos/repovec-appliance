@@ -138,6 +138,7 @@ fn secret_diagnostic_redacts_every_public_output_view() {
     )
     .secret();
     let rendered = format!("{diagnostic:?}");
+    insta::assert_snapshot!(rendered, @r#"Diagnostic { code: "nursery.secret", severity: Error, message: "REDACTED", artefact: ArtefactId("fixture.service"), span: None, sensitivity: Secret }"#);
 
     assert_eq!(
         diagnostic.message(),

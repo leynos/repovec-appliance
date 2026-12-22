@@ -6,7 +6,7 @@ use super::ProbeStage;
 
 /// Describes one external consumer-probe invocation.
 ///
-/// Debug output omits the program and arguments because arguments may contain
+/// Debug output omits the program, arguments and version because each can contain
 /// credentials or other sensitive values. The explicit accessors retain the
 /// metadata needed by a probe adapter.
 ///
@@ -43,7 +43,6 @@ impl fmt::Debug for ProbeInvocation {
         formatter
             .debug_struct("ProbeInvocation")
             .field("stage", &self.stage)
-            .field("version", &self.version)
             .finish()
     }
 }

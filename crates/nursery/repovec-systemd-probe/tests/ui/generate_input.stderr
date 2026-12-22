@@ -1,0 +1,17 @@
+error[E0308]: mismatched types
+ --> tests/ui/generate_input.rs:6:27
+  |
+6 |     let _ = port.generate(inputs);
+  |                  -------- ^^^^^^ expected `&[QuadletSource<'_>]`, found `&[NativeUnitSource<'_>]`
+  |                  |
+  |                  arguments to this method are incorrect
+  |
+  = note: expected reference `&[QuadletSource<'_>]`
+             found reference `&[NativeUnitSource<'_>]`
+note: method defined here
+ --> src/lib.rs
+  |
+  | pub trait QuadletGenerator {
+...
+  |     fn generate(&self, sources: &[QuadletSource<'_>]) -> Result<GenerationReport, Self::Error>;
+  |        ^^^^^^^^

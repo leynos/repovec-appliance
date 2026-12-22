@@ -11,8 +11,10 @@ description = "Nursery interfaces for Podman generation and systemd verification
 repovec-unit-contract = { version = "0.1.0", path = "../repovec-unit-contract" }
 
 [dev-dependencies]
+insta.workspace = true
 proptest.workspace = true
 rstest.workspace = true
+trybuild.workspace = true
 
 [lints]
 workspace = true

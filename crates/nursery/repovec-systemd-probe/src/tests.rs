@@ -173,7 +173,12 @@ fn invocation_evidence_exposes_metadata_and_status() {
         !formatted.contains("--token=do-not-print"),
         "invocation Debug omits potentially secret arguments"
     );
+    insta::assert_snapshot!(formatted, @"ProbeInvocation { stage: QuadletGeneration }");
     let formatted_evidence = format!("{evidence:?}");
+    assert!(
+        !formatted_evidence.contains("6.1.0"),
+        "tool evidence must omit untrusted version text"
+    );
     assert!(
         !formatted_evidence.contains("podman-system-generator"),
         "tool evidence Debug inherits program redaction"

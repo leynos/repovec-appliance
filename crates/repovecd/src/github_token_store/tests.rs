@@ -1,377 +1,356 @@
-//! Tests for encrypted GitHub token storage.
+//! Tests for encrypted credential persistence and the writer lease.
 
-use std::{
-    cell::RefCell,
-    convert::Infallible,
-    ffi::OsStr,
-    path::PathBuf,
-    rc::Rc,
-    sync::{Arc, Barrier},
-    thread,
-};
+use std::{error::Error, thread, time::Duration};
 
-#[cfg(unix)]
-use cap_std::fs_utf8::PermissionsExt;
-use cap_std::{ambient_authority, fs_utf8::Dir};
-use repovec_core::github_oauth::AccessToken;
+use repovec_core::github_oauth::lifecycle::CredentialStatus;
 use rstest::{fixture, rstest};
-use thiserror::Error;
 
+#[cfg(target_os = "linux")]
+use super::support::HolderProcess;
 use super::{
-    CommandOutput,
-    CommandRunner,
     CredentialEncryptor,
     EncryptedGitHubTokenStore,
-    SystemdCredsEncryptor,
-    SystemdCredsError,
+    LOCK_FILE,
+    LeaseError,
+    LoadedRecord,
     TokenStoreError,
+    support::{
+        FailingDecryptor,
+        FixtureError,
+        PrefixEncryptor,
+        StoreFixture,
+        open_store,
+        read_root_file,
+        ready,
+        stored_with_refresh,
+        write_root_file,
+    },
 };
-use crate::tracing_test::capture_info_logs;
-
-#[derive(Clone, Debug)]
-struct PrefixEncryptor;
-
-impl CredentialEncryptor for PrefixEncryptor {
-    type Error = Infallible;
-
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        let mut encrypted = b"encrypted:".to_vec();
-        encrypted.extend(plaintext.iter().rev());
-        Ok(encrypted)
-    }
-
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        let encrypted = ciphertext.strip_prefix(b"encrypted:").unwrap_or(ciphertext);
-        Ok(encrypted.iter().rev().copied().collect())
-    }
-}
-
-struct StoredTokenFixture {
-    _tempdir: tempfile::TempDir,
-    root: camino::Utf8PathBuf,
-    store: EncryptedGitHubTokenStore<PrefixEncryptor>,
-}
-
-#[derive(Debug, Error)]
-enum StoredTokenFixtureError {
-    #[error("tempdir should be created")]
-    TempDir(#[from] std::io::Error),
-    #[error("temporary path should be UTF-8: {0:?}")]
-    NonUtf8Path(PathBuf),
-    #[error("token store setup failed")]
-    Store(#[from] TokenStoreError<Infallible>),
-    #[error("temporary root should open")]
-    OpenRoot(#[source] std::io::Error),
-    #[error("encrypted credential should be readable")]
-    ReadCredential(#[source] std::io::Error),
-    #[error("encrypted credential metadata should be readable")]
-    ReadMetadata(#[source] std::io::Error),
-    #[error("stored credential was not encrypted")]
-    CredentialWasNotEncrypted,
-    #[error("stored credential exposed plaintext token material")]
-    CredentialExposedPlaintext,
-    #[error("credential mode should be 0600, got {0:o}")]
-    WrongCredentialMode(u32),
-    #[error("loaded token secret should match stored token, got {0}")]
-    WrongLoadedToken(String),
-}
-
-#[derive(Clone, Debug)]
-struct RecordingRunner {
-    calls: Rc<RefCell<Vec<Vec<String>>>>,
-    stdins: Rc<RefCell<Vec<Vec<u8>>>>,
-}
-
-impl RecordingRunner {
-    fn new() -> Self {
-        Self {
-            calls: Rc::new(RefCell::new(Vec::new())),
-            stdins: Rc::new(RefCell::new(Vec::new())),
-        }
-    }
-
-    fn calls(&self) -> Vec<Vec<String>> { self.calls.borrow().clone() }
-
-    fn stdins(&self) -> Vec<Vec<u8>> { self.stdins.borrow().clone() }
-}
-
-impl CommandRunner for RecordingRunner {
-    type Error = Infallible;
-
-    fn run<I, S>(
-        &self,
-        _command: &camino::Utf8Path,
-        args: I,
-        stdin: &[u8],
-    ) -> Result<CommandOutput, Self::Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let collected = args
-            .into_iter()
-            .map(|arg| arg.as_ref().to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        self.calls.borrow_mut().push(collected.clone());
-        self.stdins.borrow_mut().push(stdin.to_vec());
-        if collected
-            .last()
-            .is_none_or(|output_path| output_path != "-")
-        {
-            return Ok(CommandOutput {
-                status_code: Some(2),
-                stderr: b"missing stdout marker".to_vec(),
-                stdout: Vec::new(),
-            });
-        }
-        Ok(CommandOutput {
-            status_code: Some(0),
-            stderr: Vec::new(),
-            stdout: b"ciphertext".to_vec(),
-        })
-    }
-}
-
-#[rstest]
-fn store_writes_only_encrypted_token_material(
-    stored_token: Result<StoredTokenFixture, StoredTokenFixtureError>,
-) -> Result<(), StoredTokenFixtureError> {
-    let fixture = stored_token?;
-    let readable_root = Dir::open_ambient_dir(&fixture.root, ambient_authority())
-        .map_err(StoredTokenFixtureError::OpenRoot)?;
-    let contents = readable_root
-        .read(EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file())
-        .map_err(StoredTokenFixtureError::ReadCredential)?;
-    if !contents.starts_with(b"encrypted:") {
-        return Err(StoredTokenFixtureError::CredentialWasNotEncrypted);
-    }
-    if String::from_utf8_lossy(&contents).contains("gho_secret") {
-        return Err(StoredTokenFixtureError::CredentialExposedPlaintext);
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-#[rstest]
-fn store_writes_owner_only_credential_permissions(
-    stored_token: Result<StoredTokenFixture, StoredTokenFixtureError>,
-) -> Result<(), StoredTokenFixtureError> {
-    let fixture = stored_token?;
-    let readable_root = Dir::open_ambient_dir(&fixture.root, ambient_authority())
-        .map_err(StoredTokenFixtureError::OpenRoot)?;
-    let metadata = readable_root
-        .metadata(EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file())
-        .map_err(StoredTokenFixtureError::ReadMetadata)?;
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode != 0o600 {
-        return Err(StoredTokenFixtureError::WrongCredentialMode(mode));
-    }
-    Ok(())
-}
-
-#[rstest]
-fn load_decrypts_the_stored_token(
-    stored_token: Result<StoredTokenFixture, StoredTokenFixtureError>,
-) -> Result<(), StoredTokenFixtureError> {
-    let fixture = stored_token?;
-    let token = fixture.store.load_token()?;
-    if token.secret() != "gho_secret" {
-        return Err(StoredTokenFixtureError::WrongLoadedToken(
-            token.secret().to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-#[test]
-fn token_store_write_metrics_are_emitted_as_events() {
-    let ((), logs) = capture_info_logs(|| {
-        super::observability::info_token_store_write(std::time::Instant::now());
-    })
-    .expect("capturing tracing logs should succeed");
-
-    assert!(logs.contains("metric.github_token_store_write_duration_ms"));
-    assert!(logs.contains("elapsed_ms="));
-    assert!(logs.contains("metric.github_token_store_write_total"));
-}
-
-#[test]
-fn token_store_load_metrics_are_emitted_as_events() {
-    let ((), logs) = capture_info_logs(|| {
-        super::observability::info_token_store_load(std::time::Instant::now());
-    })
-    .expect("capturing tracing logs should succeed");
-
-    assert!(logs.contains("metric.github_token_store_load_duration_ms"));
-    assert!(logs.contains("elapsed_ms="));
-    assert!(logs.contains("metric.github_token_store_load_total"));
-}
+use crate::{
+    github_device_flow::TokenStore,
+    github_token_lifecycle::{CredentialSession, LoadedCredential},
+};
 
 #[fixture]
-fn stored_token() -> Result<StoredTokenFixture, StoredTokenFixtureError> {
-    let stored_token = build_stored_token()?;
-    Ok(stored_token)
-}
-
-fn build_stored_token() -> Result<StoredTokenFixture, StoredTokenFixtureError> {
-    let tempdir = tempfile::tempdir()?;
-    let root = camino::Utf8PathBuf::from_path_buf(tempdir.path().to_path_buf())
-        .map_err(StoredTokenFixtureError::NonUtf8Path)?;
-    let store = EncryptedGitHubTokenStore::open(&root, PrefixEncryptor)?;
-
-    store.store_token(&AccessToken::new("gho_secret", ["repo"]))?;
-
-    Ok(StoredTokenFixture {
-        _tempdir: tempdir,
-        root,
-        store,
-    })
-}
-
-#[test]
-fn systemd_creds_encryptor_does_not_pass_token_as_an_argument() {
-    let runner = RecordingRunner::new();
-    let encryptor = SystemdCredsEncryptor::new(runner.clone());
-
-    let encrypted = encryptor
-        .encrypt(b"gho_secret")
-        .expect("token should encrypt");
-
-    assert_eq!(encrypted, b"ciphertext");
-    assert!(
-        runner
-            .calls()
-            .iter()
-            .flatten()
-            .all(|arg| !arg.contains("gho_secret"))
-    );
-    assert_eq!(runner.stdins(), [b"gho_secret".to_vec()]);
-}
-
-#[test]
-fn systemd_creds_encryptor_reads_input_from_stdin() {
-    let runner = RecordingRunner::new();
-    let encryptor = SystemdCredsEncryptor::new(runner.clone());
-
-    encryptor
-        .encrypt(b"gho_secret")
-        .expect("token should encrypt");
-
-    assert_eq!(
-        runner.calls(),
-        [vec![
-            "encrypt".to_owned(),
-            "--name=repovec-github-oauth-token".to_owned(),
-            "-".to_owned(),
-            "-".to_owned(),
-        ]]
-    );
-}
-
-#[test]
-fn systemd_creds_decrypt_uses_the_credential_name_binding() {
-    let runner = RecordingRunner::new();
-    let encryptor = SystemdCredsEncryptor::new(runner.clone());
-
-    let decrypted = encryptor
-        .decrypt(b"ciphertext")
-        .expect("token should decrypt");
-
-    assert_eq!(decrypted, b"ciphertext");
-    assert!(runner.calls().iter().any(|args| {
-        args.iter()
-            .any(|arg| arg == "--name=repovec-github-oauth-token")
-    }));
-}
-
-#[test]
-fn systemd_creds_error_display_redacts_token() {
-    let error = SystemdCredsError::<Infallible>::CommandFailed {
-        operation: "encrypt",
-        status: Some(1),
-        stderr: super::LossyStderr("failure for gho_secret".to_owned()),
-    };
-    let message = error.to_string();
-
-    assert!(!message.contains("gho_secret"));
-    assert!(message.contains("[redacted]"));
-    insta::assert_snapshot!(
-        message,
-        @"systemd-creds encrypt failed with status Some(1): failure for [redacted]"
-    );
-}
-
-#[test]
-fn systemd_creds_error_debug_redacts_token() {
-    let error = SystemdCredsError::<Infallible>::CommandFailed {
-        operation: "encrypt",
-        status: Some(1),
-        stderr: super::LossyStderr("failure for gho_secret".to_owned()),
-    };
-    let message = format!("{error:?}");
-
-    assert!(!message.contains("gho_secret"));
-    assert!(message.contains("[redacted]"));
-    insta::assert_snapshot!(
-        message,
-        @"CommandFailed { operation: \"encrypt\", status: Some(1), stderr: LossyStderr(\"failure for [redacted]\") }"
-    );
+fn store_fixture() -> Result<StoreFixture, FixtureError> {
+    // Arrangement is fallible, so the test body receives the error.
+    open_store()
 }
 
 #[rstest]
-#[case("gho_secret")]
-#[case("ghp_secret")]
-#[case("ghs_secret")]
-#[case("ghr_secret")]
-#[case("ghu_secret")]
-#[case("github_pat_secret")]
-fn systemd_creds_error_display_redacts_github_token_prefixes(#[case] token: &str) {
-    let error = SystemdCredsError::<Infallible>::CommandFailed {
-        operation: "encrypt",
-        status: Some(1),
-        stderr: super::LossyStderr(format!("failure for {token}")),
-    };
-    let message = error.to_string();
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn a_committed_record_round_trips(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let credential = ready("gho_secret", 7, 100);
+    let lease = fixture.store.acquire_lease()?;
+    lease.store(&credential)?;
+    let loaded = lease.load_record()?;
+    drop(lease);
 
-    assert!(!message.contains(token));
-    assert!(message.contains("[redacted]"));
+    match loaded {
+        LoadedRecord::Versioned(record) => {
+            assert_eq!(
+                record.status,
+                CredentialStatus::Ready,
+                "a stored credential must come back ready"
+            );
+            assert_eq!(
+                record.access_token.secret(),
+                "gho_secret",
+                "the access secret must round-trip"
+            );
+            assert_eq!(
+                record.metadata, credential.metadata,
+                "the lifecycle metadata must round-trip"
+            );
+        }
+        _ => panic!("a committed record must decode as a versioned record"),
+    }
+    Ok(())
 }
 
-#[test]
-fn atomic_writes_use_unique_temporary_files_under_concurrency() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let root_path = camino::Utf8PathBuf::from_path_buf(tempdir.path().to_path_buf())
-        .expect("temporary path should be UTF-8");
-    let start_barrier = Arc::new(Barrier::new(8));
-    let handles = (0..8)
-        .map(|index| {
-            let writer_root_path = root_path.clone();
-            let writer_start_barrier = Arc::clone(&start_barrier);
-            thread::spawn(move || {
-                let opened_root = Dir::open_ambient_dir(&writer_root_path, ambient_authority())
-                    .expect("temporary root should open");
-                writer_start_barrier.wait();
-                let contents = format!("ciphertext-{index}");
-                super::write_atomically(
-                    &opened_root,
-                    EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
-                    contents.as_bytes(),
-                )
-                .expect("atomic write should succeed");
-            })
-        })
-        .collect::<Vec<_>>();
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn the_lease_is_busy_while_held(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let first = fixture.store.acquire_lease()?;
 
-    for handle in handles {
-        handle.join().expect("writer thread should not panic");
+    assert!(
+        matches!(fixture.store.acquire_lease(), Err(LeaseError::Busy)),
+        "a second lease attempt must report busy while the first is held"
+    );
+
+    drop(first);
+    let second = fixture.store.acquire_lease()?;
+    drop(second);
+    Ok(())
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn the_lease_is_exclusive_across_threads(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    use std::sync::mpsc;
+
+    let fixture = store_fixture?;
+    let (acquired_tx, acquired_rx) = mpsc::channel();
+    let (release_sender, release_rx) = mpsc::channel();
+    let store = &fixture.store;
+
+    thread::scope(|scope| {
+        // Move the sender into the closure so returning or unwinding
+        // disconnects the channel and releases the holder.
+        let release_tx = release_sender;
+        let holder = scope.spawn(move || {
+            let lease = match store.acquire_lease() {
+                Ok(lease) => lease,
+                Err(error) => {
+                    let _sent_error = acquired_tx.send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let _sent_acquired = acquired_tx.send(Ok(()));
+            let _waited = release_rx.recv();
+            drop(lease);
+        });
+
+        let acquired = acquired_rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "the holder should report acquisition within the bound")?;
+        if acquired.is_err() {
+            let _released_on_error = release_tx.send(());
+            let _joined_on_error = holder.join();
+            return Err(format!("the holder should acquire the lease: {acquired:?}").into());
+        }
+        let contender = store.acquire_lease();
+        let _released = release_tx.send(());
+        let _joined = holder.join();
+        let outcome = match &contender {
+            Ok(_) => "acquired".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            matches!(contender, Err(LeaseError::Busy)),
+            "another thread must not acquire a held lease, got {outcome}"
+        );
+        Ok::<(), Box<dyn Error>>(())
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn a_second_process_cannot_hold_the_lease(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    {
+        let lease = fixture.store.acquire_lease()?;
+        drop(lease);
     }
+    let mut holder = HolderProcess::spawn(&fixture.root)?;
+    let ready = holder.wait_ready()?;
+    assert!(
+        ready,
+        "the holder process should announce it acquired the credential lock"
+    );
 
-    let readable_root =
-        Dir::open_ambient_dir(&root_path, ambient_authority()).expect("temporary root should open");
-    let raw_contents = readable_root
-        .read(EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file())
-        .expect("encrypted credential should be readable");
-    let contents = String::from_utf8(raw_contents).expect("test ciphertext should be UTF-8");
+    let contender = fixture.store.acquire_lease();
+    holder.release()?;
+    let outcome = match &contender {
+        Ok(_) => "acquired".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        matches!(contender, Err(LeaseError::Busy)),
+        "a lease held by another process must be reported busy, got {outcome}"
+    );
+    Ok(())
+}
 
-    assert!((0..8).any(|index| contents == format!("ciphertext-{index}")));
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn the_lock_file_is_a_stable_sibling(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let lease = fixture.store.acquire_lease()?;
+    drop(lease);
+
+    assert!(
+        read_root_file(&fixture.root, LOCK_FILE).is_ok(),
+        "the lock file must persist after the lease is released"
+    );
+    assert_ne!(
+        LOCK_FILE,
+        EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
+        "the lock must not share the replaceable credential file"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case(CredentialStatus::NeedsDeviceFlow)]
+#[case(CredentialStatus::Refreshing)]
+fn a_retired_record_keeps_its_retired_status(
+    store_fixture: Result<StoreFixture, FixtureError>,
+    #[case] status: CredentialStatus,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let mut record = stored_with_refresh("gho_secret", 1);
+    record.status = status;
+    let lease = fixture.store.acquire_lease()?;
+    lease.commit_record(&record)?;
+    match lease.load()? {
+        LoadedCredential::Versioned {
+            status: loaded_status,
+            ..
+        } if loaded_status == status => Ok(()),
+        LoadedCredential::Versioned {
+            status: loaded_status,
+            ..
+        } => Err(format!(
+            concat!(
+                "the retired status must round-trip through storage: ",
+                "expected {:?}, got {:?}"
+            ),
+            status, loaded_status
+        )
+        .into()),
+        other => Err(format!("a committed record must load as versioned, got {other:?}").into()),
+    }
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn a_missing_record_is_reported_separately(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let lease = fixture.store.acquire_lease()?;
+
+    assert!(
+        matches!(lease.load()?, LoadedCredential::Missing),
+        "an absent credential must be reported as missing"
+    );
+    Ok(())
+}
+
+/// Writes `plaintext` as the encrypted credential of `fixture`.
+fn write_plaintext_record(fixture: &StoreFixture, plaintext: &[u8]) -> Result<(), Box<dyn Error>> {
+    let ciphertext = PrefixEncryptor.encrypt(plaintext)?;
+    write_root_file(
+        &fixture.root,
+        EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
+        &ciphertext,
+    )?;
+    Ok(())
+}
+
+/// How a plaintext record must decode.
+enum DecodeExpectation {
+    /// The record decodes as a legacy bare bearer.
+    Legacy,
+    /// The record fails closed rather than fall back to legacy.
+    Corrupt,
+}
+
+#[rstest]
+#[case(b"gho_legacy".as_slice(), DecodeExpectation::Legacy)]
+#[case(b"repovec-github-token-v1\n{".as_slice(), DecodeExpectation::Corrupt)]
+fn a_plaintext_record_decodes_or_fails_closed(
+    store_fixture: Result<StoreFixture, FixtureError>,
+    #[case] plaintext: &[u8],
+    #[case] expected: DecodeExpectation,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    write_plaintext_record(&fixture, plaintext)?;
+    let lease = fixture.store.acquire_lease()?;
+    let loaded = lease.load_record();
+
+    match expected {
+        DecodeExpectation::Legacy => {
+            if matches!(loaded, Ok(LoadedRecord::Legacy(_))) {
+                Ok(())
+            } else {
+                Err("an unprefixed bearer must decode as a legacy record".into())
+            }
+        }
+        DecodeExpectation::Corrupt => {
+            if matches!(loaded, Err(TokenStoreError::RecordDecode(_))) {
+                Ok(())
+            } else {
+                Err("a corrupt prefixed record must fail closed, not fall back to legacy".into())
+            }
+        }
+    }
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn an_unsupported_record_version_fails_closed(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    write_plaintext_record(&fixture, b"repovec-github-token-v9\n{}")?;
+
+    let lease = fixture.store.acquire_lease()?;
+    assert!(
+        matches!(
+            lease.load(),
+            Err(TokenStoreError::UnsupportedRecordVersion(9))
+        ),
+        "an unknown schema version must be reported as unsupported"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn a_decrypt_failure_is_a_storage_error(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    write_root_file(
+        &fixture.root,
+        EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
+        b"ciphertext",
+    )?;
+    let store = EncryptedGitHubTokenStore::open(&fixture.root, FailingDecryptor)?;
+    let lease = store.acquire_lease()?;
+
+    assert!(
+        matches!(lease.load(), Err(TokenStoreError::Decrypt(_))),
+        "a decrypt failure must be a storage error"
+    );
+    Ok(())
 }

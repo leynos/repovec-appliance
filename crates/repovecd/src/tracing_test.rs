@@ -10,21 +10,53 @@ use repovec_test_helpers::anchor_interest_cache;
 use thiserror::Error;
 use tracing::Level;
 
+/// Captures formatted text logs produced at `INFO` or above.
 pub(crate) fn capture_info_logs<F, R>(action: F) -> Result<(R, String), CaptureLogsError>
 where
     F: FnOnce() -> R,
 {
     anchor_interest_cache();
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let writer = CapturedWriter(Arc::clone(&captured));
+    let (writer, captured) = captured_writer();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(Level::INFO)
         .with_ansi(false)
         .without_time()
         .with_writer(move || writer.clone())
         .finish();
-
     let result = tracing::subscriber::with_default(subscriber, action);
+    collect(result, &captured)
+}
+
+/// Captures JSON logs produced at `INFO` or above.
+pub(crate) fn capture_info_json_logs<F, R>(action: F) -> Result<(R, String), CaptureLogsError>
+where
+    F: FnOnce() -> R,
+{
+    anchor_interest_cache();
+    let (writer, captured) = captured_writer();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(Level::INFO)
+        .with_ansi(false)
+        .without_time()
+        .with_file(false)
+        .with_line_number(false)
+        .with_thread_ids(false)
+        .with_thread_names(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, action);
+    collect(result, &captured)
+}
+
+/// Builds the shared writer and the buffer it appends to.
+fn captured_writer() -> (CapturedWriter, Arc<Mutex<Vec<u8>>>) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    (CapturedWriter(Arc::clone(&captured)), captured)
+}
+
+/// Converts the captured bytes into text after the action completes.
+fn collect<R>(result: R, captured: &Arc<Mutex<Vec<u8>>>) -> Result<(R, String), CaptureLogsError> {
     let bytes = captured
         .lock()
         .map_err(|_| CaptureLogsError::Poisoned)?

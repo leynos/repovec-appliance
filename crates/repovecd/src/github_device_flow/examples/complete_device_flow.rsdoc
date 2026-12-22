@@ -4,10 +4,12 @@
 use std::{cell::RefCell, convert::Infallible, time::Duration};
 
 use repovec_core::github_oauth::{
-    AccessToken, ClientId, DeviceAuthorization, DeviceCode, TokenPollOutcome, UserCode,
+    AccessToken, ClientId, DeviceAuthorization, DeviceCode, IssuedCredential, TokenPollOutcome,
+    UserCode,
+    lifecycle::{CredentialLifetime, ReadyCredential},
 };
 use repovecd::github_device_flow::{
-    DeviceFlowApi, DeviceFlowLoginRequest, DeviceFlowRuntime, DeviceFlowRunError, Sleeper,
+    DeviceFlowApi, DeviceFlowLoginRequest, DeviceFlowRunError, DeviceFlowRuntime, Sleeper,
     TokenStore, complete_device_flow,
 };
 
@@ -16,7 +18,7 @@ struct Api {
 }
 
 struct Store {
-    tokens: RefCell<Vec<AccessToken>>,
+    credentials: RefCell<Vec<ReadyCredential>>,
 }
 
 struct NoSleep;
@@ -28,6 +30,7 @@ impl DeviceFlowApi for Api {
         &self,
         _client_id: &ClientId,
         _scopes: &[String],
+        _timeout: Duration,
     ) -> Result<DeviceAuthorization, Self::Error> {
         Ok(DeviceAuthorization {
             device_code: DeviceCode::new("device"),
@@ -42,6 +45,7 @@ impl DeviceFlowApi for Api {
         &self,
         _client_id: &ClientId,
         _authorization: &DeviceAuthorization,
+        _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
         Ok(self.outcomes.borrow_mut().remove(0))
     }
@@ -50,8 +54,8 @@ impl DeviceFlowApi for Api {
 impl TokenStore for Store {
     type Error = Infallible;
 
-    fn store(&self, token: &AccessToken) -> Result<(), Self::Error> {
-        self.tokens.borrow_mut().push(token.clone());
+    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error> {
+        self.credentials.borrow_mut().push(credential.clone());
         Ok(())
     }
 }
@@ -63,10 +67,16 @@ impl Sleeper for NoSleep {
 let api = Api {
     outcomes: RefCell::new(vec![
         TokenPollOutcome::AuthorizationPending,
-        TokenPollOutcome::Authorized(AccessToken::new("gho_token", ["repo"])),
+        TokenPollOutcome::Authorized(IssuedCredential {
+            access_token: AccessToken::new("gho_token", ["repo"]),
+            refresh_token: None,
+            lifetime: CredentialLifetime::default(),
+        }),
     ]),
 };
-let store = Store { tokens: RefCell::new(Vec::new()) };
+let store = Store {
+    credentials: RefCell::new(Vec::new()),
+};
 let sleeper = NoSleep;
 let runtime = DeviceFlowRuntime::new(&api, &store, &sleeper);
 let request = DeviceFlowLoginRequest {
@@ -78,7 +88,13 @@ let completed = complete_device_flow(&runtime, &request, |prompt| {
     assert_eq!(prompt.user_code.as_str(), "ABCD-1234");
 })?;
 
-assert_eq!(completed.token.secret(), "gho_token");
-assert_eq!(store.tokens.borrow()[0].secret(), "gho_token");
+assert_eq!(completed.credential.access_token.secret(), "gho_token");
+assert_eq!(
+    store.credentials.borrow()[0]
+        .credential
+        .access_token
+        .secret(),
+    "gho_token",
+);
 # Ok::<(), DeviceFlowRunError<Infallible, Infallible>>(())
 ```

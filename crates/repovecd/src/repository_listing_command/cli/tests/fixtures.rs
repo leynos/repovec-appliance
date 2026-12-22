@@ -12,10 +12,9 @@ use std::{
 };
 
 use camino::Utf8Path;
-use repovec_core::github_oauth::AccessToken;
 
 use super::super::{CliRun, run};
-use crate::repository_listing_command::{CredentialError, UserTokenLoader};
+use crate::repository_listing_command::{CredentialError, LifecycleCategory, UserCredentialSource};
 
 /// Standard input holding nothing at all.
 pub(super) const EMPTY_INPUT: &[u8] = &[];
@@ -185,12 +184,24 @@ struct CountingUserStore {
     calls: Cell<u32>,
 }
 
-impl UserTokenLoader for CountingUserStore {
-    fn load_user_token(&self, _root: &Utf8Path) -> Result<AccessToken, CredentialError> {
+impl UserCredentialSource for CountingUserStore {
+    fn run_credential_lifecycle(
+        &self,
+        _root: &Utf8Path,
+    ) -> Result<crate::repository_listing_command::IssuedUserToken, CredentialError> {
         self.calls.set(self.calls.get().saturating_add(1));
         Err(CredentialError::UserStore {
             reason: "not configured".to_owned(),
+            category: LifecycleCategory::ReauthenticationRequired,
         })
+    }
+
+    fn report_rejection(
+        &self,
+        _root: &Utf8Path,
+        _generation: repovec_core::github_oauth::lifecycle::CredentialGeneration,
+    ) -> Result<(), LifecycleCategory> {
+        Ok(())
     }
 }
 
@@ -250,7 +261,7 @@ impl Harness {
                 stdin: &mut self.stdin,
                 stdout: &mut self.stdout,
                 stderr: &mut self.stderr,
-                load_user_token: &self.loader,
+                credential_source: &self.loader,
             };
             run(&mut command_line)
         };

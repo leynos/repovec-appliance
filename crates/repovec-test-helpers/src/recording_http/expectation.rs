@@ -16,6 +16,8 @@ pub struct RecordedRequest {
     pub target: String,
     /// Header name/value pairs in received order, with names lowercased.
     pub headers: Vec<(String, String)>,
+    /// Request body bytes, bounded by the declared content length.
+    pub body: Vec<u8>,
 }
 
 impl RecordedRequest {
@@ -30,10 +32,19 @@ impl RecordedRequest {
     ///     method: "GET".to_owned(),
     ///     target: "/user/repos".to_owned(),
     ///     headers: vec![("accept".to_owned(), "application/json".to_owned())],
+    ///     body: Vec::new(),
     /// };
     ///
-    /// assert_eq!(request.header("Accept"), Some("application/json"));
-    /// assert_eq!(request.header("authorization"), None);
+    /// assert_eq!(
+    ///     request.header("Accept"),
+    ///     Some("application/json"),
+    ///     "header lookup must ignore header-name case"
+    /// );
+    /// assert_eq!(
+    ///     request.header("authorization"),
+    ///     None,
+    ///     "an absent header must return None"
+    /// );
     /// ```
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -54,9 +65,14 @@ impl RecordedRequest {
     ///     method: "GET".to_owned(),
     ///     target: "/user/repos?page=2&per_page=100".to_owned(),
     ///     headers: Vec::new(),
+    ///     body: Vec::new(),
     /// };
     ///
-    /// assert_eq!(request.path(), "/user/repos");
+    /// assert_eq!(
+    ///     request.path(),
+    ///     "/user/repos",
+    ///     "path extraction must strip the query string"
+    /// );
     /// ```
     #[must_use]
     pub fn path(&self) -> &str {
@@ -64,6 +80,29 @@ impl RecordedRequest {
             .split_once('?')
             .map_or(self.target.as_str(), |(path, _)| path)
     }
+
+    /// Returns the request body decoded as UTF-8, replacing invalid bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repovec_test_helpers::recording_http::RecordedRequest;
+    ///
+    /// let request = RecordedRequest {
+    ///     method: "POST".to_owned(),
+    ///     target: "/oauth".to_owned(),
+    ///     headers: Vec::new(),
+    ///     body: b"grant_type=refresh_token".to_vec(),
+    /// };
+    ///
+    /// assert_eq!(
+    ///     request.body_text(),
+    ///     "grant_type=refresh_token",
+    ///     "the captured form body must decode unchanged"
+    /// );
+    /// ```
+    #[must_use]
+    pub fn body_text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
 }
 
 /// One scripted response the server sends.
@@ -89,7 +128,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(404);
     ///
-    /// assert_eq!(response.status_code(), 404);
+    /// assert_eq!(
+    ///     response.status_code(),
+    ///     404,
+    ///     "a scripted response must expose its status code"
+    /// );
     /// ```
     #[must_use]
     pub const fn new(status: u16) -> Self {
@@ -110,7 +153,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(200).with_body("[]");
     ///
-    /// assert_eq!(response.body_text(), "[]");
+    /// assert_eq!(
+    ///     response.body_text(),
+    ///     "[]",
+    ///     "the scripted response must retain its body"
+    /// );
     /// ```
     #[must_use]
     pub fn with_body(mut self, body: impl Into<String>) -> Self {
@@ -130,7 +177,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(200).with_header("Link", "</x>; rel=\"next\"");
     ///
-    /// assert_eq!(response.header_count("link"), 1);
+    /// assert_eq!(
+    ///     response.header_count("link"),
+    ///     1,
+    ///     "one added header must be counted"
+    /// );
     /// ```
     #[must_use]
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
@@ -152,7 +203,11 @@ impl ScriptedResponse {
     ///
     /// let response = ScriptedResponse::new(200).with_delay(Duration::from_millis(50));
     ///
-    /// assert_eq!(response.delay(), Duration::from_millis(50));
+    /// assert_eq!(
+    ///     response.delay(),
+    ///     Duration::from_millis(50),
+    ///     "the scripted response must retain its delay"
+    /// );
     /// ```
     #[must_use]
     pub const fn with_delay(mut self, delay: Duration) -> Self {

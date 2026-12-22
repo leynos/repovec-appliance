@@ -8,7 +8,7 @@
 use std::{error::Error, io::Read};
 
 use repovec_test_helpers::recording_http::RecordingServer;
-use repovecd::repository_listing_command::{ListingMode, RunStatus, UserTokenLoader};
+use repovecd::repository_listing_command::{ListingMode, RunStatus, UserCredentialSource};
 
 use crate::listing_composition::run_buffered;
 
@@ -33,9 +33,9 @@ pub fn observe(
     server: &RecordingServer,
     mode: ListingMode,
     stdin: &mut dyn Read,
-    loader: &dyn UserTokenLoader,
+    source: &dyn UserCredentialSource,
 ) -> Result<Observation, Box<dyn Error>> {
-    let (status, stdout, stderr) = run_buffered(server, mode, stdin, loader)?;
+    let (status, stdout, stderr) = run_buffered(server, mode, stdin, source)?;
     Ok(Observation {
         status,
         stdout,

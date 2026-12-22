@@ -1,0 +1,245 @@
+//! Bounded-process tests for the credential command runner.
+//!
+//! Each test starts a real `/bin/sh` child, so the behaviour under test is the
+//! process contract rather than a mock: a stalled child must be killed and
+//! reaped, a flooding child must stop at its cap, and a stalled reader must not
+//! deadlock the caller. The assertions bound the elapsed time generously; the
+//! runner's own deadline is the small value supplied to it.
+
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+use camino::Utf8Path;
+#[cfg(target_os = "linux")]
+use cleanup::{ProcessGuard, parse_pid, wait_for_process_exit};
+
+use super::{
+    CommandInvocation,
+    streams::{MAX_STDERR_BYTES, MAX_STDOUT_BYTES},
+};
+use crate::github_token_store::{CommandOutput, CommandRunner, StdoutCapture, SystemCommandRunner};
+
+/// Runs one shell script and returns its elapsed time and outcome.
+fn run_shell(
+    script: &str,
+    stdin: &[u8],
+    timeout: Duration,
+) -> (Duration, Result<CommandOutput, io::Error>) {
+    let started = Instant::now();
+    let outcome = SystemCommandRunner.run(CommandInvocation {
+        command: Utf8Path::new("/bin/sh"),
+        args: ["-c", script],
+        stdin,
+        timeout,
+    });
+    (started.elapsed(), outcome)
+}
+
+/// Returns a payload larger than a typical pipe buffer.
+fn large_payload() -> Vec<u8> { vec![b'x'; 1024 * 1024] }
+
+/// Asserts a deadline-terminated command was reaped with incomplete output.
+fn assert_timed_out_and_reaped(output: &CommandOutput) {
+    assert!(
+        output.timed_out,
+        "a command that outlives its deadline must report a timeout"
+    );
+    assert!(
+        output.reaped,
+        "a command killed at its deadline should be reaped within the allowance"
+    );
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Incomplete,
+        "a timed-out command must not report a complete capture"
+    );
+}
+
+/// Asserts a flooding command stopped at the output cap and was reaped.
+fn assert_overflow_capped(output: &CommandOutput) {
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Overflow,
+        "a flooding command must report the output cap"
+    );
+    assert!(
+        output.reaped,
+        "an overflowing command should be reaped within the allowance"
+    );
+    assert!(
+        output.stdout.len() <= MAX_STDOUT_BYTES,
+        "the kept output must respect the cap, kept {} bytes",
+        output.stdout.len()
+    );
+}
+
+/// Asserts a command exited successfully without timing out.
+fn assert_clean_exit(output: &CommandOutput) {
+    assert_eq!(
+        output.status_code,
+        Some(0),
+        "a clean command must report a successful exit code"
+    );
+    assert!(
+        !output.timed_out,
+        "a clean command must not report a timeout"
+    );
+}
+
+/// Asserts standard error kept exactly its capped leading prefix.
+fn assert_stderr_capped(output: &CommandOutput) {
+    assert_eq!(
+        output.stderr.len(),
+        MAX_STDERR_BYTES,
+        "standard error must retain exactly its capped prefix"
+    );
+    assert!(
+        output.stderr.iter().all(|byte| *byte == b'e'),
+        "the retained standard-error prefix must come from the stream start"
+    );
+}
+
+/// Asserts a command's bounded wait completed within `limit`.
+fn assert_within(elapsed: Duration, limit: Duration, outcome: &str) {
+    assert!(
+        elapsed < limit,
+        "{outcome} must finish within {limit:?}, took {elapsed:?}"
+    );
+}
+
+/// Runs `script` until its deadline and asserts bounded termination.
+fn assert_deadline_terminates(script: &str, timeout: Duration, outcome_label: &str) {
+    let (elapsed, outcome) = run_shell(script, b"", timeout);
+    let output = outcome.expect("the runner itself should not fail");
+    assert_timed_out_and_reaped(&output);
+    assert_within(elapsed, Duration::from_secs(3), outcome_label);
+}
+
+#[test]
+fn a_command_that_never_exits_is_killed_and_reaped() {
+    assert_deadline_terminates(
+        "sleep 30",
+        Duration::from_millis(150),
+        "a command killed at its deadline",
+    );
+}
+
+#[test]
+fn a_command_that_floods_standard_output_is_stopped_at_the_cap() {
+    let (elapsed, outcome) = run_shell(
+        "while true; do printf 'xxxxxxxxxxxxxxxx'; done",
+        b"",
+        Duration::from_secs(10),
+    );
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert_overflow_capped(&output);
+    assert_within(
+        elapsed,
+        Duration::from_secs(5),
+        "a command stopped at its output cap",
+    );
+}
+
+#[test]
+fn a_command_that_ignores_standard_input_cannot_deadlock() {
+    let payload = large_payload();
+    let (elapsed, outcome) = run_shell("sleep 0.2", &payload, Duration::from_secs(10));
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert!(
+        !output.timed_out,
+        "a child that exits without reading its input must not report a timeout"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "writing a large payload to an absent reader must not deadlock, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_large_payload_with_a_stalled_child_times_out() {
+    let payload = large_payload();
+    let (elapsed, outcome) = run_shell("sleep 30", &payload, Duration::from_millis(150));
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert!(
+        output.timed_out,
+        "a stalled child with a full pipe must hit the deadline"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the caller must regain control after the deadline, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn standard_error_is_capped_and_drained() {
+    let (elapsed, outcome) = run_shell(
+        "i=0; while [ $i -lt 20000 ]; do printf 'e' >&2; i=$((i+1)); done",
+        b"",
+        Duration::from_secs(10),
+    );
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert_clean_exit(&output);
+    assert_stderr_capped(&output);
+    assert_within(elapsed, Duration::from_secs(5), "draining a noisy stream");
+}
+
+#[test]
+fn a_successful_command_returns_its_captured_output() {
+    let (elapsed, outcome) = run_shell("cat", b"hello", Duration::from_secs(10));
+
+    let output = outcome.expect("the runner itself should not fail");
+    assert_clean_exit(&output);
+    assert_eq!(
+        output.stdout.as_slice(),
+        b"hello",
+        "standard output should round-trip unchanged"
+    );
+    assert_eq!(
+        output.stdout_capture,
+        StdoutCapture::Complete,
+        "a small response must complete its standard-output capture"
+    );
+    assert_within(elapsed, Duration::from_secs(5), "a fast command");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_timed_out_command_tree_releases_its_output_readers() {
+    // The shell waits for its child while both inherit the output pipe. Only
+    // killing the whole process group closes the pipe and releases the reader.
+    let script = "sleep 30 & child=$!; printf '%s\\n' \"$child\"; wait";
+    let (elapsed, outcome) = run_shell(script, b"", Duration::from_millis(150));
+
+    let output = outcome.expect("the runner itself should not fail");
+    let pid = parse_pid(&output.stdout).expect("the script must print its descendant pid");
+    let _guard = ProcessGuard::for_pid(pid);
+    assert_timed_out_and_reaped(&output);
+    assert_within(
+        elapsed,
+        Duration::from_secs(3),
+        "terminating the process group",
+    );
+    assert!(
+        wait_for_process_exit(pid, Duration::from_secs(1)),
+        "a timed-out process group must terminate its descendant"
+    );
+}
+
+#[test]
+fn output_drain_after_exit_reports_a_deadline_timeout() {
+    assert_deadline_terminates(
+        "sleep 0.2 & exit 0",
+        Duration::from_millis(50),
+        "a deadline-bounded output drain",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[path = "tests_cleanup.rs"]
+mod cleanup;

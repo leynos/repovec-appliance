@@ -1,0 +1,90 @@
+//! Rejection reporting: retire exactly the generation an authenticated
+//! rejection named, and ignore every other report.
+
+use repovec_core::github_oauth::lifecycle::{
+    CredentialGeneration,
+    CredentialStatus,
+    RejectionDecision,
+    StoredIdentity,
+    decide_rejection,
+};
+use thiserror::Error;
+
+use super::{
+    super::{
+        events,
+        session::{CommittedCredential, CredentialSession, LoadedCredential},
+        witness::{WitnessRegistry, WitnessRegistryError},
+    },
+    support::loaded_generation,
+};
+
+/// Failure to record a rejection report.
+#[derive(Debug, Error)]
+pub enum RejectionReportError<E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    /// The in-process witness registry could not be accessed safely.
+    #[error("the in-process witness registry is unusable")]
+    Witness(#[from] WitnessRegistryError),
+    /// The credential store failed while loading or retiring the record.
+    #[error("the GitHub credential could not be stored")]
+    Store(#[source] E),
+}
+
+/// Reports a rejection of the given generation under the session lease.
+///
+/// A rejection retires only the generation it names. A report of another
+/// generation, of an absent record, or of an already-retired record leaves the
+/// store unchanged. Returns whether the stored credential was retired.
+///
+/// # Errors
+///
+/// Returns the store failure when the retirement cannot be committed.
+pub fn report_rejection<St: CredentialSession>(
+    session: &St,
+    witnesses: &WitnessRegistry,
+    reported: CredentialGeneration,
+) -> Result<RejectionDecision, RejectionReportError<St::Error>> {
+    // The reporting process saw this generation rejected, so any witness it
+    // held for it is no longer evidence of acceptance.
+    witnesses.clear(reported)?;
+    let loaded = session.load().map_err(RejectionReportError::Store)?;
+    let stored = match &loaded {
+        LoadedCredential::Versioned {
+            status, metadata, ..
+        } => Some(StoredIdentity::new(*status, metadata.generation)),
+        LoadedCredential::Legacy(_) | LoadedCredential::Missing => None,
+    };
+    match decide_rejection(stored, reported) {
+        RejectionDecision::Retire => {
+            if let LoadedCredential::Versioned {
+                credential,
+                metadata,
+                ..
+            } = &loaded
+            {
+                session
+                    .commit(&CommittedCredential {
+                        status: CredentialStatus::NeedsDeviceFlow,
+                        credential: credential.clone(),
+                        metadata: metadata.clone(),
+                    })
+                    .map_err(RejectionReportError::Store)?;
+            }
+            events::token_rejected(reported);
+            Ok(RejectionDecision::Retire)
+        }
+        RejectionDecision::Superseded => {
+            events::token_rejection_stale(reported, loaded_generation(&loaded));
+            Ok(RejectionDecision::Superseded)
+        }
+        RejectionDecision::AlreadyRetired => Ok(RejectionDecision::AlreadyRetired),
+    }
+}
+
+/// Emits the unrecorded-rejection event when a report could not take the lease.
+pub fn rejection_unrecorded(reported: CredentialGeneration) {
+    events::token_rejection_unrecorded(reported);
+}

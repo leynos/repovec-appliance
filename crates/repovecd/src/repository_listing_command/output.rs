@@ -14,7 +14,7 @@ use repovec_core::repository_listing::{
     ResourceBudget,
 };
 
-use super::CredentialError;
+use super::{CredentialError, LifecycleCategory};
 use crate::github_repository_client::PrincipalKind;
 
 /// Writes one `owner/name` line per observation.
@@ -73,15 +73,48 @@ pub(super) fn write_output_failure(stderr: &mut dyn Write, failure: &io::Error) 
 }
 
 /// Returns the recovery step for a credential acquisition failure.
+///
+/// A user-store failure names its lifecycle category and the step that
+/// category calls for: a transient failure should be retried, a retired
+/// credential needs a fresh device flow, and a configuration failure needs the
+/// composition root checked.
 const fn credential_guidance(failure: &CredentialError) -> &'static str {
     match failure {
-        CredentialError::UserStore { .. } => concat!(
-            "complete the GitHub device flow to provision a user credential, ",
-            "then retry",
-        ),
+        CredentialError::UserStore { category, .. } => user_store_guidance(*category),
         CredentialError::StandardInput { .. } => concat!(
             "supply exactly one already-issued installation access token, ",
             "then end the input",
+        ),
+    }
+}
+
+/// Returns the operator step for one user-store lifecycle category.
+const fn user_store_guidance(category: LifecycleCategory) -> &'static str {
+    match category {
+        LifecycleCategory::Busy
+        | LifecycleCategory::Retryable
+        | LifecycleCategory::DeviceFlowOAuth => {
+            "the GitHub credential operation is temporarily unavailable; retry shortly"
+        }
+        LifecycleCategory::ReauthenticationRequired => {
+            "complete the GitHub device flow to provision a user credential, then retry"
+        }
+        LifecycleCategory::Storage => concat!(
+            "the stored GitHub credential could not be read or written; check ",
+            "/etc/repovec and retry",
+        ),
+        LifecycleCategory::Configuration => concat!(
+            "the GitHub credential operation is misconfigured; check ",
+            "REPOVEC_GITHUB_CLIENT_ID and the store path",
+        ),
+        LifecycleCategory::Cancelled => "the GitHub credential operation was cancelled; retry",
+        LifecycleCategory::BudgetExceeded => concat!(
+            "the GitHub credential operation exceeded its budget; retry, or check ",
+            "network connectivity to GitHub",
+        ),
+        LifecycleCategory::Policy | LifecycleCategory::Terminal => concat!(
+            "the GitHub credential cannot be used; complete the device flow to ",
+            "provision a fresh one",
         ),
     }
 }

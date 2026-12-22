@@ -5,7 +5,7 @@ use std::time::Duration;
 use repovec_core::github_oauth::TerminalDeviceFlowError;
 use tracing::{Span, info, info_span};
 
-use super::{CompletedDeviceFlow, DeviceFlowLoginRequest, DeviceFlowRunError};
+use super::{DeviceFlowLoginRequest, DeviceFlowRunError};
 
 /// Creates the span that groups one login attempt and its scope count.
 ///
@@ -29,9 +29,8 @@ pub(super) fn info_device_flow_started() {
 ///
 /// An OAuth error emits the failure metric with `failure_kind=oauth`; a
 /// successful result emits the completion metric.
-pub(super) fn info_device_flow_result<O, S>(
-    result: &Result<CompletedDeviceFlow, DeviceFlowRunError<O, S>>,
-) where
+pub(super) fn info_device_flow_result<O, S, T>(result: &Result<T, DeviceFlowRunError<O, S>>)
+where
     O: std::error::Error + Send + Sync + 'static,
     S: std::error::Error + Send + Sync + 'static,
 {
@@ -39,6 +38,9 @@ pub(super) fn info_device_flow_result<O, S>(
         Ok(_) => info!("metric.github_device_flow_completed_total"),
         Err(DeviceFlowRunError::OAuth(error)) => info_failure("oauth", error),
         Err(DeviceFlowRunError::Storage(error)) => info_failure("storage", error),
+        Err(DeviceFlowRunError::Clock(error)) => info_failure("clock", error),
+        Err(DeviceFlowRunError::Generation(error)) => info_failure("generation", error),
+        Err(DeviceFlowRunError::Aborted) => info!("metric.github_device_flow_aborted_total"),
         Err(DeviceFlowRunError::Terminal(_)) => {}
     }
 }
@@ -157,7 +159,8 @@ mod tests {
 
     #[test]
     fn oauth_failure_metric_is_emitted_as_an_event() {
-        let result = Err(DeviceFlowRunError::<FakeError, FakeError>::OAuth(FakeError));
+        let result: Result<(), DeviceFlowRunError<FakeError, FakeError>> =
+            Err(DeviceFlowRunError::OAuth(FakeError));
 
         let ((), logs) = capture_info_logs(|| info_device_flow_result(&result))
             .expect("capturing tracing logs should succeed");

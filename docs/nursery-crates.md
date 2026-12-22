@@ -195,9 +195,10 @@ to bytes requires `expose()` or `into_exposed()`. `CodecBackedSecretStore`
 returns only codec or repository error categories. Adapter messages and source
 chains cannot escape through `SecretStoreError`.
 
-The nightly test suite uses `trybuild` for field privacy and codec error
-bounds. Property tests exercise round trips and redaction with generated
-inputs. Review each compiler diagnostic when updating the pinned nightly.
+The nursery uses `rstest` for shared fixtures and named cases. The nightly test
+suite uses `trybuild` for field privacy and codec error bounds. Property tests
+exercise round trips and redaction with generated inputs. Review each compiler
+diagnostic when updating the pinned nightly.
 
 ### Secret repository contract
 

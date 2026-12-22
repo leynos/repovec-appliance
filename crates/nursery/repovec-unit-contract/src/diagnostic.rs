@@ -96,7 +96,11 @@ impl Diagnostic {
     /// let id = ArtefactId::new("demo.service");
     /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
     /// let span = SourceSpan::new(0, 4).expect("ordered offsets");
-    /// assert_eq!(finding.with_span(span).span(), Some(span));
+    /// assert_eq!(
+    ///     finding.with_span(span).span(),
+    ///     Some(span),
+    ///     "the finding retains its assigned span"
+    /// );
     /// ```
     #[must_use]
     pub const fn with_span(mut self, span: SourceSpan) -> Self {
@@ -139,7 +143,7 @@ impl Diagnostic {
     ///
     /// let id = ArtefactId::new("demo.service");
     /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
-    /// assert_eq!(finding.code(), "missing");
+    /// assert_eq!(finding.code(), "missing", "the rule code is stable");
     /// ```
     #[must_use]
     pub const fn code(&self) -> &'static str { self.code }
@@ -153,7 +157,11 @@ impl Diagnostic {
     ///
     /// let id = ArtefactId::new("demo.service");
     /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
-    /// assert_eq!(finding.severity(), Severity::Warning);
+    /// assert_eq!(
+    ///     finding.severity(),
+    ///     Severity::Warning,
+    ///     "the warning level is retained"
+    /// );
     /// ```
     #[must_use]
     pub const fn severity(&self) -> Severity { self.severity }
@@ -212,7 +220,11 @@ impl Diagnostic {
     ///
     /// let id = ArtefactId::new("demo.service");
     /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
-    /// assert_eq!(finding.artefact(), &id);
+    /// assert_eq!(
+    ///     finding.artefact(),
+    ///     &id,
+    ///     "the finding identifies its artefact"
+    /// );
     /// ```
     #[must_use]
     pub const fn artefact(&self) -> &ArtefactId { &self.artefact }
@@ -226,7 +238,7 @@ impl Diagnostic {
     ///
     /// let id = ArtefactId::new("demo.service");
     /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
-    /// assert_eq!(finding.span(), None);
+    /// assert_eq!(finding.span(), None, "no span is inferred");
     /// ```
     #[must_use]
     pub const fn span(&self) -> Option<SourceSpan> { self.span }
@@ -240,7 +252,11 @@ impl Diagnostic {
     ///
     /// let id = ArtefactId::new("demo.service");
     /// let finding = Diagnostic::new("missing", Severity::Warning, "no command", id.clone());
-    /// assert_eq!(finding.sensitivity(), Sensitivity::Public);
+    /// assert_eq!(
+    ///     finding.sensitivity(),
+    ///     Sensitivity::Public,
+    ///     "the message defaults to public"
+    /// );
     /// ```
     #[must_use]
     pub const fn sensitivity(&self) -> Sensitivity { self.sensitivity }

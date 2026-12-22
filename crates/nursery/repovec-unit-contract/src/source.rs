@@ -64,7 +64,7 @@ impl<'source> DirectiveValue<'source> {
     /// use repovec_unit_contract::*;
     ///
     /// let value = DirectiveValue::new(r#""two words""#, "two words");
-    /// assert_eq!(value.raw(), r#""two words""#);
+    /// assert_eq!(value.raw(), r#""two words""#, "raw text includes quotes");
     /// ```
     #[must_use]
     pub fn raw(&self) -> &str { &self.raw }
@@ -77,7 +77,7 @@ impl<'source> DirectiveValue<'source> {
     /// use repovec_unit_contract::*;
     ///
     /// let value = DirectiveValue::new(r#""two words""#, "two words");
-    /// assert_eq!(value.decoded(), "two words");
+    /// assert_eq!(value.decoded(), "two words", "decoding removes quotes");
     /// ```
     #[must_use]
     pub fn decoded(&self) -> &str { &self.decoded }
@@ -154,7 +154,7 @@ impl<'source> DirectiveOccurrence<'source> {
     ///     DirectiveValue::new(r#""two words""#, "two words"),
     ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
     /// );
-    /// assert_eq!(item.section(), "Unit");
+    /// assert_eq!(item.section(), "Unit", "the section is preserved");
     /// ```
     #[must_use]
     pub fn section(&self) -> &str { &self.section }
@@ -172,7 +172,11 @@ impl<'source> DirectiveOccurrence<'source> {
     ///     DirectiveValue::new(r#""two words""#, "two words"),
     ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
     /// );
-    /// assert_eq!(item.directive(), "Description");
+    /// assert_eq!(
+    ///     item.directive(),
+    ///     "Description",
+    ///     "the directive name is preserved"
+    /// );
     /// ```
     #[must_use]
     pub fn directive(&self) -> &str { &self.directive }
@@ -190,7 +194,11 @@ impl<'source> DirectiveOccurrence<'source> {
     ///     DirectiveValue::new(r#""two words""#, "two words"),
     ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
     /// );
-    /// assert_eq!(item.raw_value(), r#""two words""#);
+    /// assert_eq!(
+    ///     item.raw_value(),
+    ///     r#""two words""#,
+    ///     "raw text retains its quoting"
+    /// );
     /// ```
     #[must_use]
     pub fn raw_value(&self) -> &str { self.value.raw() }
@@ -208,7 +216,11 @@ impl<'source> DirectiveOccurrence<'source> {
     ///     DirectiveValue::new(r#""two words""#, "two words"),
     ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
     /// );
-    /// assert_eq!(item.decoded_value(), "two words");
+    /// assert_eq!(
+    ///     item.decoded_value(),
+    ///     "two words",
+    ///     "decoded text excludes quotes"
+    /// );
     /// ```
     #[must_use]
     pub fn decoded_value(&self) -> &str { self.value.decoded() }
@@ -226,7 +238,7 @@ impl<'source> DirectiveOccurrence<'source> {
     ///     DirectiveValue::new(r#""two words""#, "two words"),
     ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
     /// );
-    /// assert_eq!(item.span(), None);
+    /// assert_eq!(item.span(), None, "the item has no range by default");
     /// ```
     #[must_use]
     pub const fn span(&self) -> Option<SourceSpan> { self.source.span() }
@@ -244,7 +256,11 @@ impl<'source> DirectiveOccurrence<'source> {
     ///     DirectiveValue::new(r#""two words""#, "two words"),
     ///     OccurrenceSource::new(SourceOrigin::BaseUnit),
     /// );
-    /// assert_eq!(item.origin(), SourceOrigin::BaseUnit);
+    /// assert_eq!(
+    ///     item.origin(),
+    ///     SourceOrigin::BaseUnit,
+    ///     "the item comes from the base unit"
+    /// );
     /// ```
     #[must_use]
     pub const fn origin(&self) -> SourceOrigin { self.source.origin() }

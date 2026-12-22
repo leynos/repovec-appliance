@@ -1,6 +1,7 @@
 //! Unit and generated checks for validation ordering and diagnostic privacy.
 
 use proptest::prelude::*;
+use rstest::rstest;
 
 use super::{
     ArtefactId,
@@ -47,7 +48,7 @@ impl Rule for AlwaysFails {
     }
 }
 
-#[test]
+#[rstest]
 fn error_diagnostic_invalidates_report() {
     let artefact = ArtefactId::new("fixture.service");
     let report = validate(&artefact, &EmptyUnit, &[&AlwaysFails]);
@@ -63,7 +64,7 @@ fn error_diagnostic_invalidates_report() {
     );
 }
 
-#[test]
+#[rstest]
 fn occurrence_retains_raw_and_decoded_values() {
     let occurrence = DirectiveOccurrence::new(
         "Service",
@@ -84,7 +85,7 @@ fn occurrence_retains_raw_and_decoded_values() {
     );
 }
 
-#[test]
+#[rstest]
 fn directive_value_and_occurrence_debug_output_redact_sensitive_values() {
     let raw = "Environment=TOKEN=raw-private-value";
     let decoded = "TOKEN=decoded-private-value";
@@ -127,7 +128,7 @@ fn directive_value_and_occurrence_debug_output_redact_sensitive_values() {
     );
 }
 
-#[test]
+#[rstest]
 fn secret_diagnostic_redacts_every_public_output_view() {
     let diagnostic = Diagnostic::new(
         "nursery.secret",
@@ -215,16 +216,16 @@ proptest! {
         let rules: Vec<_> = levels.iter().enumerate().map(|(i, &level)| Emit(level, i)).collect();
         let refs: Vec<_> = rules.iter().map(|rule| rule as &dyn Rule).collect();
         let report = validate(&id, &EmptyUnit, &refs);
-        prop_assert_eq!(report.is_valid(), !levels.contains(&Severity::Error));
+        prop_assert_eq!(report.is_valid(), !levels.contains(&Severity::Error), "only errors invalidate the report");
         let messages: Vec<_> = report.into_diagnostics().into_iter()
             .map(|d| d.message().to_owned()).collect();
         let expected: Vec<_> = (0..levels.len())
             .flat_map(|i| [format!("{i}-first"), format!("{i}-second")]).collect();
-        prop_assert_eq!(messages, expected);
+        prop_assert_eq!(messages, expected, "rules emit findings in order");
     }
 }
 
-#[test]
+#[rstest]
 fn drop_in_location_reaches_the_finding() -> Result<(), &'static str> {
     let span = SourceSpan::new(4, 8).ok_or("ordered span rejected")?;
     let occurrence = DirectiveOccurrence::new(
@@ -233,15 +234,39 @@ fn drop_in_location_reaches_the_finding() -> Result<(), &'static str> {
         DirectiveValue::new("A=B", "A=B"),
         OccurrenceSource::new(SourceOrigin::DropIn).with_span(span),
     );
-    assert_eq!(occurrence.origin(), SourceOrigin::DropIn);
-    assert_eq!(occurrence.span(), Some(span));
+    assert_eq!(
+        occurrence.origin(),
+        SourceOrigin::DropIn,
+        "the occurrence retains its drop-in origin"
+    );
+    assert_eq!(
+        occurrence.span(),
+        Some(span),
+        "the occurrence retains its range"
+    );
     let id = ArtefactId::new("override.conf");
     let finding = Diagnostic::new("env", Severity::Warning, "check environment", id.clone())
         .with_span(span)
         .secret();
-    assert_eq!(finding.span(), occurrence.span());
-    assert_eq!(finding.artefact(), &id);
-    assert_eq!(finding.code(), "env");
-    assert_eq!(finding.sensitivity(), super::Sensitivity::Secret);
+    assert_eq!(
+        finding.span(),
+        occurrence.span(),
+        "the finding points to the occurrence"
+    );
+    assert_eq!(
+        finding.artefact(),
+        &id,
+        "the finding identifies its artefact"
+    );
+    assert_eq!(
+        finding.code(),
+        "env",
+        "the code identifies the environment rule"
+    );
+    assert_eq!(
+        finding.sensitivity(),
+        super::Sensitivity::Secret,
+        "environment values require redaction"
+    );
     Ok(())
 }

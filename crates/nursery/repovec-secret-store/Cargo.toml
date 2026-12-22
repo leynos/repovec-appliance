@@ -9,6 +9,7 @@ description = "Nursery interfaces for protected, durable secret persistence"
 
 [dev-dependencies]
 proptest.workspace = true
+rstest.workspace = true
 trybuild.workspace = true
 
 [lints]

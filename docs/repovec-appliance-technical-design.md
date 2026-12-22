@@ -732,7 +732,9 @@ unit needs additional drop-ins.
 Key service properties:
 
 - indexers run as the unprivileged `repovec` account with fixed HOME;
-- `sysusers.d` is the sole account-creation mechanism;
+- after migration, `sysusers.d` will be the sole account-creation mechanism. The
+  Qdrant API-key helper currently invokes `useradd --system` when the account
+  is absent. Roadmap item `1.4.8` removes that fallback;
 - shared package paths use `tmpfiles.d`, while service-owned state and
   configuration use `StateDirectory=` and `ConfigurationDirectory=` when their
   lifetime and ownership semantics fit;
@@ -762,16 +764,18 @@ Security controls:
   external access.
 - In appliance mode, Qdrant binds to `127.0.0.1` only and is never exposed
   publicly; callers are local processes only.
-- The sysusers asset `packaging/sysusers.d/repovec.conf` is the sole
-  account-creation mechanism for the minimal `repovec` system user. The
+- After migration, `packaging/sysusers.d/repovec.conf` will be the
+  sole account-creation mechanism for the minimal `repovec` system user. The
   provisioning helper must fail clearly when that packaging prerequisite is
-  absent; it must not invoke `useradd`.
+  absent and must not invoke `useradd`. The current helper still invokes
+  `useradd --system` when the account is absent. Roadmap item `1.4.8` removes
+  that fallback.
 - Shared directory creation and ownership move to a packaged `tmpfiles.d`
   definition, with service directory directives used where appropriate.
 - A one-shot systemd unit, `repovec-qdrant-api-key.service`, provisions the
   local API-key material before `qdrant.service` starts. It generates
   `/etc/repovec/qdrant-api-key` only when that file is absent and relies on the
-  declarative packaging layer for account and directory prerequisites.
+  declarative packaging layer for directory prerequisites.
 - `/etc/repovec/qdrant-api-key` stores the raw key, not an environment-file
   assignment. The file is owned by `repovec:repovec` with mode `0400`, so the
   appliance service user can read it while other unprivileged users cannot.

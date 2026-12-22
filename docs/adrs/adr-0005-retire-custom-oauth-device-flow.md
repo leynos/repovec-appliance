@@ -71,7 +71,13 @@ The replacement adapter will:
 - map library errors into a small repovec application error taxonomy;
 - present the verification URI and user code through the existing presentation
   port;
-- retain repovec-owned tracing, metrics, and encrypted token persistence; and
+- retain repovec-owned tracing, metrics, and encrypted token persistence;
+- count each token endpoint error with code `slow_down` once in
+  `metric.github_device_flow_slow_down_total`. A wrapper around the HTTP client
+  supplied to `oauth2` observes only the error code and forwards the response
+  unchanged. It neither logs response bodies nor controls retries. Sleep
+  intervals cannot distinguish this error from transport backoff. The library
+  retains sole ownership of the polling loop; and
 - preserve deterministic tests through the narrowest clock or sleeper adapter
   supported by the library.
 
@@ -111,7 +117,9 @@ Non-goals:
 2. Build a new adapter around `oauth2` and `oauth2-test-server` without changing
    the public operator workflow.
 3. Run the old and new implementations against the same deterministic scenario
-   table and reconcile intentional differences.
+   table and reconcile intentional differences. Require two `slow_down`
+   responses to increment the counter twice and transport backoff to leave it
+   unchanged before switching adapters.
 4. Switch production composition to the upstream-backed adapter.
 5. Delete the duplicate wire and polling implementation, then update the design
    document and migration notes.

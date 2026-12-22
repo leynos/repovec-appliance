@@ -9,6 +9,7 @@ description = "Nursery interfaces for parser-neutral unit contract validation"
 
 [dev-dependencies]
 proptest.workspace = true
+rstest.workspace = true
 
 [lints]
 workspace = true

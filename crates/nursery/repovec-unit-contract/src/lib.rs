@@ -9,34 +9,74 @@
 //! ```
 //! use repovec_unit_contract::*;
 //! let id = ArtefactId::new("demo.service");
-//! assert_eq!(id.as_str(), "demo.service");
+//! assert_eq!(
+//!     id.as_str(),
+//!     "demo.service",
+//!     "the service identifier is preserved"
+//! );
 //! let span = SourceSpan::new(0, 7).expect("ordered span");
 //! let source = OccurrenceSource::new(SourceOrigin::DropIn).with_span(span);
-//! assert_eq!(source.origin(), SourceOrigin::DropIn);
-//! assert_eq!(source.span(), Some(span));
+//! assert_eq!(
+//!     source.origin(),
+//!     SourceOrigin::DropIn,
+//!     "the source identifies a drop-in"
+//! );
+//! assert_eq!(source.span(), Some(span), "the source retains the span");
 //! let item = DirectiveOccurrence::new(
 //!     "Service",
 //!     "ExecStart",
 //!     DirectiveValue::new("/bin/sh", "/bin/sh"),
 //!     source,
 //! );
-//! assert_eq!(item.section(), "Service");
-//! assert_eq!(item.directive(), "ExecStart");
-//! assert_eq!(item.span(), Some(span));
-//! assert_eq!(item.origin(), SourceOrigin::DropIn);
+//! assert_eq!(item.section(), "Service", "the command belongs to Service");
+//! assert_eq!(
+//!     item.directive(),
+//!     "ExecStart",
+//!     "the directive names the command"
+//! );
+//! assert_eq!(item.span(), Some(span), "the item retains the source range");
+//! assert_eq!(
+//!     item.origin(),
+//!     SourceOrigin::DropIn,
+//!     "the item inherits the drop-in origin"
+//! );
 //! let mut report = ValidationReport::new();
 //! let finding =
 //!     Diagnostic::new("command", Severity::Warning, "check command", id.clone()).with_span(span);
 //! report.emit(finding);
-//! assert!(report.is_valid());
-//! assert_eq!(report.diagnostics().len(), 1);
+//! assert!(report.is_valid(), "warnings allow validation to succeed");
+//! assert_eq!(report.diagnostics().len(), 1, "the rule emits one warning");
 //! let findings = report.into_diagnostics();
-//! assert_eq!(findings[0].code(), "command");
-//! assert_eq!(findings[0].severity(), Severity::Warning);
-//! assert_eq!(findings[0].artefact(), &id);
-//! assert_eq!(findings[0].span(), item.span());
-//! assert_eq!(findings[0].sensitivity(), Sensitivity::Public);
-//! assert_eq!(findings[0].message(), "check command");
+//! assert_eq!(
+//!     findings[0].code(),
+//!     "command",
+//!     "the code identifies the command rule"
+//! );
+//! assert_eq!(
+//!     findings[0].severity(),
+//!     Severity::Warning,
+//!     "the rule emits a warning"
+//! );
+//! assert_eq!(
+//!     findings[0].artefact(),
+//!     &id,
+//!     "the finding identifies the service"
+//! );
+//! assert_eq!(
+//!     findings[0].span(),
+//!     item.span(),
+//!     "the warning points to the command"
+//! );
+//! assert_eq!(
+//!     findings[0].sensitivity(),
+//!     Sensitivity::Public,
+//!     "the warning contains public text"
+//! );
+//! assert_eq!(
+//!     findings[0].message(),
+//!     "check command",
+//!     "public text remains readable"
+//! );
 //! ```
 
 mod diagnostic;
@@ -63,7 +103,7 @@ pub trait DiagnosticSink {
     ///     "no command",
     ///     ArtefactId::new("demo"),
     /// ));
-    /// assert!(!report.is_valid());
+    /// assert!(!report.is_valid(), "an error invalidates the report");
     /// ```
     fn emit(&mut self, diagnostic: Diagnostic);
 }
@@ -140,7 +180,10 @@ impl ValidationReport {
     /// ```
     /// use repovec_unit_contract::*;
     ///
-    /// assert!(ValidationReport::new().is_valid());
+    /// assert!(
+    ///     ValidationReport::new().is_valid(),
+    ///     "an empty report has no errors"
+    /// );
     /// ```
     #[must_use]
     pub const fn new() -> Self {
@@ -163,7 +206,11 @@ impl ValidationReport {
     ///     "no command",
     ///     ArtefactId::new("demo"),
     /// ));
-    /// assert_eq!(report.diagnostics()[0].code(), "missing");
+    /// assert_eq!(
+    ///     report.diagnostics()[0].code(),
+    ///     "missing",
+    ///     "the report retains the rule code"
+    /// );
     /// ```
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] { &self.diagnostics }
@@ -183,7 +230,7 @@ impl ValidationReport {
     ///     ArtefactId::new("demo"),
     /// ));
     /// let findings = report.into_diagnostics();
-    /// assert_eq!(findings.len(), 1);
+    /// assert_eq!(findings.len(), 1, "the sink collects one finding");
     /// ```
     #[must_use]
     pub fn into_diagnostics(self) -> Vec<Diagnostic> { self.diagnostics }
@@ -202,7 +249,7 @@ impl ValidationReport {
     ///     "no command",
     ///     ArtefactId::new("demo"),
     /// ));
-    /// assert!(!report.is_valid());
+    /// assert!(!report.is_valid(), "errors prevent validation");
     /// ```
     #[must_use]
     pub fn is_valid(&self) -> bool {

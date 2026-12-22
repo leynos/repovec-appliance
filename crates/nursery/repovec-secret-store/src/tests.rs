@@ -4,6 +4,8 @@ use std::{cell::RefCell, error::Error, fmt, rc::Rc};
 
 mod properties;
 
+use rstest::{fixture, rstest};
+
 use super::{
     CodecBackedSecretStore,
     ProtectedSecret,
@@ -132,7 +134,10 @@ impl SecretRepository for TestRepository {
     }
 }
 
-fn store(failures: Failures) -> (CodecBackedSecretStore<TestCodec, TestRepository>, Events) {
+type TestStore = (CodecBackedSecretStore<TestCodec, TestRepository>, Events);
+
+#[fixture]
+fn store(#[default(Failures::default())] failures: Failures) -> TestStore {
     let events: Events = Rc::default();
     let codec = TestCodec {
         names: RefCell::default(),
@@ -149,14 +154,26 @@ fn store(failures: Failures) -> (CodecBackedSecretStore<TestCodec, TestRepositor
     (CodecBackedSecretStore::new(codec, repository), events)
 }
 
-fn name() -> SecretName { SecretName::new("oauth-token") }
+#[fixture]
+fn name() -> SecretName {
+    const TOKEN_NAME: &str = "oauth-token";
+    SecretName::new(TOKEN_NAME)
+}
 
-fn plaintext() -> SecretBytes { SecretBytes::new(b"example secret bytes".to_vec()) }
+#[fixture]
+fn plaintext() -> SecretBytes {
+    const PAYLOAD: &[u8] = b"example secret bytes";
+    SecretBytes::new(PAYLOAD.to_vec())
+}
 
-#[test]
-fn store_protects_before_replacing_the_repository_value() {
-    let (store, events) = store(Failures::default());
-    let result = store.store(&name(), &plaintext(), ProtectionPolicy::HostAndTpm2);
+#[rstest]
+fn store_protects_before_replacing_the_repository_value(
+    store: TestStore,
+    name: SecretName,
+    plaintext: SecretBytes,
+) {
+    let (store, events) = store;
+    let result = store.store(&name, &plaintext, ProtectionPolicy::HostAndTpm2);
 
     assert!(
         result.is_ok(),
@@ -169,10 +186,10 @@ fn store_protects_before_replacing_the_repository_value() {
     );
 }
 
-#[test]
-fn absent_repository_value_is_returned_without_unprotecting() {
-    let (store, events) = store(Failures::default());
-    let result = store.load(&name());
+#[rstest]
+fn absent_repository_value_is_returned_without_unprotecting(store: TestStore, name: SecretName) {
+    let (store, events) = store;
+    let result = store.load(&name);
 
     assert!(
         matches!(result, Ok(None)),
@@ -185,15 +202,15 @@ fn absent_repository_value_is_returned_without_unprotecting() {
     );
 }
 
-#[test]
-fn loading_a_value_reads_it_before_unprotecting() {
-    let (store, events) = store(Failures::default());
+#[rstest]
+fn loading_a_value_reads_it_before_unprotecting(store: TestStore, name: SecretName) {
+    let (store, events) = store;
     store
         .repository()
         .value
         .replace(Some(ProtectedSecret::new(b"protected:example".to_vec())));
 
-    let result = store.load(&name());
+    let result = store.load(&name);
 
     assert_eq!(
         *events.borrow(),
@@ -206,16 +223,16 @@ fn loading_a_value_reads_it_before_unprotecting() {
     );
 }
 
-#[test]
-fn removing_a_value_makes_a_later_load_report_absence() {
-    let (store, events) = store(Failures::default());
+#[rstest]
+fn removing_a_value_makes_a_later_load_report_absence(store: TestStore, name: SecretName) {
+    let (store, events) = store;
     store
         .repository()
         .value
         .replace(Some(ProtectedSecret::new(b"protected:example".to_vec())));
 
-    let removed = store.remove(&name());
-    let loaded = store.load(&name());
+    let removed = store.remove(&name);
+    let loaded = store.load(&name);
 
     assert!(
         removed.is_ok(),
@@ -232,14 +249,14 @@ fn removing_a_value_makes_a_later_load_report_absence() {
     );
 }
 
-#[test]
-fn codec_protect_failure_prevents_repository_replacement() {
+#[rstest]
+fn codec_protect_failure_prevents_repository_replacement(name: SecretName, plaintext: SecretBytes) {
     let (store, events) = store(Failures {
         protect: true,
         ..Failures::default()
     });
 
-    let result = store.store(&name(), &plaintext(), ProtectionPolicy::BackendDefault);
+    let result = store.store(&name, &plaintext, ProtectionPolicy::BackendDefault);
 
     assert!(
         matches!(result, Err(SecretStoreError::Codec)),
@@ -252,8 +269,11 @@ fn codec_protect_failure_prevents_repository_replacement() {
     );
 }
 
-#[test]
-fn unavailable_repository_stops_each_operation_at_the_storage_boundary() {
+#[rstest]
+fn unavailable_repository_stops_each_operation_at_the_storage_boundary(
+    name: SecretName,
+    plaintext: SecretBytes,
+) {
     let (store, events) = store(Failures {
         replace: true,
         load: true,
@@ -263,8 +283,9 @@ fn unavailable_repository_stops_each_operation_at_the_storage_boundary() {
     let failure = SecretStoreError::Repository;
 
     assert_eq!(
-        store.store(&name(), &plaintext(), ProtectionPolicy::Host),
-        Err(failure)
+        store.store(&name, &plaintext, ProtectionPolicy::Host),
+        Err(failure),
+        "failed replacement must return SecretStoreError::Repository"
     );
     assert_eq!(
         events.take(),
@@ -272,14 +293,22 @@ fn unavailable_repository_stops_each_operation_at_the_storage_boundary() {
         "only protected bytes reach storage"
     );
 
-    assert_eq!(store.load(&name()), Err(failure));
+    assert_eq!(
+        store.load(&name),
+        Err(failure),
+        "failed load must return SecretStoreError::Repository"
+    );
     assert_eq!(
         events.take(),
         ["load"],
         "a failed read must not invoke the codec"
     );
 
-    assert_eq!(store.remove(&name()), Err(failure));
+    assert_eq!(
+        store.remove(&name),
+        Err(failure),
+        "failed removal must return SecretStoreError::Repository"
+    );
     assert_eq!(
         events.take(),
         ["remove"],
@@ -287,8 +316,8 @@ fn unavailable_repository_stops_each_operation_at_the_storage_boundary() {
     );
 }
 
-#[test]
-fn codec_unprotect_failure_maps_to_codec_category() {
+#[rstest]
+fn codec_unprotect_failure_maps_to_codec_category(name: SecretName) {
     let (store, events) = store(Failures {
         unprotect: true,
         ..Failures::default()
@@ -298,7 +327,7 @@ fn codec_unprotect_failure_maps_to_codec_category() {
         .value
         .replace(Some(ProtectedSecret::new(b"protected:value".to_vec())));
 
-    let result = store.load(&name());
+    let result = store.load(&name);
 
     assert!(
         matches!(result, Err(SecretStoreError::Codec)),
@@ -311,7 +340,7 @@ fn codec_unprotect_failure_maps_to_codec_category() {
     );
 }
 
-#[test]
+#[rstest]
 fn store_errors_redact_adapter_details_from_all_standard_error_surfaces() {
     for (error, safe_message) in [
         (SecretStoreError::Codec, "secret codec failed"),
@@ -338,9 +367,9 @@ fn store_errors_redact_adapter_details_from_all_standard_error_surfaces() {
     }
 }
 
-#[test]
-fn composed_store_debug_does_not_format_adapter_internals() {
-    let (store, _) = store(Failures::default());
+#[rstest]
+fn composed_store_debug_does_not_format_adapter_internals(store: TestStore) {
+    let (store, _) = store;
 
     let debug = format!("{store:?}");
 

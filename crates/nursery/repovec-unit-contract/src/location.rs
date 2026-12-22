@@ -13,7 +13,7 @@ impl ArtefactId {
     /// use repovec_unit_contract::*;
     ///
     /// let id = ArtefactId::new("web.service");
-    /// assert_eq!(id.as_str(), "web.service");
+    /// assert_eq!(id.as_str(), "web.service", "the service name is preserved");
     /// ```
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self { Self(value.into()) }
@@ -25,7 +25,11 @@ impl ArtefactId {
     /// ```
     /// use repovec_unit_contract::*;
     ///
-    /// assert_eq!(ArtefactId::new("demo.container").as_str(), "demo.container");
+    /// assert_eq!(
+    ///     ArtefactId::new("demo.container").as_str(),
+    ///     "demo.container",
+    ///     "the container name is preserved"
+    /// );
     /// ```
     #[must_use]
     pub fn as_str(&self) -> &str { &self.0 }
@@ -68,7 +72,10 @@ impl SourceSpan {
     /// ```
     /// use repovec_unit_contract::*;
     ///
-    /// assert!(SourceSpan::new(8, 3).is_none());
+    /// assert!(
+    ///     SourceSpan::new(8, 3).is_none(),
+    ///     "reversed offsets are rejected"
+    /// );
     /// ```
     #[must_use]
     pub const fn new(start: usize, end: usize) -> Option<Self> {
@@ -87,7 +94,7 @@ impl SourceSpan {
     /// use repovec_unit_contract::*;
     ///
     /// let span = SourceSpan::new(2, 5).expect("ordered offsets");
-    /// assert_eq!(span.start(), 2);
+    /// assert_eq!(span.start(), 2, "the start offset is inclusive");
     /// ```
     #[must_use]
     pub const fn start(self) -> usize { self.start }
@@ -100,7 +107,7 @@ impl SourceSpan {
     /// use repovec_unit_contract::*;
     ///
     /// let span = SourceSpan::new(2, 5).expect("ordered offsets");
-    /// assert_eq!(span.end(), 5);
+    /// assert_eq!(span.end(), 5, "the end offset is exclusive");
     /// ```
     #[must_use]
     pub const fn end(self) -> usize { self.end }
@@ -113,7 +120,7 @@ impl SourceSpan {
     /// use repovec_unit_contract::*;
     ///
     /// let span = SourceSpan::new(2, 5).expect("ordered offsets");
-    /// assert_eq!(span.len(), 3);
+    /// assert_eq!(span.len(), 3, "length counts covered bytes");
     /// ```
     #[must_use]
     pub const fn len(self) -> usize { self.end - self.start }
@@ -125,7 +132,10 @@ impl SourceSpan {
     /// ```
     /// use repovec_unit_contract::*;
     ///
-    /// assert!(SourceSpan::new(2, 2).expect("empty range").is_empty());
+    /// assert!(
+    ///     SourceSpan::new(2, 2).expect("empty range").is_empty(),
+    ///     "equal offsets form an empty range"
+    /// );
     /// ```
     #[must_use]
     pub const fn is_empty(self) -> bool { self.start == self.end }
@@ -160,7 +170,11 @@ impl OccurrenceSource {
     /// use repovec_unit_contract::*;
     ///
     /// let source = OccurrenceSource::new(SourceOrigin::DropIn);
-    /// assert_eq!(source.origin(), SourceOrigin::DropIn);
+    /// assert_eq!(
+    ///     source.origin(),
+    ///     SourceOrigin::DropIn,
+    ///     "the source identifies a drop-in"
+    /// );
     /// ```
     #[must_use]
     pub const fn new(origin: SourceOrigin) -> Self { Self { span: None, origin } }
@@ -174,7 +188,11 @@ impl OccurrenceSource {
     ///
     /// let source = OccurrenceSource::new(SourceOrigin::DropIn);
     /// let span = SourceSpan::new(1, 4).expect("ordered offsets");
-    /// assert_eq!(source.with_span(span).span(), Some(span));
+    /// assert_eq!(
+    ///     source.with_span(span).span(),
+    ///     Some(span),
+    ///     "the assigned span is preserved"
+    /// );
     /// ```
     #[must_use]
     pub const fn with_span(mut self, span: SourceSpan) -> Self {
@@ -190,7 +208,7 @@ impl OccurrenceSource {
     /// use repovec_unit_contract::*;
     ///
     /// let source = OccurrenceSource::new(SourceOrigin::DropIn);
-    /// assert_eq!(source.span(), None);
+    /// assert_eq!(source.span(), None, "new sources have no range");
     /// ```
     #[must_use]
     pub const fn span(self) -> Option<SourceSpan> { self.span }
@@ -203,7 +221,11 @@ impl OccurrenceSource {
     /// use repovec_unit_contract::*;
     ///
     /// let base = OccurrenceSource::new(SourceOrigin::BaseUnit);
-    /// assert_eq!(base.origin(), SourceOrigin::BaseUnit);
+    /// assert_eq!(
+    ///     base.origin(),
+    ///     SourceOrigin::BaseUnit,
+    ///     "the base unit is distinguished from a drop-in"
+    /// );
     /// ```
     #[must_use]
     pub const fn origin(self) -> SourceOrigin { self.origin }

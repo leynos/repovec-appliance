@@ -2,6 +2,7 @@
 
 use proptest::prelude::*;
 use repovec_unit_contract::{ArtefactId, Diagnostic, Severity};
+use rstest::{fixture, rstest};
 
 use super::{
     GeneratedUnit,
@@ -15,7 +16,11 @@ use super::{
     VerificationReport,
 };
 
-fn evidence(stage: ProbeStage, status_code: Option<i32>) -> ToolEvidence {
+#[fixture]
+fn evidence(
+    #[default(ProbeStage::QuadletGeneration)] stage: ProbeStage,
+    #[default(Some(0))] status_code: Option<i32>,
+) -> ToolEvidence {
     ToolEvidence::new(
         ProbeInvocation::new(stage, "probe-tool", Vec::new(), Some(String::from("1.0"))),
         ProbeOutput::new(
@@ -26,7 +31,8 @@ fn evidence(stage: ProbeStage, status_code: Option<i32>) -> ToolEvidence {
     )
 }
 
-fn diagnostic(severity: Severity) -> Diagnostic {
+#[fixture]
+fn diagnostic(#[default(Severity::Note)] severity: Severity) -> Diagnostic {
     Diagnostic::new(
         "probe-test",
         severity,
@@ -35,72 +41,48 @@ fn diagnostic(severity: Severity) -> Diagnostic {
     )
 }
 
-#[test]
-fn report_validity_tracks_exit_status_and_diagnostic_severity() {
-    for severity in [Severity::Note, Severity::Warning] {
-        let report = GenerationReport::new(
-            vec![GeneratedUnit::new("demo.service", "[Service]")],
-            evidence(ProbeStage::QuadletGeneration, Some(0)),
-            vec![diagnostic(severity)],
-        );
-        assert!(
-            report.is_valid(),
-            "successful generation with {severity:?} diagnostics remains valid"
-        );
-
-        let report = VerificationReport::new(
-            evidence(ProbeStage::SystemdVerification, Some(0)),
-            vec![diagnostic(severity)],
-        );
-        assert!(
-            report.is_valid(),
-            "successful verification with {severity:?} diagnostics remains valid"
-        );
-    }
-
-    let generation_error = GenerationReport::new(
-        Vec::new(),
-        evidence(ProbeStage::QuadletGeneration, Some(0)),
-        vec![diagnostic(Severity::Error)],
+#[rstest]
+#[case::note(Some(0), Some(Severity::Note), true)]
+#[case::warning(Some(0), Some(Severity::Warning), true)]
+#[case::error(Some(0), Some(Severity::Error), false)]
+#[case::failure(Some(1), None, false)]
+#[case::interrupted(None, None, false)]
+fn report_validity_tracks_exit_status_and_diagnostic_severity(
+    #[case] status: Option<i32>,
+    #[case] severity: Option<Severity>,
+    #[case] expected: bool,
+) {
+    let findings: Vec<_> = severity.into_iter().map(diagnostic).collect();
+    let generation = GenerationReport::new(
+        vec![GeneratedUnit::new("demo.service", "[Service]")],
+        evidence(ProbeStage::QuadletGeneration, status),
+        findings.clone(),
     );
-    assert!(
-        !generation_error.is_valid(),
-        "an error diagnostic invalidates generation"
+    let verification =
+        VerificationReport::new(evidence(ProbeStage::SystemdVerification, status), findings);
+    assert_eq!(
+        generation.is_valid(),
+        expected,
+        "generation must respect status and severity"
     );
-
-    let verification_error = VerificationReport::new(
-        evidence(ProbeStage::SystemdVerification, Some(0)),
-        vec![diagnostic(Severity::Error)],
+    assert_eq!(
+        verification.is_valid(),
+        expected,
+        "verification must respect status and severity"
     );
-    assert!(
-        !verification_error.is_valid(),
-        "an error diagnostic invalidates verification"
-    );
-
-    for status_code in [Some(1), None] {
-        let generation_failure = GenerationReport::new(
-            Vec::new(),
-            evidence(ProbeStage::QuadletGeneration, status_code),
-            Vec::new(),
-        );
-        assert!(
-            !generation_failure.is_valid(),
-            "generation status {status_code:?} invalidates a report without diagnostics"
-        );
-
-        let verification_failure = VerificationReport::new(
-            evidence(ProbeStage::SystemdVerification, status_code),
-            Vec::new(),
-        );
-        assert!(
-            !verification_failure.is_valid(),
-            "verification status {status_code:?} invalidates a report without diagnostics"
-        );
-    }
 }
 
-#[test]
-fn reports_expose_their_units_evidence_and_diagnostics() {
+#[rstest]
+fn reports_expose_their_units_evidence_and_diagnostics(
+    #[from(evidence)] generation: ToolEvidence,
+    #[from(diagnostic)] note: Diagnostic,
+    #[from(evidence)]
+    #[with(ProbeStage::SystemdVerification)]
+    verification: ToolEvidence,
+    #[from(diagnostic)]
+    #[with(Severity::Warning)]
+    warning: Diagnostic,
+) {
     let unit = GeneratedUnit::new("demo.service", "[Service]");
     assert_eq!(
         unit.name(),
@@ -112,11 +94,7 @@ fn reports_expose_their_units_evidence_and_diagnostics() {
         "[Service]",
         "generated unit content is explicitly accessible"
     );
-    let report = GenerationReport::new(
-        vec![unit.clone()],
-        evidence(ProbeStage::QuadletGeneration, Some(0)),
-        vec![diagnostic(Severity::Note)],
-    );
+    let report = GenerationReport::new(vec![unit.clone()], generation, vec![note]);
     assert_eq!(
         report.units(),
         &[unit],
@@ -129,10 +107,7 @@ fn reports_expose_their_units_evidence_and_diagnostics() {
     );
     assert_eq!(report.diagnostics().len(), 1, "report retains diagnostics");
 
-    let report = VerificationReport::new(
-        evidence(ProbeStage::SystemdVerification, Some(0)),
-        vec![diagnostic(Severity::Warning)],
-    );
+    let report = VerificationReport::new(verification, vec![warning]);
     assert_eq!(
         report.evidence().stage(),
         ProbeStage::SystemdVerification,
@@ -141,7 +116,7 @@ fn reports_expose_their_units_evidence_and_diagnostics() {
     assert_eq!(report.diagnostics().len(), 1, "report retains diagnostics");
 }
 
-#[test]
+#[rstest]
 fn invocation_evidence_exposes_metadata_and_status() {
     let invocation = ProbeInvocation::new(
         ProbeStage::QuadletGeneration,
@@ -209,7 +184,7 @@ fn invocation_evidence_exposes_metadata_and_status() {
     );
 }
 
-#[test]
+#[rstest]
 fn typed_sources_preserve_identity_and_explicit_content_access() {
     let id = ArtefactId::new("demo.container");
     let quadlet = QuadletSource::new(&id, "[Container]");
@@ -257,9 +232,10 @@ proptest! {
     }
 }
 
-#[test]
-fn output_debug_redacts_raw_tool_buffers() {
-    let evidence = evidence(ProbeStage::SystemdVerification, Some(1));
+#[rstest]
+fn output_debug_redacts_raw_tool_buffers(
+    #[with(ProbeStage::SystemdVerification, Some(1))] evidence: ToolEvidence,
+) {
     let formatted = format!("{evidence:?}");
     assert!(
         !formatted.contains("stdout secret"),

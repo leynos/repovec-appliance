@@ -2592,9 +2592,6 @@ dependencies = [
 [[package]]
 name = "repovec-tui"
 version = "0.1.0"
-dependencies = [
- "repovec-core",
-]
 
 [[package]]
 name = "repovecd"
@@ -2630,9 +2627,6 @@ dependencies = [
 [[package]]
 name = "repovectl"
 version = "0.1.0"
-dependencies = [
- "repovec-core",
-]
 
 [[package]]
 name = "reqwest"

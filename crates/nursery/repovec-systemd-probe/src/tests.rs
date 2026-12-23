@@ -250,6 +250,14 @@ fn output_debug_redacts_raw_tool_buffers(
         !formatted.contains("stderr secret"),
         "tool standard error is absent from Debug output"
     );
+    assert!(
+        !formatted.contains(&format!("{:?}", evidence.expose_stdout())),
+        "Debug must omit the numeric byte list for standard output"
+    );
+    assert!(
+        !formatted.contains(&format!("{:?}", evidence.expose_stderr())),
+        "Debug must omit the numeric byte list for standard error"
+    );
 }
 
 proptest! {

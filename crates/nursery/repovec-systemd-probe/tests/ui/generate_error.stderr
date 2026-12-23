@@ -1,39 +1,39 @@
-error[E0277]: `Rc<()>` cannot be shared between threads safely
- --> tests/ui/generate_error.rs:8:18
-  |
-8 |     type Error = std::sync::PoisonError<std::rc::Rc<()>>;
-  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<()>` cannot be shared between threads safely
-  |
-  = help: within `PoisonError<Rc<()>>`, the trait `Sync` is not implemented for `Rc<()>`
-note: required because it appears within the type `PoisonError<Rc<()>>`
- --> $RUST/std/src/sync/poison.rs
-  |
-  | pub struct PoisonError<T> {
-  |            ^^^^^^^^^^^
+error[E0277]: `Rc<str>` cannot be shared between threads safely
+  --> tests/ui/generate_error.rs:10:18
+   |
+10 |     type Error = support::LocalError;
+   |                  ^^^^^^^^^^^^^^^^^^^ `Rc<str>` cannot be shared between threads safely
+   |
+   = help: within `LocalError`, the trait `Sync` is not implemented for `Rc<str>`
+note: required because it appears within the type `LocalError`
+  --> tests/ui/support/mod.rs
+   |
+   | pub struct LocalError(Rc<str>);
+   |                       ^^^^^^^ required by this field
 note: required by a bound in `repovec_systemd_probe::QuadletGenerator::Error`
- --> src/lib.rs
-  |
-  | pub trait QuadletGenerator {
-  |     /// Error returned before a generation report can be produced.
-  |     type Error: std::error::Error + Send + Sync + 'static;
-  |                                            ^^^^ required by this bound in `QuadletGenerator::Error`
+  --> src/lib.rs
+   |
+   | pub trait QuadletGenerator {
+   |     /// Error returned before a generation report can be produced.
+   |     type Error: std::error::Error + Send + Sync + 'static;
+   |                                            ^^^^ required by this bound in `QuadletGenerator::Error`
 
-error[E0277]: `Rc<()>` cannot be sent between threads safely
- --> tests/ui/generate_error.rs:8:18
-  |
-8 |     type Error = std::sync::PoisonError<std::rc::Rc<()>>;
-  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<()>` cannot be sent between threads safely
-  |
-  = help: within `PoisonError<Rc<()>>`, the trait `Send` is not implemented for `Rc<()>`
-note: required because it appears within the type `PoisonError<Rc<()>>`
- --> $RUST/std/src/sync/poison.rs
-  |
-  | pub struct PoisonError<T> {
-  |            ^^^^^^^^^^^
+error[E0277]: `Rc<str>` cannot be sent between threads safely
+  --> tests/ui/generate_error.rs:10:18
+   |
+10 |     type Error = support::LocalError;
+   |                  ^^^^^^^^^^^^^^^^^^^ `Rc<str>` cannot be sent between threads safely
+   |
+   = help: within `LocalError`, the trait `Send` is not implemented for `Rc<str>`
+note: required because it appears within the type `LocalError`
+  --> tests/ui/support/mod.rs
+   |
+   | pub struct LocalError(Rc<str>);
+   |                       ^^^^^^^ required by this field
 note: required by a bound in `repovec_systemd_probe::QuadletGenerator::Error`
- --> src/lib.rs
-  |
-  | pub trait QuadletGenerator {
-  |     /// Error returned before a generation report can be produced.
-  |     type Error: std::error::Error + Send + Sync + 'static;
-  |                                     ^^^^ required by this bound in `QuadletGenerator::Error`
+  --> src/lib.rs
+   |
+   | pub trait QuadletGenerator {
+   |     /// Error returned before a generation report can be produced.
+   |     type Error: std::error::Error + Send + Sync + 'static;
+   |                                     ^^^^ required by this bound in `QuadletGenerator::Error`

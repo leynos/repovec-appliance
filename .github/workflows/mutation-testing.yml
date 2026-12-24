@@ -18,12 +18,15 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC workflow-source resolution
-    uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+    uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@3a41b7e9cfee18d767aa0d2d94ef12c74425f7a3
     with:
-      # All Rust source lives in the cargo workspace under crates/; the
-      # integration-tests/ directory is a Python harness and is not a
-      # mutation target.
+      # The production workspace lives under crates/; the integration-tests/
+      # directory is a Python harness and is not a mutation target.
       paths: "crates/"
+      # The nursery crates are a separate workspace, which the production one
+      # excludes. List every nursery crate here: changes to one that is missing
+      # reach the production workspace, which finds no mutants and fails.
+      extra-crate-dirs: "crates/nursery/repovec-secret-store,crates/nursery/repovec-systemd-probe,crates/nursery/repovec-unit-contract"
       # repovec-test-helpers is a dev-dependency fixture crate consumed
       # only by other crates' tests; mutating it yields noise survivors.
       exclude-globs: "crates/repovec-test-helpers/**"

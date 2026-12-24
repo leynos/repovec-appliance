@@ -345,7 +345,7 @@ formatting, all-target compilation, Clippy with warnings denied, tests and
 Rustdoc. The nursery test command includes doctests. Its separate MSRV job
 checks Rust 1.85. These jobs do not replace the production workspace gates.
 
-When you add a nursery crate, also list it under `extra-crate-dirs` in
+When adding a nursery crate, also list it under `extra-crate-dirs` in
 `.github/workflows/mutation-testing.yml`. The daily mutation run cannot find
 the crate otherwise, and a workflow contract test fails until it is listed.
 

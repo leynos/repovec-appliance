@@ -29,7 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@3a41b7e9cfee18d767aa0d2d94ef12c74425f7a3
         with:
           install-binstall: false
           use-sccache: false
@@ -67,7 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup minimum supported Rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@3a41b7e9cfee18d767aa0d2d94ef12c74425f7a3
         with:
           install-binstall: false
           toolchain: '1.85.0'

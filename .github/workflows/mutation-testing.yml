@@ -58,7 +58,7 @@ jobs:
       group: report-failure-mutation-testing
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@705e71b7d83d14971184cd0184cc3e3eccf904b6
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@3a41b7e9cfee18d767aa0d2d94ef12c74425f7a3
         with:
           lane: mutation-testing
           needs: ${{ toJSON(needs) }}

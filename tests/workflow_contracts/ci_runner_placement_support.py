@@ -80,6 +80,7 @@ MAIN_ONLY_PLACEMENT: typ.Final = {
     ("coverage-main.yml", "coverage-upload"): ("ubuntu-latest", 60),
     ("coverage-main.yml", "coverage-baseline"): ("ubicloud-standard-2", 15),
     ("coverage-main.yml", "coverage-warmup"): ("ubicloud-standard-2", 25),
+    ("mutation-testing.yml", "report-failure"): ("ubuntu-latest", 5),
 }
 
 #: Jobs this repository does not place: thin callers of reusable workflows,

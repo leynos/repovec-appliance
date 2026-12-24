@@ -24,9 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-WORKFLOW_PATH = (
-    Path(__file__).resolve().parents[2] / ".github" / "workflows" / "mutation-testing.yml"
-)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "mutation-testing.yml"
 
 pytestmark = pytest.mark.skipif(
     not WORKFLOW_PATH.exists(),
@@ -42,10 +41,16 @@ USES_RE = re.compile(
 
 #: The exact caller configuration: the cargo workspace lives under
 #: crates/ (integration-tests/ is a Python harness, not a mutation
-#: target), repovec-test-helpers is dev-dependency scaffolding, and CI
-#: runs the whole workspace's tests with --all-features.
+#: target), every nursery crate is a target of its own because the
+#: production workspace excludes them, repovec-test-helpers is
+#: dev-dependency scaffolding, and CI runs the whole workspace's tests
+#: with --all-features.
 EXPECTED_WITH = {
     "paths": "crates/",
+    "extra-crate-dirs": ",".join(
+        manifest.parent.relative_to(REPO_ROOT).as_posix()
+        for manifest in sorted((REPO_ROOT / "crates/nursery").glob("*/Cargo.toml"))
+    ),
     "exclude-globs": "crates/repovec-test-helpers/**",
     "extra-args": "--all-features --test-workspace=true",
     "install-mold": "true",

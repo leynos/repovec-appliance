@@ -1,0 +1,11 @@
+error[E0616]: field `0` of struct `SecretBytes` is private
+ --> tests/ui/private_bytes.rs:6:42
+  |
+6 |     let _ = SecretBytes::new(Vec::new()).0;
+  |                                          ^ private field
+
+error[E0616]: field `0` of struct `ProtectedSecret` is private
+ --> tests/ui/private_bytes.rs:7:46
+  |
+7 |     let _ = ProtectedSecret::new(Vec::new()).0;
+  |                                              ^ private field

@@ -1,0 +1,20 @@
+[package]
+name = "repovec-systemd-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Nursery interfaces for Podman generation and systemd verification evidence"
+
+[dependencies]
+repovec-unit-contract = { version = "0.1.0", path = "../repovec-unit-contract" }
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+rstest.workspace = true
+trybuild.workspace = true
+
+[lints]
+workspace = true

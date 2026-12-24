@@ -1,0 +1,17 @@
+error[E0308]: mismatched types
+ --> tests/ui/verify_input.rs:6:25
+  |
+6 |     let _ = port.verify(inputs);
+  |                  ------ ^^^^^^ expected `&[NativeUnitSource<'_>]`, found `&[QuadletSource<'_>]`
+  |                  |
+  |                  arguments to this method are incorrect
+  |
+  = note: expected reference `&[NativeUnitSource<'_>]`
+             found reference `&[QuadletSource<'_>]`
+note: method defined here
+ --> src/lib.rs
+  |
+  | pub trait SystemdVerifier {
+...
+  |     fn verify(&self, units: &[NativeUnitSource<'_>]) -> Result<VerificationReport, Self::Error>;
+  |        ^^^^^^

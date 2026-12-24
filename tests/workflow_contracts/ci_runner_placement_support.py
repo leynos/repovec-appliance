@@ -66,6 +66,8 @@ UBICLOUD_PLACEMENT: typ.Final = {
     ("ci.yml", "docs-gate"): ("ubicloud-standard-2", 30),
     ("ci.yml", "systemd-gate"): ("ubicloud-standard-2", 15),
     ("ci.yml", "coverage"): ("ubicloud-standard-2", 45),
+    ("nursery.yml", "nursery"): ("ubicloud-standard-2", 15),
+    ("nursery.yml", "nursery-msrv"): ("ubicloud-standard-2", 15),
 }
 
 #: Jobs that answer main alone and therefore carry no fork fallback. The

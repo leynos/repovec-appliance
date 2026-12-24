@@ -1,0 +1,13 @@
+error[E0277]: the trait bound `(): std::error::Error` is not satisfied
+ --> tests/ui/codec_error.rs:9:18
+  |
+9 |     type Error = ();
+  |                  ^^ the trait `std::error::Error` is not implemented for `()`
+  |
+note: required by a bound in `repovec_secret_store::SecretCodec::Error`
+ --> src/lib.rs
+  |
+  | pub trait SecretCodec {
+  |     /// Error returned by the protection adapter.
+  |     type Error: Error + Send + Sync + 'static;
+  |                 ^^^^^ required by this bound in `SecretCodec::Error`

@@ -58,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: '3.14'
           enable-cache: false
@@ -142,7 +142,7 @@ jobs:
         uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Setup uv
         # Before the lint step: `make lint` runs interrogate through `uv`.
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: '3.13'
           enable-cache: true
@@ -212,7 +212,7 @@ jobs:
       - name: Install build standard
         run: make install-build-tools
       - name: Setup uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: '3.13'
           enable-cache: true
@@ -324,7 +324,7 @@ jobs:
         if: >-
           steps.docs_gate_plan.outputs.docs_gate_required == 'true' ||
           steps.docs_gate_plan.outputs.nixie_required == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: '3.14'
       - name: Markdown lint

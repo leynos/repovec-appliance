@@ -299,12 +299,11 @@ and propagates the suite's own exit status. Its behaviour is covered by
 `scripts/tests/test_run_whitaker.py`.
 
 The suite is a rolling release and is deliberately not pinned. CI installs it
-through `leynos/shared-actions/.github/actions/install-whitaker` at
-`872f59f53717b5bebe8e24b2f4a7496b089a939a`; that action's installer default is
-0.2.11, it refuses `suite-version`, and it always passes
-`--no-source-fallback`. A local run on 2026-11-02 observed suite revision
-`nightly-2026-05-28` under `$HOME/.local/share/whitaker/lints/`, as reported by
-`whitaker list`.
+through `leynos/shared-actions/.github/actions/install-whitaker` at a full
+commit SHA; that action's installer default is 0.2.12, it refuses
+`suite-version`, and it always passes `--no-source-fallback`. A local run on
+2026-11-02 observed suite revision `nightly-2026-05-28` under
+`$HOME/.local/share/whitaker/lints/`, as reported by `whitaker list`.
 
 Whitaker also gates cognitive complexity. Clippy's `cognitive_complexity`
 scores code after macro expansion, so it counts branching a macro generated,

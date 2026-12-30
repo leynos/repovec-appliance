@@ -227,17 +227,14 @@ where
         Ok(refreshed)
     }
 
-    /// Restarts the process and checks live validation releases the replacement.
-    fn restart(&self, refreshed: &IssuedUserToken) -> Result<(), Box<dyn Error>> {
-        let restarted = self.step(10)?;
-        self.require_step(
-            StepExpectation::Restart {
-                expected: refreshed.generation,
-                secret: "gho_refresh_access",
-                label: "restart",
-            },
-            &restarted,
-        )
+    /// Advances both clocks and checks a later process validates the same generation.
+    fn validate_same_generation(
+        &self,
+        seconds: u64,
+        expectation: StepExpectation,
+    ) -> Result<(), Box<dyn Error>> {
+        let validated = self.step(seconds)?;
+        self.require_step(expectation, &validated)
     }
 
     /// Expires access again and checks a rejected refresh retires for reauth.
@@ -283,22 +280,6 @@ where
         Ok(reauthenticated)
     }
 
-    /// Validates the reauthenticated credential from a fresh process.
-    fn verify_reauthentication(
-        &self,
-        reauthenticated: &IssuedUserToken,
-    ) -> Result<(), Box<dyn Error>> {
-        let validated = self.step(10)?;
-        self.require_step(
-            StepExpectation::Restart {
-                expected: reauthenticated.generation,
-                secret: "gho_reauth_access",
-                label: "post-reauthentication validation",
-            },
-            &validated,
-        )
-    }
-
     /// Checks the stored ciphertext stays opaque for the listed secrets.
     fn verify_ciphertext(&self, secrets: &[&str]) -> Result<(), Box<dyn Error>> {
         require_ciphertext_opaque(self.root, secrets)
@@ -335,10 +316,24 @@ where
     };
     let login = workflow.login()?;
     let refreshed = workflow.refresh(&login)?;
-    workflow.restart(&refreshed)?;
+    workflow.validate_same_generation(
+        10,
+        StepExpectation::Restart {
+            expected: refreshed.generation,
+            secret: "gho_refresh_access",
+            label: "restart",
+        },
+    )?;
     workflow.rejected_refresh()?;
     let reauthenticated = workflow.complete_reauthentication(&refreshed)?;
-    workflow.verify_reauthentication(&reauthenticated)?;
+    workflow.validate_same_generation(
+        10,
+        StepExpectation::Restart {
+            expected: reauthenticated.generation,
+            secret: "gho_reauth_access",
+            label: "post-reauthentication validation",
+        },
+    )?;
     let requests = server.requests();
     require_requests(&requests)?;
     Ok(())

@@ -121,27 +121,33 @@ fn device_authorization(
     }
 }
 
+/// Endpoint-specific request-error policy for one upstream exchange.
+#[derive(Clone, Copy)]
+struct RequestErrorPolicy {
+    /// OAuth endpoint name used in diagnostics.
+    endpoint: &'static str,
+    /// Classifies a status as unexpected for this exchange.
+    is_unexpected_status: fn(StatusCode) -> bool,
+}
+
+/// Error policy for the device-authorization endpoint.
+const DEVICE_CODE_POLICY: RequestErrorPolicy = RequestErrorPolicy {
+    endpoint: "device-code",
+    is_unexpected_status: |status| !status.is_success(),
+};
+
+/// Error policy for the token endpoint refresh exchange.
+const REFRESH_POLICY: RequestErrorPolicy = RequestErrorPolicy {
+    endpoint: "token",
+    is_unexpected_status: |status| !is_classifiable_refresh_status(status),
+};
+
 /// Maps a device-authorization request error into the adapter taxonomy.
 fn map_device_error(
     error: RequestTokenError<OAuthClientError, GitHubErrorResponse>,
     transport: &OAuthHttpClient<'_>,
 ) -> OAuthClientError {
-    match error {
-        RequestTokenError::Request(source) => source,
-        RequestTokenError::ServerResponse(_) => status_error(transport, "device-code"),
-        RequestTokenError::Parse(source, _body) => map_parse_error(
-            transport,
-            ParsePosition {
-                endpoint: "device-code",
-                line: source.inner().line(),
-                column: source.inner().column(),
-            },
-            |status| !status.is_success(),
-        ),
-        RequestTokenError::Other(_) => {
-            map_other_error(transport, "device-code", |status| !status.is_success())
-        }
-    }
+    map_request_error(error, transport, DEVICE_CODE_POLICY)
 }
 
 /// Maps a refresh request error outside the server-response path.
@@ -149,21 +155,30 @@ fn map_refresh_request_error(
     error: RequestTokenError<OAuthClientError, GitHubErrorResponse>,
     transport: &OAuthHttpClient<'_>,
 ) -> OAuthClientError {
+    map_request_error(error, transport, REFRESH_POLICY)
+}
+
+/// Maps an upstream request error according to the exchange's policy.
+fn map_request_error(
+    error: RequestTokenError<OAuthClientError, GitHubErrorResponse>,
+    transport: &OAuthHttpClient<'_>,
+    policy: RequestErrorPolicy,
+) -> OAuthClientError {
     match error {
         RequestTokenError::Request(source) => source,
-        RequestTokenError::ServerResponse(_) => status_error(transport, "token"),
+        RequestTokenError::ServerResponse(_) => status_error(transport, policy.endpoint),
         RequestTokenError::Parse(source, _body) => map_parse_error(
             transport,
             ParsePosition {
-                endpoint: "token",
+                endpoint: policy.endpoint,
                 line: source.inner().line(),
                 column: source.inner().column(),
             },
-            |status| !is_classifiable_refresh_status(status),
+            policy.is_unexpected_status,
         ),
-        RequestTokenError::Other(_) => map_other_error(transport, "token", |status| {
-            !is_classifiable_refresh_status(status)
-        }),
+        RequestTokenError::Other(_) => {
+            map_other_error(transport, policy.endpoint, policy.is_unexpected_status)
+        }
     }
 }
 

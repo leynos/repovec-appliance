@@ -193,6 +193,23 @@ where
     #[must_use]
     pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }
 
+    /// Runs one storage operation on a worker holding a cloned root, encryptor,
+    /// and exclusive lease descriptor for the bounded operation.
+    fn run_bounded<F, T>(
+        &self,
+        map_error: fn(std::io::Error) -> TokenStoreError<E::Error>,
+        timeout: Duration,
+        operation: F,
+    ) -> Result<T, TokenStoreError<E::Error>>
+    where
+        T: Send + 'static,
+        F: FnOnce(Dir, Arc<E>, Duration) -> Result<T, TokenStoreError<E::Error>> + Send + 'static,
+    {
+        let root = self.root.try_clone().map_err(map_error)?;
+        let encryptor = Arc::clone(&self.encryptor);
+        run_storage(timeout, move || operation(root, encryptor, timeout))
+    }
+
     /// Runs one bounded storage read, decrypt, and decode on a worker that
     /// keeps the exclusive lease until it finishes.
     pub(crate) fn read_record_bounded(
@@ -203,14 +220,12 @@ where
         let span = tracing::info_span!("github_token_store.load");
         let _entered = span.enter();
         let started_at = Instant::now();
-        let root = self.root.try_clone().map_err(TokenStoreError::Read)?;
-        let encryptor = Arc::clone(&self.encryptor);
-        let result = run_storage(timeout, move || {
+        let result = self.run_bounded(TokenStoreError::Read, timeout, move |root, encryptor, t| {
             read_record(LoadedRecordCodec {
                 root: &root,
                 encryptor: encryptor.as_ref(),
                 lease: lock,
-                timeout,
+                timeout: t,
             })
         });
         if result.is_ok() {
@@ -230,17 +245,19 @@ where
         let span = tracing::info_span!("github_token_store.store");
         let _entered = span.enter();
         let started_at = Instant::now();
-        let root = self.root.try_clone().map_err(TokenStoreError::Write)?;
-        let encryptor = Arc::clone(&self.encryptor);
-        run_storage(timeout, move || {
-            write_record(WriteRequest {
-                root: &root,
-                encryptor: encryptor.as_ref(),
-                lease: lock,
-                record: &record,
-                timeout,
-            })
-        })?;
+        self.run_bounded(
+            TokenStoreError::Write,
+            timeout,
+            move |root, encryptor, t| {
+                write_record(WriteRequest {
+                    root: &root,
+                    encryptor: encryptor.as_ref(),
+                    lease: lock,
+                    record: &record,
+                    timeout: t,
+                })
+            },
+        )?;
         info_token_store_write(started_at);
         Ok(())
     }

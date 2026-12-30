@@ -84,15 +84,39 @@ impl CredentialSession for CommitHook<'_> {
     }
 }
 
-/// An HTTP wrapper that raises cancellation after a successful refresh.
-pub(super) struct CancelOnRefresh<'a> {
+/// Which HTTP response raises cancellation after it returns.
+#[derive(Clone, Copy)]
+pub(super) enum CancelPoint {
+    /// Raise cancellation after a refresh response.
+    Refresh,
+    /// Raise cancellation after a validation response.
+    Validate,
+}
+
+/// An HTTP wrapper that raises cancellation after the selected boundary call.
+pub(super) struct CancelAfterHttp<'a> {
     /// Wrapped HTTP boundary.
     pub(super) inner: &'a FakeHttp,
     /// Cancellation flag to raise.
     pub(super) cancel: &'a CancelFlag,
+    /// Boundary that raises cancellation.
+    pub(super) point: CancelPoint,
 }
 
-impl CredentialHttp for CancelOnRefresh<'_> {
+impl CancelAfterHttp<'_> {
+    /// Raises cancellation when the completed call matches the selected point.
+    fn maybe_cancel(&self, point: CancelPoint) {
+        if matches!(
+            (self.point, point),
+            (CancelPoint::Refresh, CancelPoint::Refresh)
+                | (CancelPoint::Validate, CancelPoint::Validate)
+        ) {
+            self.cancel.cancelled.set(true);
+        }
+    }
+}
+
+impl CredentialHttp for CancelAfterHttp<'_> {
     fn refresh(
         &self,
         client_id: &ClientId,
@@ -100,7 +124,7 @@ impl CredentialHttp for CancelOnRefresh<'_> {
         timeout: Duration,
     ) -> Result<RefreshOutcome, HttpError> {
         let outcome = self.inner.refresh(client_id, refresh_token, timeout);
-        self.cancel.cancelled.set(true);
+        self.maybe_cancel(CancelPoint::Refresh);
         outcome
     }
 
@@ -109,35 +133,8 @@ impl CredentialHttp for CancelOnRefresh<'_> {
         token: &AccessToken,
         timeout: Duration,
     ) -> Result<ValidationOutcome, HttpError> {
-        self.inner.validate(token, timeout)
-    }
-}
-
-/// An HTTP wrapper that raises cancellation after a validation response.
-pub(super) struct CancelOnValidate<'a> {
-    /// Wrapped HTTP boundary.
-    pub(super) inner: &'a FakeHttp,
-    /// Cancellation flag to raise.
-    pub(super) cancel: &'a CancelFlag,
-}
-
-impl CredentialHttp for CancelOnValidate<'_> {
-    fn refresh(
-        &self,
-        client_id: &ClientId,
-        refresh_token: &RefreshToken,
-        timeout: Duration,
-    ) -> Result<RefreshOutcome, HttpError> {
-        self.inner.refresh(client_id, refresh_token, timeout)
-    }
-
-    fn validate(
-        &self,
-        token: &AccessToken,
-        timeout: Duration,
-    ) -> Result<ValidationOutcome, HttpError> {
         let outcome = self.inner.validate(token, timeout);
-        self.cancel.cancelled.set(true);
+        self.maybe_cancel(CancelPoint::Validate);
         outcome
     }
 }

@@ -151,9 +151,10 @@ fn cancellation_during_refresh_http_request_prevents_replacement() {
     );
     let cancel = CancelFlag::new();
     queue_refresh(&harness);
-    let http = CancelOnRefresh {
+    let http = CancelAfterHttp {
         inner: &harness.http,
         cancel: &cancel,
+        point: CancelPoint::Refresh,
     };
     let runtime = runtime_with(&harness, &http, &harness.device, &cancel);
 
@@ -192,9 +193,10 @@ fn cancellation_during_validation_response_prevents_release_and_witness() {
         .validations
         .borrow_mut()
         .push_back(Ok(ValidationOutcome::Accepted));
-    let http = CancelOnValidate {
+    let http = CancelAfterHttp {
         inner: &harness.http,
         cancel: &cancel,
+        point: CancelPoint::Validate,
     };
     let runtime = runtime_with(&harness, &http, &harness.device, &cancel);
 
@@ -268,14 +270,20 @@ fn assert_cancel_during_ready_commit(
     );
 }
 
-#[test]
-fn cancellation_during_refresh_replacement_commit_leaves_durable_ready_without_witness() {
-    let harness = Harness::new(
-        ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
-        200,
-    );
+/// Runs the Ready-commit cancellation case for one recovery path.
+fn cancel_during_ready_commit(interactive: bool) -> Harness {
+    let harness = if interactive {
+        Harness::new(ready(issued("gho_old"), metadata(7, 100, false)), 200)
+    } else {
+        Harness::new(
+            ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
+            200,
+        )
+    };
+    if !interactive {
+        queue_refresh(&harness);
+    }
     let cancel = CancelFlag::new();
-    queue_refresh(&harness);
     let hook = CommitHook {
         inner: &harness.session,
         clock: None,
@@ -285,32 +293,22 @@ fn cancellation_during_refresh_replacement_commit_leaves_durable_ready_without_w
         advance: Duration::ZERO,
     };
 
-    assert_cancel_during_ready_commit(&harness, &hook, &cancel, false);
-    assert_eq!(
-        harness.session.committed_statuses(),
-        [CredentialStatus::Refreshing, CredentialStatus::Ready],
-        "the refresh path must leave its durable Ready commit in place"
-    );
+    assert_cancel_during_ready_commit(&harness, &hook, &cancel, interactive);
+    harness
 }
 
-#[test]
-fn cancellation_during_device_replacement_commit_leaves_durable_ready_without_witness() {
-    let harness = Harness::new(ready(issued("gho_old"), metadata(7, 100, false)), 200);
-    let cancel = CancelFlag::new();
-    let hook = CommitHook {
-        inner: &harness.session,
-        clock: None,
-        wall: None,
-        cancel: Some(&cancel),
-        trigger: CredentialStatus::Ready,
-        advance: Duration::ZERO,
-    };
-
-    assert_cancel_during_ready_commit(&harness, &hook, &cancel, true);
+#[rstest::rstest]
+#[case::refresh(false, [CredentialStatus::Refreshing, CredentialStatus::Ready])]
+#[case::device(true, [CredentialStatus::NeedsDeviceFlow, CredentialStatus::Ready])]
+fn cancellation_during_replacement_commit_leaves_durable_ready_without_witness(
+    #[case] interactive: bool,
+    #[case] expected_statuses: [CredentialStatus; 2],
+) {
+    let harness = cancel_during_ready_commit(interactive);
     assert_eq!(
         harness.session.committed_statuses(),
-        [CredentialStatus::NeedsDeviceFlow, CredentialStatus::Ready],
-        "the device path must leave its durable Ready commit in place"
+        expected_statuses,
+        "the interrupted path must leave its durable status history in place"
     );
 }
 

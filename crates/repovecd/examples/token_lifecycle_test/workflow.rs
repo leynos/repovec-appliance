@@ -10,7 +10,10 @@
 use std::{cell::Cell, error::Error, time::Duration};
 
 use camino::Utf8Path;
-use repovec_core::github_oauth::{ClientId, lifecycle::CredentialStatus};
+use repovec_core::github_oauth::{
+    ClientId,
+    lifecycle::{CredentialGeneration, CredentialStatus},
+};
 use repovec_test_helpers::recording_http::RecordingServer;
 use repovecd::{
     github_device_flow::DeviceLoginPrompt,
@@ -52,6 +55,41 @@ use support::{
     require_requests,
     scripted_responses,
 };
+
+/// Expected token and generation relation for one workflow step.
+#[derive(Clone, Copy)]
+enum StepExpectation {
+    /// Expired access refreshes to a new generation.
+    Refresh {
+        /// Generation before the refresh.
+        previous: CredentialGeneration,
+    },
+    /// Restart validates and keeps the same generation.
+    Restart {
+        /// Generation before the restart.
+        expected: CredentialGeneration,
+    },
+}
+
+impl StepExpectation {
+    /// Returns the step label used in assertions and status checks.
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Refresh { .. } => "refresh",
+            Self::Restart { .. } => "restart",
+        }
+    }
+
+    /// Checks the token secret and generation relation for this step.
+    fn check(&self, issued: &IssuedUserToken) -> bool {
+        let secret = issued.token.secret();
+        let generation = issued.generation;
+        match self {
+            Self::Refresh { previous } => secret == "gho_refresh_access" && generation != *previous,
+            Self::Restart { expected } => secret == "gho_refresh_access" && generation == *expected,
+        }
+    }
+}
 
 /// Shared local-server and clock fixture for the workflow invocations.
 struct Workflow<'a, E> {
@@ -136,30 +174,49 @@ where
         Ok(login)
     }
 
+    /// Advances both clocks by `seconds`, then runs one non-interactive step.
+    fn step(&self, seconds: u64) -> Result<IssuedUserToken, Box<dyn Error>> {
+        advance(self.clock, self.wall, Duration::from_secs(seconds))?;
+        self.invoke(None)
+    }
+
+    /// Runs one timed step and checks the returned token and stored status.
+    fn require_step(
+        &self,
+        step: StepExpectation,
+        issued: &IssuedUserToken,
+    ) -> Result<(), Box<dyn Error>> {
+        require(
+            step.check(issued),
+            &format!("{}: unexpected token or generation", step.label()),
+        )?;
+        self.require_status(
+            StoredStatus::Versioned(CredentialStatus::Ready),
+            step.label(),
+        )
+    }
+
     /// Expires the login token and checks the single refresh exchange commits.
     fn refresh(&self, login: &IssuedUserToken) -> Result<IssuedUserToken, Box<dyn Error>> {
-        advance(self.clock, self.wall, Duration::from_secs(120))?;
-        let refreshed = self.invoke(None)?;
-        require(
-            refreshed.token.secret() == "gho_refresh_access"
-                && refreshed.generation != login.generation,
-            "expired access must refresh to a replacement with a fresh generation",
+        let refreshed = self.step(120)?;
+        self.require_step(
+            StepExpectation::Refresh {
+                previous: login.generation,
+            },
+            &refreshed,
         )?;
-        self.require_status(StoredStatus::Versioned(CredentialStatus::Ready), "refresh")?;
         Ok(refreshed)
     }
 
     /// Restarts the process and checks live validation releases the replacement.
     fn restart(&self, refreshed: &IssuedUserToken) -> Result<(), Box<dyn Error>> {
-        advance(self.clock, self.wall, Duration::from_secs(10))?;
-        let restarted = self.invoke(None)?;
-        require(
-            restarted.token.secret() == "gho_refresh_access"
-                && restarted.generation == refreshed.generation,
-            "a restart must validate and release the persisted replacement",
-        )?;
-        self.require_status(StoredStatus::Versioned(CredentialStatus::Ready), "restart")?;
-        Ok(())
+        let restarted = self.step(10)?;
+        self.require_step(
+            StepExpectation::Restart {
+                expected: refreshed.generation,
+            },
+            &restarted,
+        )
     }
 
     /// Expires access again and checks a rejected refresh retires for reauth.

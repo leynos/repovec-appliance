@@ -238,5 +238,7 @@ mod coverage;
 mod effects;
 #[path = "trace_model_model.rs"]
 mod model;
+#[path = "trace_model_retirement.rs"]
+mod retirement;
 
 use model::Model;

@@ -55,24 +55,35 @@ impl Model {
         }
     }
 
+    /// Records retirement of the old generation, when one was replaced.
+    fn retire_old(&mut self, old: Option<CredentialGeneration>) {
+        if let Some(generation) = old.filter(|candidate| !self.retired.contains(candidate)) {
+            self.retired.push(generation);
+        }
+    }
+
+    /// Rejects a newly issued generation that was already used or retired.
+    fn record_new_generation(&mut self, new: CredentialGeneration) -> Result<(), TestCaseError> {
+        if new.to_u128() == 0 {
+            return Err(TestCaseError::fail("a commit reused the zero generation"));
+        }
+        if self.used.contains(&new) {
+            return Err(TestCaseError::fail(
+                "a commit reused an already issued generation",
+            ));
+        }
+        if self.retired.contains(&new) {
+            return Err(TestCaseError::fail("a commit reused a retired generation"));
+        }
+        self.used.push(new);
+        Ok(())
+    }
+
     /// Commits a complete intended store, recording its generation history.
     pub(super) fn commit_transition(&mut self, change: StoreChange) -> Result<(), TestCaseError> {
-        if let Some(old) = change.old_retired.filter(|old| !self.retired.contains(old)) {
-            self.retired.push(old);
-        }
+        self.retire_old(change.old_retired);
         if let Some(new) = change.new_used {
-            if new.to_u128() == 0 {
-                return Err(TestCaseError::fail("a commit reused the zero generation"));
-            }
-            if self.used.contains(&new) {
-                return Err(TestCaseError::fail(
-                    "a commit reused an already issued generation",
-                ));
-            }
-            if self.retired.contains(&new) {
-                return Err(TestCaseError::fail("a commit reused a retired generation"));
-            }
-            self.used.push(new);
+            self.record_new_generation(new)?;
         }
         self.store = change.intended;
         self.mark("persistence:succeeded");
@@ -80,7 +91,7 @@ impl Model {
     }
 
     /// Applies a failed commit, leaving either the old or new complete record.
-    fn fail_commit(
+    pub(super) fn fail_commit(
         &mut self,
         change: StoreChange,
         persistence: Persistence,
@@ -136,26 +147,27 @@ impl Model {
         self.commit_transition(change)
     }
 
-    /// Releases the current credential after checking its guards.
-    pub(super) fn release(
+    /// Checks the generation guards before a release.
+    fn check_release_generation(
         &self,
-        time: TimeEvidence,
-        validation: ValidationEvidence,
-    ) -> Result<CredentialGeneration, TestCaseError> {
-        let Some(metadata) = self.store.metadata() else {
-            return Err(TestCaseError::fail("released without a ready credential"));
-        };
-        if metadata.generation.to_u128() == 0 {
+        generation: CredentialGeneration,
+    ) -> Result<(), TestCaseError> {
+        if generation.to_u128() == 0 {
             return Err(TestCaseError::fail("released the zero generation"));
         }
-        if self.retired.contains(&metadata.generation) {
+        if self.retired.contains(&generation) {
             return Err(TestCaseError::fail("released a retired generation"));
         }
-        if !self.used.contains(&metadata.generation) {
+        if !self.used.contains(&generation) {
             return Err(TestCaseError::fail(
                 "released a generation that was never issued",
             ));
         }
+        Ok(())
+    }
+
+    /// Checks the validation and witness evidence of a release.
+    fn check_release_evidence(&self, validation: ValidationEvidence) -> Result<(), TestCaseError> {
         if matches!(
             validation,
             ValidationEvidence::Rejected | ValidationEvidence::TransientFailure
@@ -176,6 +188,20 @@ impl Model {
                 "released without an accepted validation or a witness",
             ));
         }
+        Ok(())
+    }
+
+    /// Releases the current credential after checking its guards.
+    pub(super) fn release(
+        &self,
+        time: TimeEvidence,
+        validation: ValidationEvidence,
+    ) -> Result<CredentialGeneration, TestCaseError> {
+        let Some(metadata) = self.store.metadata() else {
+            return Err(TestCaseError::fail("released without a ready credential"));
+        };
+        self.check_release_generation(metadata.generation)?;
+        self.check_release_evidence(validation)?;
         prop_assert_eq!(
             metadata.access_usable(time),
             Ok(true),
@@ -209,52 +235,8 @@ impl Model {
         self.grant_and_publish(plan)
     }
 
-    /// Persists a device-flow retirement, then performs one grant and publication.
-    pub(super) fn begin_device_flow(&mut self, plan: GrantPlan) -> Result<(), TestCaseError> {
-        let current = self.store.generation();
-        let effective_plan = if let Some(generation) = current {
-            let change = StoreChange {
-                intended: Store::NeedsDeviceFlow(generation),
-                old_retired: Some(generation),
-                new_used: None,
-            };
-            if plan.persistence != Persistence::Succeeded
-                && plan.failure_stage == CommitStage::Initial
-            {
-                return self.fail_commit(change, plan.persistence);
-            }
-            self.commit_transition(change)?;
-            plan
-        } else {
-            GrantPlan {
-                failure_stage: CommitStage::Publication,
-                ..plan
-            }
-        };
-        self.grant_and_publish(effective_plan)
-    }
-
-    /// Retires the stored generation for a reauthentication-required decision.
-    pub(super) fn retire_for_reauth(
-        &mut self,
-        persistence: Persistence,
-    ) -> Result<(), TestCaseError> {
-        let Some(generation) = self.store.generation() else {
-            return Ok(());
-        };
-        let change = StoreChange {
-            intended: Store::NeedsDeviceFlow(generation),
-            old_retired: Some(generation),
-            new_used: None,
-        };
-        if persistence != Persistence::Succeeded {
-            return self.fail_commit(change, persistence);
-        }
-        self.commit_transition(change)
-    }
-
     /// Applies an external grant and its publication commit.
-    fn grant_and_publish(&mut self, plan: GrantPlan) -> Result<(), TestCaseError> {
+    pub(super) fn grant_and_publish(&mut self, plan: GrantPlan) -> Result<(), TestCaseError> {
         let GrantPlan {
             time,
             grant,

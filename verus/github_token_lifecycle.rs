@@ -61,7 +61,11 @@
 //!   passive `Validate` decision records no witness; a separate
 //!   `AcceptValidation` event records the process witness only after an
 //!   `Accepted` validation result. A replacement must match the most recent
-//!   observed grant (`granted_current`), not merely an older history entry. A
+//!   observed grant (`granted_current`), not merely an older history entry, and
+//!   that grant must not already have been consumed by an earlier replacement
+//!   (`grant_unconsumed`, tracked in `World::consumed`), so a retired or
+//!   rotated pair cannot be re-committed under a fresh generation without a new
+//!   external grant. Grants are observed only while the store is not `Ready`. A
 //!   failed replacement commit emits nothing, and an applied replacement
 //!   publishes only when the post-commit freshness check passes and the
 //!   observation does not record a post-commit cancellation or budget refusal.
@@ -80,8 +84,12 @@
 //! for a failed commit and for an applied commit with a refusal, bad clock, or
 //! stale post-commit deadline. They are not independent proofs of production
 //! persistence behaviour. `publication_is_one_complete_pair` proves a
-//! publication never mixes identities, and `granted_current_contains` relates
-//! the most-recent-grant condition to membership in grant history. `use_is_safe`
+//! publication never mixes identities, `granted_current_contains` relates
+//! the most-recent-grant condition to membership in grant history,
+//! `replacement_requires_unconsumed_grant` is the negative control showing a
+//! second replacement is refused without a new grant, and
+//! `retired_pair_requires_new_grant` shows a rejected pair cannot be re-used
+//! without one. `use_is_safe`
 //! proves a `Use` decision under the invariant satisfies the release guard and
 //! releases only the current unretired generation. `retirement_is_permanent`
 //! and `stale_rejection_preserves_store` establish retirement permanence and
@@ -107,6 +115,7 @@ mod github_token_lifecycle_proof;
 mod github_token_lifecycle_mirror;
 mod github_token_lifecycle_history_proof;
 mod github_token_lifecycle_step_proof;
+mod github_token_lifecycle_corollaries;
 mod github_token_lifecycle_trace_proof;
 
 fn main() {}

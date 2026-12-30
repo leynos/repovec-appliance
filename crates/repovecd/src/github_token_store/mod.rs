@@ -30,9 +30,10 @@ mod observability;
 mod record;
 mod redaction;
 mod storage;
+mod worker_pool;
 
 pub use bounded_io::StorageTimeout;
-use bounded_io::{ClaimedGuard, StorageGuard, TimeoutAction, run_with_timeout};
+use bounded_io::{StorageGuard, TimeoutAction, run_with_timeout};
 pub use command_runner::{
     CommandInvocation,
     CommandOutput,
@@ -118,6 +119,10 @@ pub struct EncryptedGitHubTokenStore<E> {
     root: Dir,
     /// Adapter responsible for encrypting writes and decrypting reads.
     encryptor: Arc<E>,
+    /// Store-wide in-flight slot shared by every lease and worker on this
+    /// store, so a timed-out worker keeps later acquisitions busy until it
+    /// returns.
+    in_flight: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<E> EncryptedGitHubTokenStore<E>
@@ -150,6 +155,7 @@ where
             .map(|opened_root| Self {
                 root: opened_root,
                 encryptor: Arc::new(encryptor),
+                in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             })
             .map_err(TokenStoreError::OpenRoot)
     }

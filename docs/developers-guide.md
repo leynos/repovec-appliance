@@ -1567,10 +1567,13 @@ The proof inventory is:
   `failed_replacement_emits_nothing`, `publication_is_one_complete_pair`, and
   `post_commit_refusal_leaves_ready_without_output`); validation witness
   recording only after acceptance (`step_accept_validation`); current-grant
-  provenance (`granted_current_contains` and `replacement_pair_matches`); and
-  checked deadline arithmetic (`checked_deadline_refines_math`,
+  provenance with consumed-grant tracking (`granted_current_contains`,
+  `replacement_pair_matches`, `consumed_push_contains_current`,
+  `replacement_requires_unconsumed_grant`, and
+  `retired_pair_requires_new_grant`); and checked deadline arithmetic
+  (`checked_deadline_refines_math`,
   `checked_deadline_rejects_oversized_duration`). `make verus` reports
-  `50 verified, 0 errors`.
+  `53 verified, 0 errors`.
 - The generation invariant tracks both issued (`used`) and `retired` labels.
   A replacement or invalidation requires a non-zero label absent from both
   histories, and invalidation records the previous label as retired as well as
@@ -1586,10 +1589,11 @@ The proof inventory is:
   advertised expiry", not a hidden unknown. Production also checks monotonic
   elapsed time, which can only move a permitted release to recovery. The model
   records a validation witness only on `AcceptValidation` with an `Accepted`
-  result, requires a replacement pair to match the most recent observed grant,
-  and models a post-commit refusal that leaves a durable `Ready` record without
-  a witness or output. The Rust kernel is compared directly with the
-  independent relation in
+  result, requires a replacement pair to match the most recent observed grant
+  and consumes that grant so a retired or rotated pair cannot be re-committed
+  under a fresh generation without a new grant, and models a post-commit
+  refusal that leaves a durable `Ready` record without a witness or output. The
+  Rust kernel is compared directly with the independent relation in
   `repovec_core::github_oauth::lifecycle::model_relation_tests`, and the
   separate model over generated histories in `trace_model` applies both bounds,
   generates histories of length 0 to 128 with failed persistence, validation
@@ -1749,7 +1753,10 @@ bounded reap allowance of a killed credential command, except that a worker
 aborted at its deadline retains its duplicated lease descriptor during the
 single uninterruptible `rename(2)` syscall and releases it immediately after
 that syscall returns; every other preparatory storage step releases the
-duplicate at the deadline.
+duplicate at the deadline. An aborted worker removes its unpublished temporary
+file only after that stalled call returns, and a process-wide pool caps how
+many detached storage workers can be outstanding so repeated deadlines against
+a stalled filesystem cannot accumulate unbounded threads.
 
 Publication is checked before and after any new pair becomes durably `Ready`:
 the refresh and device paths run `publication_check` (wall clock and monotonic
@@ -1764,7 +1771,8 @@ value through `complete_device_flow_pending`; the public `complete_device_flow`
 wrapper keeps the earlier pending-then-store contract for the standalone
 example. A retirement event is emitted only after its durable commit succeeds,
 and corrupt-record preservation renames with no-replace semantics so an
-existing backup is never overwritten.
+existing backup is never overwritten and checks the abort flag before each
+colliding rename attempt.
 
 The numeric budget values — `NON_INTERACTIVE_BUDGET`,
 `DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, `STORAGE_TIMEOUT`, the 250 ms

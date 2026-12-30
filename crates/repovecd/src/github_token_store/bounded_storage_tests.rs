@@ -19,18 +19,13 @@ use super::{
     EncryptedGitHubTokenStore,
     LeaseError,
     TokenStoreError,
-    support::{
-        FixtureError,
-        RecordShape,
-        StoreFixture,
-        TEST_TIMEOUT,
-        open_store,
-        read_root_file,
-        ready,
-        stored,
-    },
+    lease::LeaseSession,
+    support::{FixtureError, RecordShape, StoreFixture, TEST_TIMEOUT, open_store, ready, stored},
 };
-use crate::github_device_flow::TokenStore;
+use crate::{
+    github_device_flow::TokenStore,
+    github_token_lifecycle::{CredentialSession, LoadedCredential},
+};
 
 /// Gate that blocks the next armed transform call until released.
 #[derive(Default)]
@@ -204,26 +199,38 @@ fn stall_case(
     );
     drop(lease);
     gate.wait_entered();
-    if !stalled_load {
-        let record = read_root_file(
-            &base.root,
-            EncryptedGitHubTokenStore::<StallEncryptor>::credential_file(),
-        )?;
-        assert!(
-            !String::from_utf8_lossy(&record).contains("gho_replacement"),
-            "an aborted commit must not publish its replacement record"
-        );
-    }
-    let reacquired_during = store.acquire_lease();
+    let during = store.acquire_lease();
     assert!(
-        reacquired_during.is_ok(),
-        "a timeout before any mutation must release the lease duplicate, got {reacquired_during:?}"
+        matches!(during, Err(LeaseError::Busy)),
+        "a fresh lease must stay busy while the timed-out worker is still running, got {during:?}"
     );
-    drop(reacquired_during);
-
     gate.release();
-    let _reacquired = acquire_eventually(&store)?;
+    let after = acquire_eventually(&store)?;
+    let matches_original = load_matches_original(&after)?;
+    let expectation = if stalled_load {
+        "a stalled load must leave the original record in place"
+    } else {
+        "an aborted commit must leave the original record after the worker finishes"
+    };
+    assert!(matches_original, "{expectation}");
     Ok(())
+}
+
+/// Loads the record after the stalled worker finished and reports whether it
+/// still holds the original stall credential.
+fn load_matches_original(
+    lease: &super::CredentialLease<'_, StallEncryptor>,
+) -> Result<bool, Box<dyn Error>> {
+    let loaded = LeaseSession::new(lease).load(TEST_TIMEOUT)?;
+    let matches_original = matches!(
+        loaded,
+        LoadedCredential::Versioned {
+            status: CredentialStatus::Ready,
+            credential,
+            ..
+        } if credential.access_token.secret() == "gho_stalled"
+    );
+    Ok(matches_original)
 }
 
 /// Polls for the exclusive lease until it is free or the allowance expires.

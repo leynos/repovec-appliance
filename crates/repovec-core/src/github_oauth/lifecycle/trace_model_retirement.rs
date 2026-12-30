@@ -12,13 +12,15 @@ use super::{CommitStage, GrantPlan, Persistence, Store, StoreChange, model::Mode
 impl Model {
     /// Persists a device-flow retirement, then performs one grant and publication.
     pub(super) fn begin_device_flow(&mut self, plan: GrantPlan) -> Result<(), TestCaseError> {
-        let current = self.store.generation();
-        let effective_plan = if let Some(generation) = current {
+        let current = self.store.stored_record().cloned();
+        let effective_plan = if let Some(record) = current {
+            let generation = record.metadata.generation;
             let change = StoreChange {
-                intended: Store::NeedsDeviceFlow(generation),
+                intended: Store::NeedsDeviceFlow(record),
                 old_retired: Some(generation),
                 new_used: None,
-                new_pair: None,
+                new_grant: None,
+                consumes_grant: false,
             };
             if plan.persistence != Persistence::Succeeded
                 && plan.failure_stage == CommitStage::Initial
@@ -41,14 +43,16 @@ impl Model {
         &mut self,
         persistence: Persistence,
     ) -> Result<(), TestCaseError> {
-        let Some(generation) = self.store.generation() else {
+        let Some(record) = self.store.stored_record().cloned() else {
             return Ok(());
         };
+        let generation = record.metadata.generation;
         let change = StoreChange {
-            intended: Store::NeedsDeviceFlow(generation),
+            intended: Store::NeedsDeviceFlow(record),
             old_retired: Some(generation),
             new_used: None,
-            new_pair: None,
+            new_grant: None,
+            consumes_grant: false,
         };
         if persistence != Persistence::Succeeded {
             return self.fail_commit(change, persistence);

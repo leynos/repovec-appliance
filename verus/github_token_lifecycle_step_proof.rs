@@ -38,6 +38,24 @@ pub proof fn direct_use_preserves_invariant(pre: World, post: World)
     assert(post.pair.refresh == pre.pair.refresh);
     assert(post.witness == pre.witness);
     assert(post.granted == pre.granted);
+    assert(post.consumed == pre.consumed);
+}
+
+/// Pushing the latest grant index marks the current grant as consumed.
+pub proof fn consumed_push_contains_current(granted: Seq<Pair>, consumed: Seq<nat>)
+    requires granted.len() > 0,
+    ensures seq_contains(
+        consumed.push(last_grant_index(granted)),
+        last_grant_index(granted),
+    ),
+{
+    broadcast use vstd::seq::group_seq_axioms;
+
+    let index = last_grant_index(granted);
+    let pushed = consumed.push(index);
+    let position = consumed.len() as int;
+    assert(pushed[position] == index);
+    assert(0 <= position < pushed.len());
 }
 
 /// One abstract event preserves the world invariant.
@@ -68,6 +86,7 @@ pub proof fn step_preserves_invariant(
             assert(same_store(pre.store, post.store));
             assert(same_pair(pre.pair, post.pair));
             assert(post.granted == pre.granted);
+            assert(post.consumed == pre.consumed);
             assert(post.witness == record_witness(
                 pre.witness,
                 pre.store.generation,
@@ -121,6 +140,7 @@ pub proof fn step_preserves_invariant(
             }
             commits_preserve_invariant(pre.store, commit, post.store);
             assert(post.granted == pre.granted);
+            assert(post.consumed == pre.consumed);
             assert(post.witness == witness_after_invalidate(
                 commit,
                 generation,
@@ -156,6 +176,7 @@ pub proof fn step_preserves_invariant(
             }
             commits_preserve_invariant(pre.store, commit, post.store);
             assert(post.granted == pre.granted);
+            assert(post.consumed == pre.consumed);
             assert(post.witness == pre.witness);
             assert(post.store.view.status != Status::Empty
                 ==> granted_contains(post.granted, post.pair));
@@ -192,6 +213,7 @@ pub proof fn step_preserves_invariant(
             }
             commits_preserve_invariant(pre.store, commit, post.store);
             assert(post.granted == pre.granted);
+            assert(post.consumed == pre.consumed);
             if post.witness != 0 {
                 assert(post.witness == pre.witness);
                 assert(pre.store.generation == pre.witness);
@@ -235,9 +257,11 @@ pub proof fn step_preserves_invariant(
                 );
             }
             assert(post.granted == pre.granted);
+            assert(replacement_allowed(pre, pair));
             if commit_is(commit, Intent::Ready(generation), true)
                 || !same_store(pre.store, post.store)
             {
+                assert(post.consumed == pre.consumed.push(last_grant_index(pre.granted)));
                 assert(replacement_pair_matches(pair, post));
                 assert(post.store.generation == generation);
                 if commit_is(commit, Intent::Ready(generation), true) {
@@ -263,9 +287,17 @@ pub proof fn step_preserves_invariant(
                 }
                 assert(post.store.view.status != Status::Empty
                     ==> granted_contains(post.granted, post.pair));
+                // The applied replacement is Ready with the just-consumed
+                // latest grant, so the Ready grant invariant holds.
+                assert(granted_current(post.granted, post.pair));
+                assert(post.consumed == pre.consumed.push(last_grant_index(pre.granted)));
+                consumed_push_contains_current(post.granted, pre.consumed);
+                assert(seq_contains(post.consumed, last_grant_index(post.granted)));
+                assert(!grant_unconsumed(post));
                 assert(world_invariant(post));
             } else {
                 assert(same_world(pre, post));
+                assert(post.consumed == pre.consumed);
                 assert(world_invariant(post));
             }
         },
@@ -274,6 +306,7 @@ pub proof fn step_preserves_invariant(
             assert(same_store(post.store, apply_rejection(pre.store, reported)));
             assert(same_pair(pre.pair, post.pair));
             assert(post.granted == pre.granted);
+            assert(post.consumed == pre.consumed);
             assert(post.witness == (if store_changed(pre, post) {
                 0nat
             } else {
@@ -287,6 +320,7 @@ pub proof fn step_preserves_invariant(
             assert(world_invariant(post));
         },
         Action::Grant(pair) => {
+            assert(step_grant(pair, pre, post, output));
             assert(same_store(pre.store, post.store));
             assert(same_pair(pre.pair, post.pair));
             assert(post.witness == pre.witness);
@@ -294,6 +328,10 @@ pub proof fn step_preserves_invariant(
                 assert(granted_contains(pre.granted, pre.pair));
                 seq_pair_push_preserves(pre.granted, pair, post.pair);
             }
+            // A grant is observed only while the store is not Ready, so the
+            // Ready current-grant invariant is vacuous before and after.
+            assert(!is_ready(pre.store.view.status));
+            assert(!is_ready(post.store.view.status));
             assert(post.store.view.status != Status::Empty
                 ==> granted_contains(post.granted, post.pair));
             assert(world_invariant(post));
@@ -313,6 +351,7 @@ pub proof fn step_preserves_invariant(
             assert(post.pair.access == pre.pair.access);
             assert(post.pair.refresh == pre.pair.refresh);
             assert(post.granted == pre.granted);
+            assert(post.consumed == pre.consumed);
             assert(post.witness == 0);
             assert(pair_matches_view(post));
             if post.store.view.status != Status::Empty {
@@ -442,63 +481,6 @@ pub proof fn failed_replacement_emits_nothing(
 {
 }
 
-/// Successful publication names one complete matching access/refresh pair.
-pub proof fn publication_is_one_complete_pair(
-    obs: Obs,
-    action: Action,
-    pre: World,
-    post: World,
-    output: Output,
-    generation: nat,
-    access: nat,
-    refresh: nat,
-)
-    requires
-        step_valid(obs, action, pre, post, output),
-        output == Output::Publication(generation, access, refresh),
-    ensures
-        is_ready(post.store.view.status),
-        post.store.generation == generation,
-        post.pair.access == access,
-        post.pair.refresh == refresh,
-        access != 0,
-        post.store.view.has_refresh <==> refresh != 0,
-        obs.clock_consistent,
-        publication_allowed(post.store.view, obs.now),
-        post.witness == generation,
-        granted_contains(post.granted, Pair {
-            access,
-            refresh,
-        }),
-        !is_ready(pre.store.view.status),
-{
-    match action {
-        Action::Replacement(pair, intended, commit) => {
-            assert(commit_is(commit, Intent::Ready(intended), true));
-            assert(intended == generation);
-            assert(pair.access == access);
-            assert(pair.refresh == refresh);
-            assert(replacement_pair_matches(pair, post));
-            assert(granted_current(post.granted, Pair {
-                access,
-                refresh,
-            }));
-            granted_current_contains(post.granted, Pair {
-                access,
-                refresh,
-            });
-            assert(granted_contains(post.granted, Pair {
-                access,
-                refresh,
-            }));
-            assert(applies(pre.store, Intent::Ready(generation), post.store));
-        },
-        _ => {
-            assert(false);
-        },
-    }
-}
-
 /// A post-commit refusal, such as cancellation or an exhausted budget after a
 /// durable `Ready` commit, leaves the committed replacement ready with no
 /// recorded witness and emits nothing.
@@ -550,62 +532,5 @@ pub proof fn post_commit_refusal_leaves_ready_without_output(
         assert(post.pair.access == pair.access);
         assert(post.pair.refresh == pair.refresh);
     }
-
-/// A restart discards the process witness while keeping grant provenance.
-pub proof fn restart_clears_witness(
-    pre: World,
-    post: World,
-    output: Output,
-)
-    requires step_restart(pre, post, output),
-    ensures
-        post.witness == 0nat,
-        post.granted == pre.granted,
-        same_pair(pre.pair, post.pair),
-        output == Output::None,
-{
-}
-
-/// A grant observation records exactly the granted pair and no other effect.
-pub proof fn grant_records_pair(pair: Pair, pre: World, post: World, output: Output)
-    requires step_grant(pair, pre, post, output),
-    ensures
-        granted_contains(post.granted, pair),
-        post.granted == pre.granted.push(pair),
-        same_pair(pre.pair, post.pair),
-        post.witness == pre.witness,
-        output == Output::None,
-{
-    seq_pair_push_contains_added(pre.granted, pair);
-}
-
-/// Only grant observations extend grant provenance.
-pub proof fn non_grant_preserves_provenance(
-    obs: Obs,
-    action: Action,
-    pre: World,
-    post: World,
-    output: Output,
-)
-    requires
-        step_valid(obs, action, pre, post, output),
-        !matches!(action, Action::Grant(_)),
-    ensures post.granted == pre.granted,
-{
-    match action {
-        Action::DirectUse => {},
-        Action::Passive => {},
-        Action::AcceptValidation => {},
-        Action::Invalidate(_, _) => {},
-        Action::RefreshIntent(_) => {},
-        Action::DeviceRetire(_) => {},
-        Action::Replacement(_, _, _) => {},
-        Action::Reject(_) => {},
-        Action::Grant(_) => {
-            assert(false);
-        },
-        Action::Restart => {},
-    }
-}
 
 } // verus!

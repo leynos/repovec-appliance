@@ -10,9 +10,9 @@ use std::time::Duration;
 use cap_std::fs_utf8::Dir;
 
 use super::{
-    ClaimedGuard,
     CredentialEncryptor,
     LoadedRecord,
+    StorageGuard,
     TOKEN_CREDENTIAL_FILE,
     TokenStoreError,
     atomic_write::{WritePhase, write_atomically_checked},
@@ -23,7 +23,7 @@ use super::{
 const CIPHERTEXT_OVERHEAD: usize = 1024;
 
 /// Adapts a claimed worker guard to the atomic-write phase boundary.
-struct LeasePhase<'a>(&'a ClaimedGuard);
+struct LeasePhase<'a>(&'a StorageGuard);
 
 impl WritePhase for LeasePhase<'_> {
     fn begin_write(&mut self) -> bool { self.0.begin_write() }
@@ -38,7 +38,7 @@ pub(crate) struct LoadedRecordCodec<'a, E> {
     /// Encryptor applied to the ciphertext.
     pub(super) encryptor: &'a E,
     /// Duplicated lease descriptor held until the read finishes.
-    pub(super) lease: ClaimedGuard,
+    pub(super) lease: StorageGuard,
     /// Remaining read deadline passed to the decryptor.
     pub(super) timeout: Duration,
 }
@@ -50,7 +50,7 @@ pub(crate) struct WriteRequest<'a, E> {
     /// Encryptor applied to the encoded record.
     pub(super) encryptor: &'a E,
     /// Duplicated lease descriptor held until the write finishes.
-    pub(super) lease: ClaimedGuard,
+    pub(super) lease: StorageGuard,
     /// Record to encode and persist.
     pub(super) record: &'a record::StoredRecord,
     /// Remaining write deadline passed to the encryptor.

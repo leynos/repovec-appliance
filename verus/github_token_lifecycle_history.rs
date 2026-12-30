@@ -69,8 +69,13 @@ pub struct World {
     /// when the process holds no witness. A restart clears it.
     pub witness: nat,
     /// Complete access/refresh pairs observed from external grants. A
-    /// replacement may only commit or publish a pair present here.
+    /// replacement may only commit or publish the most recent pair here.
     pub granted: Seq<Pair>,
+    /// Grants already consumed by a replacement commit. The same grant can
+    /// authorize at most one durable `Ready` publication, so a retired or
+    /// rotated pair cannot be re-committed under a fresh generation without a
+    /// new external grant.
+    pub consumed: Seq<nat>,
 }
 
 /// Returns whether the value appears in a generation history.
@@ -119,6 +124,7 @@ pub open spec fn same_world(pre: World, post: World) -> bool {
         && post.pair.refresh == pre.pair.refresh
         && post.witness == pre.witness
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
 }
 
 /// Returns whether a pair identity appears in the external grant history.
@@ -136,6 +142,28 @@ pub open spec fn granted_current(granted: Seq<Pair>, pair: Pair) -> bool {
     granted.len() > 0
         && granted[granted.len() - 1].access == pair.access
         && granted[granted.len() - 1].refresh == pair.refresh
+}
+
+/// Returns the index of the most recent grant, or `0` when none exists.
+pub open spec fn last_grant_index(granted: Seq<Pair>) -> nat {
+    if granted.len() > 0 { (granted.len() - 1) as nat } else { 0nat }
+}
+
+/// Returns whether the most recent grant has not yet been consumed.
+pub open spec fn grant_unconsumed(world: World) -> bool {
+    world.granted.len() > 0
+        && !seq_contains(world.consumed, last_grant_index(world.granted))
+}
+
+/// Returns whether a world may commit a replacement from its current grant.
+///
+/// The record must not already be `Ready` (a replacement is a recovery from
+/// retirement or an unfinished refresh), the current grant must be unused,
+/// and the replacement pair must be that grant's complete identity.
+pub open spec fn replacement_allowed(world: World, pair: Pair) -> bool {
+    !is_ready(world.store.view.status) && grant_unconsumed(world)
+        && granted_current(world.granted, pair) && pair.access != 0
+        && (world.store.view.has_refresh <==> pair.refresh != 0)
 }
 
 /// Returns the process witness after recording `generation` as witnessed.
@@ -197,6 +225,9 @@ pub open spec fn world_invariant(world: World) -> bool {
         && pair_matches_view(world)
         && (world.store.view.status != Status::Empty
             ==> granted_contains(world.granted, world.pair))
+        && (world.store.view.status == Status::Ready
+            ==> (granted_current(world.granted, world.pair)
+                && !grant_unconsumed(world)))
         && (world.witness != 0
             ==> world.store.generation == world.witness)
 }

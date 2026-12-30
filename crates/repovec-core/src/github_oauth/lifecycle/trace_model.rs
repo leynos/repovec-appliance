@@ -104,23 +104,21 @@ enum ReportTarget {
 enum Store {
     /// No stored record.
     Empty,
-    /// A ready credential.
-    Ready {
-        /// Persisted metadata.
-        metadata: CredentialMetadata,
-    },
-    /// An unfinished refresh for the named generation.
-    Refreshing(CredentialGeneration),
-    /// A retired credential for the named generation.
-    NeedsDeviceFlow(CredentialGeneration),
+    /// A ready credential with its metadata and pair identity.
+    Ready(StoredRecord),
+    /// An unfinished refresh for the named record.
+    Refreshing(StoredRecord),
+    /// A retired credential for the named record.
+    NeedsDeviceFlow(StoredRecord),
 }
 
 /// Complete access/refresh token identity observed from one external grant.
 ///
-/// The model uses the issued generation as the access identity and, when the
-/// credential has a refresh token, the same value as the refresh identity.
-/// A publication may only name a pair recorded here, and the current pair is
-/// checked against the advertised metadata.
+/// Pair identities are values chosen by the external issuer and are kept
+/// separate from the local generation label, so re-labelling a record under a
+/// fresh generation cannot hide which issued pair it carries. A publication
+/// may only name the most recent grant, and each grant may be consumed by at
+/// most one replacement commit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct GrantPair {
     /// Access-token identity; zero marks an absent credential.
@@ -129,7 +127,16 @@ struct GrantPair {
     refresh: Option<u128>,
 }
 
-/// One store transition together with its generation-history updates.
+/// The durable record's complete state, including the granted pair it holds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StoredRecord {
+    /// Durable lifecycle status and metadata.
+    metadata: CredentialMetadata,
+    /// Complete pair identity currently carried by the record.
+    pair: GrantPair,
+}
+
+/// One store transition together with its generation and grant updates.
 struct StoreChange {
     /// Complete intended store to publish.
     intended: Store,
@@ -137,8 +144,10 @@ struct StoreChange {
     old_retired: Option<CredentialGeneration>,
     /// Fresh generation issued by this transition, when any.
     new_used: Option<CredentialGeneration>,
-    /// Complete pair identity introduced by this transition, when any.
-    new_pair: Option<GrantPair>,
+    /// Pair identity observed from an external grant, when any.
+    new_grant: Option<GrantPair>,
+    /// Whether this transition consumes the most recent observed grant.
+    consumes_grant: bool,
 }
 
 /// External grant and persistence inputs for one refresh or device-flow step.
@@ -166,15 +175,27 @@ impl Store {
     fn generation(&self) -> Option<CredentialGeneration> {
         match self {
             Self::Empty => None,
-            Self::Ready { metadata, .. } => Some(metadata.generation),
-            Self::Refreshing(generation) | Self::NeedsDeviceFlow(generation) => Some(*generation),
+            Self::Ready(record) => Some(record.metadata.generation),
+            Self::Refreshing(record) | Self::NeedsDeviceFlow(record) => {
+                Some(record.metadata.generation)
+            }
+        }
+    }
+
+    /// Returns the metadata record, when any.
+    fn stored_record(&self) -> Option<&StoredRecord> {
+        match self {
+            Self::Empty => None,
+            Self::Ready(record) | Self::Refreshing(record) | Self::NeedsDeviceFlow(record) => {
+                Some(record)
+            }
         }
     }
 
     /// Returns the metadata of a ready store, when any.
     fn metadata(&self) -> Option<&CredentialMetadata> {
         match self {
-            Self::Ready { metadata, .. } => Some(metadata),
+            Self::Ready(record) => Some(&record.metadata),
             _ => None,
         }
     }

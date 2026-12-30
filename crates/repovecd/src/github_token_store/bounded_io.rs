@@ -3,13 +3,16 @@
 //! Rust's synchronous filesystem and `cap_std` APIs cannot be interrupted, so a
 //! stalled read, write, sync, or rename cannot be cancelled in place. Running
 //! each storage operation on its own thread lets the caller stop waiting at the
-//! deadline. The worker owns a duplicated descriptor for the exclusive writer
-//! lease and a phase control shared with the caller. A timeout before the
-//! worker starts mutating files cancels that worker and releases the lock, so
-//! the hold is bounded. During the single atomic rename syscall the lock is
-//! retained to preserve exclusion; after rename returns the lock is released
-//! before the independent directory sync, so only an uninterruptible rename
-//! call can extend the hold.
+//! deadline, but the finished worker releases its phase when the call returns.
+//! The worker owns a duplicated descriptor for the exclusive writer lease and
+//! shares a phase control with the caller. A timeout before the worker starts
+//! mutating files cancels that worker and releases the lock, so the hold is
+//! bounded. During the single atomic rename syscall the lock is retained to
+//! preserve exclusion; after rename returns the lock is released before the
+//! independent directory sync, so only one uninterruptible rename call can
+//! extend the hold. Cleanup of an unpublished temporary file is deferred until
+//! the stalled syscall returns, and a process-wide pool admits a bounded
+//! number of outstanding workers until each detached thread actually returns.
 
 use std::{
     sync::{
@@ -23,6 +26,8 @@ use std::{
 };
 
 use cap_std::fs_utf8::File;
+
+use super::worker_pool::global_worker_pool;
 
 /// Longest practical timeout used when adding a duration would overflow.
 const LONGEST_PRACTICAL_TIMEOUT: Duration = Duration::from_hours(24);
@@ -79,7 +84,8 @@ impl OperationControl {
         }
     }
 
-    /// Decides whether a timed-out worker may be abandoned safely.
+    /// Decides whether a timed-out worker may be abandoned safely, marking the
+    /// worker aborted so any retry loop between mutations stops at once.
     pub(crate) fn abort_or_retain(&self) -> TimeoutAction {
         match self.phase.lock() {
             Ok(mut phase) => match *phase {
@@ -87,10 +93,22 @@ impl OperationControl {
                     *phase = OperationPhase::Aborted;
                     TimeoutAction::Release
                 }
-                OperationPhase::Writing => TimeoutAction::Retain,
+                OperationPhase::Writing => {
+                    *phase = OperationPhase::Aborted;
+                    TimeoutAction::Retain
+                }
                 OperationPhase::Aborted | OperationPhase::Committed => TimeoutAction::Release,
             },
             Err(_poisoned) => TimeoutAction::Retain,
+        }
+    }
+
+    /// Reports whether the caller aborted the worker, so no further mutation
+    /// step may begin.
+    pub(crate) fn is_aborted(&self) -> bool {
+        match self.phase.lock() {
+            Ok(phase_state) => *phase_state == OperationPhase::Aborted,
+            Err(_poisoned) => true,
         }
     }
 
@@ -108,8 +126,10 @@ impl OperationControl {
 /// Holds one lease's in-flight slot until its worker finishes.
 ///
 /// A timed-out caller drops its own handle, but the worker keeps this claim
-/// until its operation returns. The same lease therefore refuses a second
-/// operation instead of letting a later write overtake an earlier one.
+/// until its operation returns, and a fresh lease cannot acquire a second
+/// claim while this slot is still held. A later operation therefore cannot
+/// overtake a worker that is still running, even after the earlier lease's
+/// duplicate has been closed.
 pub(crate) struct OperationClaim {
     /// Lease-wide in-flight flag.
     in_flight: Arc<AtomicBool>,
@@ -117,15 +137,15 @@ pub(crate) struct OperationClaim {
 
 impl OperationClaim {
     /// Takes the lease's in-flight slot, or returns `None` when it is held.
-    pub(crate) fn try_acquire(in_flight: Arc<AtomicBool>) -> Option<Self> {
-        in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+    pub(crate) fn try_acquire(slot: &Arc<AtomicBool>) -> Option<Arc<Self>> {
+        slot.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
-            .map(|_| Self { in_flight })
+            .map(|_| {
+                Arc::new(Self {
+                    in_flight: Arc::clone(slot),
+                })
+            })
     }
-
-    /// Returns the flag whose slot this claim holds.
-    pub(crate) fn slot(&self) -> Arc<AtomicBool> { Arc::clone(&self.in_flight) }
 }
 
 impl Drop for OperationClaim {
@@ -143,20 +163,27 @@ pub(crate) struct StorageGuard {
     lock: Arc<Mutex<Option<File>>>,
     /// Phase control shared with the caller.
     control: Arc<OperationControl>,
-    /// Lease-wide in-flight slot held until the worker returns.
-    in_flight: Arc<AtomicBool>,
+    /// Lease-wide in-flight claim held until the guard drops.
+    _claim: Arc<OperationClaim>,
 }
 
 impl StorageGuard {
-    /// Duplicates the locked descriptor and in-flight slot for a worker.
-    pub(crate) fn duplicate(lock: &File, in_flight: Arc<AtomicBool>) -> std::io::Result<Self> {
+    /// Duplicates the locked descriptor for a worker and takes the lease's
+    /// in-flight claim, reporting contention as `AlreadyExists`.
+    pub(crate) fn duplicate(lock: &File, in_flight: &Arc<AtomicBool>) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             let duplicate = rustix::io::dup(lock).map_err(std::io::Error::from)?;
+            let claim = OperationClaim::try_acquire(in_flight).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "storage operation already in flight",
+                )
+            })?;
             Ok(Self {
                 lock: Arc::new(Mutex::new(Some(File::from(duplicate)))),
                 control: Arc::new(OperationControl::new()),
-                in_flight,
+                _claim: claim,
             })
         }
         #[cfg(not(unix))]
@@ -169,27 +196,18 @@ impl StorageGuard {
         }
     }
 
-    /// Releases the in-flight slot when the worker's guard drops.
-    pub(crate) fn claim(self, claim: OperationClaim) -> ClaimedGuard {
-        debug_assert!(
-            Arc::ptr_eq(&self.in_flight, &claim.in_flight),
-            "the claim must belong to the guard lease"
-        );
-        ClaimedGuard {
-            guard: self,
-            _claim: claim,
-        }
-    }
-
     /// Marks the start of a filesystem mutation, or refuses after abort.
     pub(crate) fn begin_write(&self) -> bool { self.control.begin_write() }
 
     /// Decides whether a timed-out worker may release its lease duplicate.
     ///
     /// Before any filesystem mutation the worker is aborted and its duplicate
-    /// is closed. During the single atomic rename syscall the duplicate is
-    /// retained so no write can be in flight after the lease is released; once
-    /// rename returns, `finish_mutation` releases it before directory sync.
+    /// is closed. During a filesystem mutation such as the atomic rename
+    /// syscall or a backup-preservation retry the duplicate is retained so no
+    /// write can be in flight after the lease is released; once the mutation
+    /// returns, `finish_mutation` (or the retry loop's abort check) releases
+    /// it before the next independent step. The `_claim` stored in this guard
+    /// keeps the lease's in-flight slot held until the worker actually returns.
     pub(crate) fn abort_on_timeout(&self) -> TimeoutAction {
         match self.control.abort_or_retain() {
             TimeoutAction::Release => {
@@ -206,6 +224,9 @@ impl StorageGuard {
         self.release_duplicate();
     }
 
+    /// Reports whether a timeout aborted this worker between mutations.
+    pub(crate) fn is_aborted(&self) -> bool { self.control.is_aborted() }
+
     /// Closes the shared duplicate descriptor, releasing the advisory lock once
     /// the caller's own lease descriptor is also closed.
     fn release_duplicate(&self) {
@@ -217,33 +238,15 @@ impl StorageGuard {
     }
 }
 
-/// A storage worker's guard tied to its in-flight claim.
-pub(crate) struct ClaimedGuard {
-    /// Lock duplicate and phase control.
-    guard: StorageGuard,
-    /// In-flight claim released when the worker returns.
-    _claim: OperationClaim,
-}
-
-impl ClaimedGuard {
-    /// Marks the start of a filesystem mutation, or refuses after abort.
-    pub(crate) fn begin_write(&self) -> bool { self.guard.begin_write() }
-
-    /// Releases the lease duplicate once the atomic rename has returned, so
-    /// the directory sync that follows does not hold the writer lock.
-    pub(crate) fn finish_mutation(&self) { self.guard.finish_mutation(); }
-
-    /// Returns a clone of the lock duplicate for the caller's abort path.
-    pub(crate) fn guard_clone(&self) -> StorageGuard { self.guard.clone() }
-}
-
 /// Runs `operation` on a detached worker, returning its result within `timeout`.
 ///
 /// Dropping the returned receiver never interrupts the worker; a worker that
 /// finishes after the timeout is simply discarded and its result is never
-/// reported. Callers that hold the writer lease pass a [`StorageGuard`] into the
-/// operation and an abort callback that decides whether its duplicate may be
-/// closed on timeout.
+/// reported. On timeout `abort_on_timeout` decides whether the worker keeps
+/// or releases the lease. Every worker holds a slot in the process-wide pool
+/// until its thread actually returns, so a stalled filesystem cannot
+/// accumulate unbounded detached workers under repeated deadlines; a new
+/// operation is refused with [`StorageTimeout`] when the pool is full.
 pub(super) fn run_with_timeout<T, E>(
     timeout: Duration,
     abort_on_timeout: impl FnOnce() -> TimeoutAction,
@@ -253,12 +256,16 @@ where
     T: Send + 'static,
     E: Send + 'static,
 {
+    let Some(ticket) = global_worker_pool().reserve() else {
+        return Err(StorageTimeout);
+    };
     let (sender, receiver) = mpsc::channel();
     let started = Instant::now();
     let deadline = started
         .checked_add(timeout)
         .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     let worker = thread::spawn(move || {
+        let _ticket = ticket;
         let result = operation();
         let _ignored = sender.send(result);
     });
@@ -271,9 +278,6 @@ where
             Ok(result)
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            // A worker before its first mutation is aborted and its lock
-            // duplicate closed; one already inside the atomic rename retains
-            // the duplicate until the uninterruptible call returns.
             let _action = abort_on_timeout();
             drop(worker);
             Err(StorageTimeout)

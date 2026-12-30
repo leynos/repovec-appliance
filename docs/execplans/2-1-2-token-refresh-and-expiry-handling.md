@@ -599,6 +599,29 @@ evidence must distinguish the two.
   requested through the round-8 assessment. The alternative of abandoning
   exclusion was rejected.
 
+- 2026-12-30 (review round 9): Addressed the round-8 assessment findings.
+  `preserve_corrupt` now checks `is_aborted` before every numbered backup
+  rename, so a timeout during a colliding rename stops the retry loop instead
+  of moving the credential after the deadline; the abort is recorded in the
+  shared phase control and covered by a deterministic collision-then-timeout
+  test. Every detached storage worker now holds a slot in a process-wide
+  `WorkerPool` from spawn until its thread actually returns, and a new
+  operation returns `StorageTimeout` when the pool is full; a test verifies the
+  cap and slot release. The stalled-load/commit regression now releases the
+  stalled worker, waits for it to finish, and only then decodes the stored
+  record, proving the aborted commit leaves the original credential rather than
+  checking before the worker unwinds. The only remaining hold past a deadline
+  is the single atomic `rename(2)` syscall; temporary-file cleanup also waits
+  for a stalled syscall to return, and the ExecPlan and developer guide state
+  that deferral explicitly. The proof model now tracks consumed grants: a
+  replacement consumes the latest observed grant, a retired pair cannot be
+  re-committed under a fresh generation without a new grant, and
+  `replacement_requires_unconsumed_grant` plus
+  `retired_pair_requires_new_grant` provide proof-level negative controls.
+  `make verus` reports `53 verified, 0 errors`. The narrower lease contract
+  recorded in round 8 remains a proposed deviation for `A-BOUNDED`, awaiting
+  plan-owner approval; the implementation otherwise meets the approved plan.
+
 ## Outcomes & retrospective
 
 ### EP-M1 (2026-12-09)

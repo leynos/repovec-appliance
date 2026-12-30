@@ -13,7 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::github_token_store::bounded_io::{OperationControl, TimeoutAction, run_with_timeout};
+use crate::github_token_store::{
+    bounded_io::{OperationControl, TimeoutAction, run_with_timeout},
+    worker_pool::WorkerPool,
+};
 
 /// A guard that counts how many clones exist.
 struct CountingGuard(Arc<AtomicUsize>);
@@ -165,4 +168,25 @@ fn a_worker_error_is_returned_unchanged() {
         is_error,
         "a worker failure inside the deadline must be reported as the operation error"
     );
+}
+
+#[test]
+fn an_outstanding_worker_cap_refuses_new_workers() {
+    let pool = WorkerPool::new(2);
+    let first = pool
+        .reserve()
+        .expect("the first worker slot must be admitted");
+    let second = pool
+        .reserve()
+        .expect("the second worker slot must be admitted");
+    assert!(
+        pool.reserve().is_none(),
+        "a worker past the pool cap must be refused"
+    );
+    drop(first);
+    let freed = pool
+        .reserve()
+        .expect("dropping a ticket must free one worker slot");
+    drop(second);
+    drop(freed);
 }

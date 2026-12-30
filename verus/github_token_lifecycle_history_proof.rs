@@ -381,6 +381,7 @@ pub proof fn rejection_preserves_invariant(pre: World, reported: nat)
             pre.witness
         },
         granted: pre.granted,
+        consumed: pre.consumed,
     }),
 {
     if is_ready(pre.store.view.status) && reported == pre.store.generation {

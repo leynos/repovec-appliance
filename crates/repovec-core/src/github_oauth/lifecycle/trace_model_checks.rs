@@ -21,7 +21,7 @@ impl Model {
                 self.used.contains(&generation),
                 "a stored generation must have been issued",
             );
-            if matches!(self.store, Store::Ready { .. }) {
+            if matches!(self.store, Store::Ready(_)) {
                 prop_assert!(
                     !self.retired.contains(&generation),
                     "a ready generation must not be retired",
@@ -36,13 +36,13 @@ impl Model {
         }
         self.check_grant_provenance()?;
         if self.witness_current {
-            let Store::Ready { metadata } = &self.store else {
+            let Store::Ready(record) = &self.store else {
                 return Err(TestCaseError::fail(
                     "a witness must name a ready credential",
                 ));
             };
             prop_assert_ne!(
-                metadata.generation.to_u128(),
+                record.metadata.generation.to_u128(),
                 0,
                 "a witnessed credential must have a non-zero generation",
             );
@@ -52,20 +52,32 @@ impl Model {
 
     /// Checks that the stored pair agrees with the observed grant history.
     ///
-    /// A ready record must match the most recent grant; a retired or refreshing
-    /// record may still carry any previously observed generation.
+    /// A ready record must hold the most recent grant, and that grant must be
+    /// marked consumed; a retired or refreshing record may hold any previously
+    /// observed grant, but that grant stays recorded so it cannot later be
+    /// re-used for a fresh publication.
     fn check_grant_provenance(&self) -> Result<(), TestCaseError> {
         let Some(pair) = current_pair(&self.store) else {
             return Ok(());
         };
-        let current_grant = self.granted.last().copied();
-        if matches!(self.store, Store::Ready { .. }) {
+        let latest_index = self.granted.len().checked_sub(1);
+        if matches!(self.store, Store::Ready(_)) {
+            let latest = latest_index
+                .and_then(|index| self.granted.get(index))
+                .copied();
             prop_assert!(
-                current_grant.is_some_and(
+                latest.is_some_and(
                     |grant| grant.access == pair.access && grant.refresh == pair.refresh
                 ),
                 "a ready stored pair must match the current grant; store={:?}",
                 self.store,
+            );
+            let consumed = latest_index.is_some_and(|index| self.consumed.contains(&index));
+            prop_assert!(
+                consumed,
+                "a ready stored pair must consume the current grant; store={:?} consumed={:?}",
+                self.store,
+                self.consumed,
             );
         } else {
             prop_assert!(
@@ -99,13 +111,13 @@ impl Model {
                 Ok(())
             }
             Emitted::Publication(generation) => {
-                let Store::Ready { metadata } = &self.store else {
+                let Store::Ready(record) = &self.store else {
                     return Err(TestCaseError::fail(
                         "a publication must leave a ready credential",
                     ));
                 };
                 prop_assert_eq!(
-                    metadata.generation,
+                    record.metadata.generation,
                     generation,
                     "a publication must name the newly committed generation",
                 );
@@ -123,11 +135,14 @@ impl Model {
     }
 }
 
-/// Maps a store to the retirement state for its current generation.
+/// Maps a store to the retirement state for its current record.
 pub(super) fn retire(store: &Store) -> Store {
-    store
-        .generation()
-        .map_or(Store::Empty, Store::NeedsDeviceFlow)
+    match store {
+        Store::Empty => Store::Empty,
+        Store::Ready(record) | Store::Refreshing(record) | Store::NeedsDeviceFlow(record) => {
+            Store::NeedsDeviceFlow(record.clone())
+        }
+    }
 }
 
 /// Maps a restart onto the durable record's recovery relation.
@@ -136,7 +151,7 @@ pub(super) fn retire(store: &Store) -> Store {
 /// interrupted refresh still retires its generation.
 pub(super) fn restart(store: Store) -> Store {
     match store {
-        Store::Refreshing(generation) => Store::NeedsDeviceFlow(generation),
+        Store::Refreshing(record) => Store::NeedsDeviceFlow(record),
         other => other,
     }
 }
@@ -145,14 +160,9 @@ pub(super) fn restart(store: Store) -> Store {
 /// credential is recorded.
 pub(super) fn current_pair(store: &Store) -> Option<GrantPair> {
     match store {
-        Store::Ready { metadata } => Some(GrantPair {
-            access: metadata.generation.to_u128(),
-            refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
-        }),
-        Store::Refreshing(generation) | Store::NeedsDeviceFlow(generation) => Some(GrantPair {
-            access: generation.to_u128(),
-            refresh: Some(generation.to_u128()),
-        }),
+        Store::Ready(record) | Store::Refreshing(record) | Store::NeedsDeviceFlow(record) => {
+            Some(record.pair)
+        }
         Store::Empty => None,
     }
 }

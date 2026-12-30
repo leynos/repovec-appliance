@@ -33,6 +33,7 @@ use super::{
     Op,
     ReportTarget,
     Store,
+    StoredRecord,
     checks::{restart, retire},
 };
 
@@ -59,6 +60,8 @@ pub(super) struct Model {
     pub(super) used: Vec<CredentialGeneration>,
     /// Complete access/refresh grant provenance observed by the model.
     pub(super) granted: Vec<GrantPair>,
+    /// Grants already consumed by a replacement publication commit.
+    pub(super) consumed: Vec<usize>,
     /// Whether the model's process witness records the current generation.
     pub(super) witness_current: bool,
     /// Next fresh generation candidate; retired and used labels are skipped.
@@ -72,19 +75,26 @@ pub(super) struct Model {
 impl Model {
     /// Builds a model whose initial durable record is the supplied metadata.
     pub(super) fn new(initial: Option<CredentialMetadata>) -> Self {
-        let granted = initial
-            .as_ref()
-            .map(|metadata| GrantPair {
-                access: metadata.generation.to_u128(),
-                refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
-            })
-            .into_iter()
-            .collect();
+        let initial_pair = initial.as_ref().map(|metadata| GrantPair {
+            access: metadata.generation.to_u128(),
+            refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
+        });
+        let granted = initial_pair.into_iter().collect();
+        // The initial Ready record is the durable result of its grant, so
+        // that initial grant is already consumed.
+        let consumed = initial_pair.map_or_else(Vec::new, |_| vec![0_usize]);
         let (store, used) = initial.map_or_else(
             || (Store::Empty, Vec::new()),
             |metadata| {
                 let generation = metadata.generation;
-                (Store::Ready { metadata }, vec![generation])
+                let pair = GrantPair {
+                    access: metadata.generation.to_u128(),
+                    refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
+                };
+                (
+                    Store::Ready(StoredRecord { metadata, pair }),
+                    vec![generation],
+                )
             },
         );
         Self {
@@ -92,6 +102,7 @@ impl Model {
             retired: Vec::new(),
             used,
             granted,
+            consumed,
             witness_current: false,
             next_generation: 1_u128 << 100,
             emitted: Emitted::None,
@@ -268,7 +279,7 @@ impl Model {
             self.mark("witness:not-recorded");
             return;
         }
-        self.witness_current = matches!(self.store, Store::Ready { .. });
+        self.witness_current = matches!(self.store, Store::Ready(_));
         if self.witness_current {
             self.mark("witness:recorded");
         }
@@ -276,9 +287,9 @@ impl Model {
 
     /// Applies one process restart to the model state.
     fn restart(&mut self) {
-        if let Store::Refreshing(generation) = &self.store {
-            if !self.retired.contains(generation) {
-                self.retired.push(*generation);
+        if let Store::Refreshing(record) = &self.store {
+            if !self.retired.contains(&record.metadata.generation) {
+                self.retired.push(record.metadata.generation);
             }
             self.mark("restart:refreshing");
         }
@@ -315,7 +326,7 @@ impl Model {
     /// Returns the persisted status of the model store.
     fn status(&self) -> CredentialStatus {
         match &self.store {
-            Store::Ready { .. } => CredentialStatus::Ready,
+            Store::Ready(_) => CredentialStatus::Ready,
             Store::Refreshing(_) => CredentialStatus::Refreshing,
             Store::NeedsDeviceFlow(_) | Store::Empty => CredentialStatus::NeedsDeviceFlow,
         }
@@ -325,8 +336,8 @@ impl Model {
     fn state(&self) -> LifecycleState {
         match &self.store {
             Store::Empty => LifecycleState::Empty,
-            Store::Ready { metadata } => LifecycleState::Ready {
-                metadata: metadata.clone(),
+            Store::Ready(record) => LifecycleState::Ready {
+                metadata: record.metadata.clone(),
                 witness: if self.witness_current {
                     Witness::Witnessed
                 } else {
@@ -345,7 +356,7 @@ impl Model {
     fn mark_state(&mut self) {
         let label = match self.store {
             Store::Empty => "state:empty",
-            Store::Ready { .. } => "state:ready",
+            Store::Ready(_) => "state:ready",
             Store::Refreshing(_) => "state:refreshing",
             Store::NeedsDeviceFlow(_) => "state:needs-device-flow",
         };
@@ -371,7 +382,7 @@ impl Model {
     /// Clears the process witness when the store is no longer ready for the
     /// witnessed generation.
     pub(super) fn refresh_witness(&mut self) {
-        let is_ready = matches!(self.store, Store::Ready { .. });
+        let is_ready = matches!(self.store, Store::Ready(_));
         if !is_ready && self.witness_current {
             self.witness_current = false;
             self.mark("witness:cleared");

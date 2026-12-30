@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use cap_std::fs_utf8::Dir;
 use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
-use super::{ClaimedGuard, TokenStoreError};
+use super::{StorageGuard, TokenStoreError};
 
 /// Numbered backups attempted before recovery gives up.
 const MAX_BACKUPS: u32 = 100;
@@ -23,7 +23,7 @@ const MAX_BACKUPS: u32 = 100;
 /// Returns a typed storage error when the file cannot be inspected, renamed,
 /// or synced, and [`TokenStoreError::BackupUnavailable`] when every backup name
 /// is taken.
-pub(super) fn preserve_corrupt<E>(root: &Dir, lease: ClaimedGuard) -> Result<(), TokenStoreError<E>>
+pub(super) fn preserve_corrupt<E>(root: &Dir, lease: StorageGuard) -> Result<(), TokenStoreError<E>>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
@@ -36,22 +36,60 @@ where
     if !guard.begin_write() {
         return Err(TokenStoreError::OperationAborted);
     }
-    for index in 0..MAX_BACKUPS {
+    let outcome = prepare_rename_attempts(&guard, |index| {
         let name = backup_name(index);
-        match rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name) {
-            Ok(()) => {
-                guard.finish_mutation();
-                return sync_directory(root);
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                guard.finish_mutation();
-                return Err(TokenStoreError::Write(error));
-            }
+        rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name)
+    });
+    guard.finish_mutation();
+    outcome.map_err(|failure| match failure {
+        RenameAttempts::Exhausted => TokenStoreError::BackupUnavailable,
+        RenameAttempts::Aborted => TokenStoreError::OperationAborted,
+        RenameAttempts::Io(io_error) => TokenStoreError::Write(io_error),
+    })?;
+    sync_directory(root)
+}
+
+/// Failure while attempting numbered backup renames.
+enum RenameAttempts {
+    /// Every numbered backup name was already taken.
+    Exhausted,
+    /// A timeout aborted the worker between attempts.
+    Aborted,
+    /// A rename failed for a reason other than a name collision.
+    Io(std::io::Error),
+}
+
+/// Attempts numbered backup renames until one succeeds, the namespace is
+/// exhausted, or a timeout aborts the worker.
+fn prepare_rename_attempts(
+    guard: &StorageGuard,
+    mut rename: impl FnMut(u32) -> std::io::Result<()>,
+) -> Result<(), RenameAttempts> {
+    for index in 0..MAX_BACKUPS {
+        if rename_once(guard, &mut rename, index)? {
+            return Ok(());
         }
     }
-    guard.finish_mutation();
-    Err(TokenStoreError::BackupUnavailable)
+    Err(RenameAttempts::Exhausted)
+}
+
+/// Performs one numbered rename attempt, reporting whether it succeeded.
+///
+/// Returns `Ok(false)` for a name collision so the caller may try the next
+/// index; an aborted guard or other I/O error ends the loop immediately.
+fn rename_once(
+    guard: &StorageGuard,
+    rename: &mut impl FnMut(u32) -> std::io::Result<()>,
+    index: u32,
+) -> Result<bool, RenameAttempts> {
+    if guard.is_aborted() {
+        return Err(RenameAttempts::Aborted);
+    }
+    match rename(index) {
+        Ok(()) => Ok(true),
+        Err(failure) if failure.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(failure) => Err(RenameAttempts::Io(failure)),
+    }
 }
 
 /// Syncs the store directory after a committed rename.
@@ -91,5 +129,52 @@ fn backup_name(index: u32) -> String {
         format!("{GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE}.corrupt")
     } else {
         format!("{GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE}.corrupt.{index}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Tests for backup preservation retry behaviour.
+
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use cap_std::{ambient_authority, fs_utf8::Dir};
+
+    use super::*;
+    use crate::github_token_store::bounded_io::{StorageGuard, TimeoutAction};
+
+    #[test]
+    fn a_retry_loop_stops_after_an_abort_between_collisions() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let root = camino::Utf8PathBuf::try_from(tempdir.path().to_path_buf())
+            .expect("temporary path must be UTF-8");
+        let cap_root = Dir::open_ambient_dir(&root, ambient_authority()).expect("open root");
+        let _created = cap_root.write("lock", b"");
+        let cap_lock = cap_root.open("lock").expect("open cap lock");
+        let guard = StorageGuard::duplicate(&cap_lock, &Arc::new(AtomicBool::new(false)))
+            .expect("duplicate guard");
+        assert!(
+            guard.begin_write(),
+            "the backup loop must start in the writing phase"
+        );
+        let mut attempts = 0_u32;
+        let outcome = prepare_rename_attempts(&guard, |_index| {
+            attempts += 1;
+            // The caller's deadline fires during the first colliding rename.
+            assert_eq!(
+                guard.abort_on_timeout(),
+                TimeoutAction::Retain,
+                "a writing worker must retain its lease on timeout"
+            );
+            Err(std::io::Error::new(ErrorKind::AlreadyExists, "collision"))
+        });
+        assert!(
+            matches!(outcome, Err(RenameAttempts::Aborted)),
+            "an aborted worker must stop retrying after a collision"
+        );
+        assert_eq!(
+            attempts, 1,
+            "no second rename attempt may follow the timeout"
+        );
     }
 }

@@ -27,6 +27,7 @@ use super::{
     Persistence,
     Store,
     StoreChange,
+    StoredRecord,
     model::Model,
 };
 impl Model {
@@ -88,8 +89,11 @@ impl Model {
             self.record_new_generation(new)?;
         }
         self.store = change.intended;
-        if let Some(pair) = change.new_pair {
+        if let Some(pair) = change.new_grant {
             self.granted.push(pair);
+        }
+        if change.consumes_grant {
+            self.consume_current_grant()?;
         }
         self.refresh_witness();
         self.mark("persistence:succeeded");
@@ -117,6 +121,23 @@ impl Model {
         }
     }
 
+    /// Marks the most recent observed grant as consumed by a replacement
+    /// commit, refusing a commit that would reuse an already consumed grant.
+    fn consume_current_grant(&mut self) -> Result<(), TestCaseError> {
+        let Some(index) = self.granted.len().checked_sub(1) else {
+            return Err(TestCaseError::fail(
+                "a replacement commit requires an observed grant",
+            ));
+        };
+        if self.consumed.contains(&index) {
+            return Err(TestCaseError::fail(
+                "a replacement commit reused an already consumed grant",
+            ));
+        }
+        self.consumed.push(index);
+        Ok(())
+    }
+
     /// Rotates a rejected credential to a fresh unreleasable generation.
     pub(super) fn invalidate_rejected(
         &mut self,
@@ -137,16 +158,20 @@ impl Model {
             },
             metadata.has_refresh,
         );
-        let intended = Store::Ready { metadata: rotated };
+        let old_record = self.store.stored_record().cloned().ok_or_else(|| {
+            TestCaseError::fail("invalidated a rejection without a stored record")
+        })?;
+        let intended = Store::Ready(StoredRecord {
+            metadata: rotated,
+            pair: old_record.pair,
+        });
         let old = metadata.generation;
         let change = StoreChange {
             intended,
             old_retired: Some(old),
             new_used: Some(generation),
-            new_pair: Some(GrantPair {
-                access: generation.to_u128(),
-                refresh: metadata.has_refresh.then(|| generation.to_u128()),
-            }),
+            new_grant: None,
+            consumes_grant: false,
         };
         if persistence != Persistence::Succeeded {
             self.fail_commit(change, persistence)?;
@@ -185,7 +210,7 @@ impl Model {
                 "released despite rejected or transient validation evidence",
             ));
         }
-        let witnessed = matches!(self.store, Store::Ready { .. }) && self.witness_current;
+        let witnessed = matches!(self.store, Store::Ready(_)) && self.witness_current;
         if !(matches!(validation, ValidationEvidence::Accepted) || witnessed) {
             return Err(TestCaseError::fail(
                 "released without an accepted validation or a witness",
@@ -220,16 +245,17 @@ impl Model {
 
     /// Persists a refresh intent, then performs one grant and publication.
     pub(super) fn refresh(&mut self, plan: GrantPlan) -> Result<(), TestCaseError> {
-        let Some(current) = self.store.generation() else {
+        let Some(current) = self.store.stored_record().cloned() else {
             return Err(TestCaseError::fail(
                 "selected refresh without a stored generation",
             ));
         };
         let change = StoreChange {
-            intended: Store::Refreshing(current),
-            old_retired: Some(current),
+            intended: Store::Refreshing(current.clone()),
+            old_retired: Some(current.metadata.generation),
             new_used: None,
-            new_pair: None,
+            new_grant: None,
+            consumes_grant: false,
         };
         if plan.persistence != Persistence::Succeeded && plan.failure_stage == CommitStage::Initial
         {
@@ -252,11 +278,16 @@ impl Model {
         } = plan;
         if !grant {
             self.mark("grant:rejected");
-            if let Some(generation) = self.store.generation() {
-                self.store = Store::NeedsDeviceFlow(generation);
+            if let Some(record) = self.store.stored_record().cloned() {
+                self.store = Store::NeedsDeviceFlow(record);
             }
             self.refresh_witness();
             return Ok(());
+        }
+        if matches!(self.store, Store::Ready(_)) {
+            return Err(TestCaseError::fail(
+                "observed a new grant while a ready credential is stored",
+            ));
         }
         let generation = self.fresh_generation();
         let metadata = CredentialMetadata::new(
@@ -283,28 +314,39 @@ impl Model {
         self.granted.push(pair);
         self.mark("grant:recorded");
         if persistence != Persistence::Succeeded && failure_stage == CommitStage::Publication {
-            let change = StoreChange {
-                intended: Store::Ready { metadata },
-                old_retired: None,
-                new_used: Some(generation),
-                new_pair: None,
-            };
+            let change = Self::ready_change(
+                metadata,
+                pair,
+                generation,
+                persistence == Persistence::FailedNew,
+            );
             // A failed publication write emits nothing; a failed-new write
             // leaves the complete new record without a recorded witness.
             self.witness_current = false;
             self.fail_commit(change, persistence)?;
             return Ok(());
         }
-        let change = StoreChange {
-            intended: Store::Ready { metadata },
-            old_retired: None,
-            new_used: Some(generation),
-            new_pair: None,
-        };
+        let change = Self::ready_change(metadata, pair, generation, true);
         self.witness_current = false;
         self.commit_transition(change)?;
         self.finish_publication(generation, post_commit_refused, post_ok);
         Ok(())
+    }
+
+    /// Builds the durable `Ready` change that publishes a granted pair.
+    fn ready_change(
+        metadata: CredentialMetadata,
+        pair: GrantPair,
+        generation: CredentialGeneration,
+        consumes_grant: bool,
+    ) -> StoreChange {
+        StoreChange {
+            intended: Store::Ready(StoredRecord { metadata, pair }),
+            old_retired: None,
+            new_used: Some(generation),
+            new_grant: None,
+            consumes_grant,
+        }
     }
 
     /// Applies the publication outcome after a durable `Ready` commit.

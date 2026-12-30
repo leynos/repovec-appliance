@@ -141,6 +141,7 @@ pub open spec fn step_accept_validation(
         && same_store(pre.store, post.store)
         && same_pair(pre.pair, post.pair)
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
         && post.witness == record_witness(pre.witness, pre.store.generation)
         && output == Output::None
 }
@@ -160,6 +161,7 @@ pub open spec fn step_invalidate(
         && commit_allowed(pre.store, commit, post.store)
         && same_pair(pre.pair, post.pair)
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
         && post.witness == witness_after_invalidate(commit, generation, pre, post)
         && output == Output::None
 }
@@ -178,6 +180,7 @@ pub open spec fn step_refresh_intent(
         && commit_allowed(pre.store, commit, post.store)
         && same_pair(pre.pair, post.pair)
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
         && post.witness == pre.witness
         && output == Output::None
 }
@@ -205,6 +208,7 @@ pub open spec fn step_device_retire(
         && commit_allowed(pre.store, commit, post.store)
         && same_pair(pre.pair, post.pair)
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
         && post.witness == (if applies(pre.store, Intent::NeedsDeviceFlow, post.store)
             && store_changed(pre, post)
         {
@@ -215,8 +219,9 @@ pub open spec fn step_device_retire(
         && output == Output::None
 }
 
-/// Returns whether a replacement pair is consistent with its Ready view and
-/// was observed from an external grant.
+/// Returns whether a replacement pair is consistent with its Ready view, was
+/// the most recent external grant, and that grant has not been consumed by an
+/// earlier replacement.
 pub open spec fn replacement_pair_matches(pair: Pair, world: World) -> bool {
     pair.access != 0
         && same_pair(world.pair, pair)
@@ -240,11 +245,12 @@ pub open spec fn step_replacement(
     post: World,
     output: Output,
 ) -> bool {
-    !is_ready(pre.store.view.status) && (
+    replacement_allowed(pre, pair) && (
         if commit_is(commit, Intent::Ready(generation), true) {
             applies(pre.store, Intent::Ready(generation), post.store)
                 && replacement_pair_matches(pair, post)
                 && post.granted == pre.granted
+                && post.consumed == pre.consumed.push(last_grant_index(pre.granted))
                 && (if !obs.post_commit_refused
                     && obs.clock_consistent
                     && publication_allowed(post.store.view, obs.now)
@@ -267,6 +273,7 @@ pub open spec fn step_replacement(
                 && ((same_world(pre, post))
                     || (applies(pre.store, Intent::Ready(generation), post.store)
                         && replacement_pair_matches(pair, post)
+                        && post.consumed == pre.consumed.push(last_grant_index(pre.granted))
                         && post.witness == 0nat))
         }
     )
@@ -286,6 +293,7 @@ pub open spec fn step_reject(
         && same_store(post.store, apply_rejection(pre.store, reported))
         && same_pair(pre.pair, post.pair)
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
         && post.witness == (if store_changed(pre, post) {
             0nat
         } else {
@@ -298,7 +306,12 @@ pub open spec fn step_reject(
 ///
 /// The grant does not change the durable store or the currently held pair; it
 /// extends the grant provenance history with the complete pair so a later
-/// replacement can commit and publish exactly that pair.
+/// replacement can commit and publish exactly that pair. A grant is observed
+/// only while recovering from a retired or unfinished-refresh record, never
+/// while a `Ready` record already holds the latest grant. A refresh grant also
+/// carries no refresh credential when the recovered record advertised none;
+/// the production kernel accepts only the complete granted pair for the new
+/// record.
 pub open spec fn step_grant(
     pair: Pair,
     pre: World,
@@ -309,6 +322,8 @@ pub open spec fn step_grant(
         && same_pair(pre.pair, post.pair)
         && post.witness == pre.witness
         && post.granted == pre.granted.push(pair)
+        && post.consumed == pre.consumed
+        && !is_ready(pre.store.view.status)
         && output == Output::None
 }
 
@@ -320,6 +335,7 @@ pub open spec fn step_restart(pre: World, post: World, output: Output) -> bool {
     commit_allowed(pre.store, Commit::Restart, post.store)
         && same_pair(pre.pair, post.pair)
         && post.granted == pre.granted
+        && post.consumed == pre.consumed
         && post.witness == 0nat
         && output == Output::None
 }

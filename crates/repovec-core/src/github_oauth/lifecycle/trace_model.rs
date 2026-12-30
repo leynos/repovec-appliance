@@ -1,13 +1,16 @@
 //! Generated-history test against an independent abstract model.
 //!
 //! The model keeps its own durable store, retired and issued-generation
-//! histories, witness flag, and emitted output. It applies each decision and
-//! injects persistence outcomes, including old-or-new complete records after a
-//! failed write. After every step it checks that a credential is released only
-//! while current and usable, a retired generation is never released or reused,
-//! a stale rejection leaves the store unchanged, failed persistence emits
-//! nothing, a publication follows a post-commit freshness check, and a restart
-//! from an interrupted refresh requires device authorization.
+//! histories, process-scoped witness flag, external-grant pair provenance, and
+//! emitted output. It applies each decision and injects persistence outcomes,
+//! including old-or-new records after a failed write. After every step it
+//! checks that a credential is released only while current, usable, and
+//! witnessed by this process, that every stored access identity came from an
+//! observed grant, that a retired generation is never released or reused, that
+//! a stale rejection leaves the store unchanged, that failed persistence emits
+//! nothing, that a publication follows a post-commit freshness check, and that
+//! a restart from an interrupted refresh clears the witness and requires
+//! device authorization.
 
 use proptest::prelude::*;
 
@@ -95,17 +98,29 @@ enum ReportTarget {
 enum Store {
     /// No stored record.
     Empty,
-    /// A ready credential with its in-process witness flag.
+    /// A ready credential.
     Ready {
         /// Persisted metadata.
         metadata: CredentialMetadata,
-        /// Whether the model holds a witness for this generation.
-        witnessed: bool,
     },
     /// An unfinished refresh for the named generation.
     Refreshing(CredentialGeneration),
     /// A retired credential for the named generation.
     NeedsDeviceFlow(CredentialGeneration),
+}
+
+/// Complete access/refresh token identity observed from one external grant.
+///
+/// The model uses the issued generation as the access identity and, when the
+/// credential has a refresh token, the same value as the refresh identity.
+/// A publication may only name a pair recorded here, and the current pair is
+/// checked against the advertised metadata.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct GrantPair {
+    /// Access-token identity; zero marks an absent credential.
+    access: u128,
+    /// Refresh-token identity; `None` when the credential has no refresh token.
+    refresh: Option<u128>,
 }
 
 /// One store transition together with its generation-history updates.
@@ -116,6 +131,8 @@ struct StoreChange {
     old_retired: Option<CredentialGeneration>,
     /// Fresh generation issued by this transition, when any.
     new_used: Option<CredentialGeneration>,
+    /// Complete pair identity introduced by this transition, when any.
+    new_pair: Option<GrantPair>,
 }
 
 /// External grant and persistence inputs for one refresh or device-flow step.

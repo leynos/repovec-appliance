@@ -240,6 +240,9 @@ fn deterministic_histories_cover_every_state_and_action() -> Result<(), TestCase
         "report:superseded",
         "restart",
         "restart:refreshing",
+        "witness:recorded",
+        "witness:cleared",
+        "grant:recorded",
     ];
     for label in required {
         prop_assert!(

@@ -304,7 +304,56 @@ pub proof fn retirement_is_permanent(pre: Store, commit: Commit, post: Store, ge
     }
 }
 
-/// A rejection report preserves the world invariant, including pair identity.
+/// A sequence containing an element keeps it after a push.
+pub proof fn seq_pair_push_preserves(values: Seq<Pair>, added: Pair, pair: Pair)
+    requires granted_contains(values, pair),
+    ensures granted_contains(values.push(added), pair),
+{
+    broadcast use vstd::seq::group_seq_axioms;
+
+    let index = choose|index: int| 0 <= index < values.len()
+        && #[trigger] values[index].access == pair.access
+        && values[index].refresh == pair.refresh;
+    assert(0 <= index < values.push(added).len());
+    assert(values.push(added)[index].access == pair.access);
+    assert(values.push(added)[index].refresh == pair.refresh);
+}
+
+/// Grant provenance is preserved when a pair identity is unchanged.
+pub proof fn granted_contains_preserved(
+    granted: Seq<Pair>,
+    pre_pair: Pair,
+    post_pair: Pair,
+)
+    requires
+        granted_contains(granted, pre_pair),
+        post_pair.access == pre_pair.access,
+        post_pair.refresh == pre_pair.refresh,
+    ensures granted_contains(granted, post_pair),
+{
+    let index = choose|index: int| 0 <= index < granted.len()
+        && #[trigger] granted[index].access == pre_pair.access
+        && granted[index].refresh == pre_pair.refresh;
+    assert(0 <= index < granted.len());
+    assert(granted[index].access == post_pair.access);
+    assert(granted[index].refresh == post_pair.refresh);
+}
+
+/// A pushed pair identity is present in the resulting grant history.
+pub proof fn seq_pair_push_contains_added(values: Seq<Pair>, added: Pair)
+    ensures granted_contains(values.push(added), added),
+{
+    broadcast use vstd::seq::group_seq_axioms;
+
+    let index = values.len() as int;
+    assert(0 <= index < values.push(added).len());
+    assert(values.push(added)[index].access == added.access);
+    assert(values.push(added)[index].refresh == added.refresh);
+}
+
+/// A record whose status is not Empty implies an empty pair identity only at
+/// the initial world: the empty record has no grant provenance requirement,
+/// while every other record's pair is preserved by transitions.
 pub proof fn rejection_preserves_invariant(pre: World, reported: nat)
     requires world_invariant(pre),
     ensures world_invariant(World {
@@ -313,6 +362,14 @@ pub proof fn rejection_preserves_invariant(pre: World, reported: nat)
             access: pre.pair.access,
             refresh: pre.pair.refresh,
         },
+        witness: if is_ready(pre.store.view.status)
+            && reported == pre.store.generation
+        {
+            0nat
+        } else {
+            pre.witness
+        },
+        granted: pre.granted,
     }),
 {
     if is_ready(pre.store.view.status) && reported == pre.store.generation {
@@ -342,6 +399,10 @@ pub proof fn rejection_preserves_invariant(pre: World, reported: nat)
             == Status::NeedsDeviceFlow);
     } else {
         assert(same_store(apply_rejection(pre.store, reported), pre.store));
+        assert(pre.store.view.status != Status::Empty
+            ==> granted_contains(pre.granted, pre.pair));
+        assert(pre.witness != 0
+            ==> pre.store.generation == pre.witness);
     }
 }
 

@@ -22,11 +22,12 @@ use super::{
     },
     CommitStage,
     Emitted,
+    GrantPair,
     GrantPlan,
     Persistence,
     Store,
     StoreChange,
-    model::Model,
+    model::{Model, current_pair},
 };
 impl Model {
     /// Returns whether a generation has never been issued or retired.
@@ -79,13 +80,18 @@ impl Model {
         Ok(())
     }
 
-    /// Commits a complete intended store, recording its generation history.
+    /// Commits a complete intended store, recording its generation history
+    /// and grant provenance.
     pub(super) fn commit_transition(&mut self, change: StoreChange) -> Result<(), TestCaseError> {
         self.retire_old(change.old_retired);
         if let Some(new) = change.new_used {
             self.record_new_generation(new)?;
         }
         self.store = change.intended;
+        if let Some(pair) = change.new_pair {
+            self.granted.push(pair);
+        }
+        self.refresh_witness();
         self.mark("persistence:succeeded");
         Ok(())
     }
@@ -131,18 +137,21 @@ impl Model {
             },
             metadata.has_refresh,
         );
-        let intended = Store::Ready {
-            metadata: rotated,
-            witnessed: false,
-        };
+        let intended = Store::Ready { metadata: rotated };
         let old = metadata.generation;
         let change = StoreChange {
             intended,
             old_retired: Some(old),
             new_used: Some(generation),
+            new_pair: Some(GrantPair {
+                access: generation.to_u128(),
+                refresh: metadata.has_refresh.then(|| generation.to_u128()),
+            }),
         };
         if persistence != Persistence::Succeeded {
-            return self.fail_commit(change, persistence);
+            self.fail_commit(change, persistence)?;
+            self.refresh_witness();
+            return Ok(());
         }
         self.commit_transition(change)
     }
@@ -176,13 +185,7 @@ impl Model {
                 "released despite rejected or transient validation evidence",
             ));
         }
-        let witnessed = matches!(
-            self.store,
-            Store::Ready {
-                witnessed: true,
-                ..
-            }
-        );
+        let witnessed = matches!(self.store, Store::Ready { .. }) && self.witness_current;
         if !(matches!(validation, ValidationEvidence::Accepted) || witnessed) {
             return Err(TestCaseError::fail(
                 "released without an accepted validation or a witness",
@@ -226,6 +229,7 @@ impl Model {
             intended: Store::Refreshing(current),
             old_retired: Some(current),
             new_used: None,
+            new_pair: None,
         };
         if plan.persistence != Persistence::Succeeded && plan.failure_stage == CommitStage::Initial
         {
@@ -250,6 +254,7 @@ impl Model {
             if let Some(generation) = self.store.generation() {
                 self.store = Store::NeedsDeviceFlow(generation);
             }
+            self.refresh_witness();
             return Ok(());
         }
         let generation = self.fresh_generation();
@@ -270,27 +275,36 @@ impl Model {
             time.now.get().saturating_add(storage_advance),
         ));
         let post_ok = decide_publication(&metadata, post_time).is_ok();
+        let pair = GrantPair {
+            access: generation.to_u128(),
+            refresh: None,
+        };
+        self.granted.push(pair);
+        self.mark("grant:recorded");
         if persistence != Persistence::Succeeded && failure_stage == CommitStage::Publication {
             let change = StoreChange {
-                intended: Store::Ready {
-                    metadata,
-                    witnessed: false,
-                },
+                intended: Store::Ready { metadata },
                 old_retired: None,
                 new_used: Some(generation),
+                new_pair: None,
             };
-            return self.fail_commit(change, persistence);
+            // A failed publication write emits nothing; a failed-new write
+            // leaves the complete new record without a recorded witness.
+            self.witness_current = false;
+            self.fail_commit(change, persistence)?;
+            return Ok(());
         }
         let change = StoreChange {
-            intended: Store::Ready {
-                metadata,
-                witnessed: post_ok,
-            },
+            intended: Store::Ready { metadata },
             old_retired: None,
             new_used: Some(generation),
+            new_pair: None,
         };
+        self.witness_current = false;
         self.commit_transition(change)?;
         if post_ok {
+            self.witness_current = true;
+            self.mark("witness:recorded");
             self.emitted = Emitted::Publication(generation);
         } else {
             self.mark("publication:post-check-failed");
@@ -323,6 +337,25 @@ impl Model {
                 "every retired generation must have been issued",
             );
         }
+        if let Some(pair) = current_pair(&self.store) {
+            prop_assert!(
+                self.granted.iter().any(|grant| grant.access == pair.access),
+                "a stored access identity must come from an observed grant; store={:?}",
+                self.store,
+            );
+        }
+        if self.witness_current {
+            let Store::Ready { metadata } = &self.store else {
+                return Err(TestCaseError::fail(
+                    "a witness must name a ready credential",
+                ));
+            };
+            prop_assert_ne!(
+                metadata.generation.to_u128(),
+                0,
+                "a witnessed credential must have a non-zero generation",
+            );
+        }
         Ok(())
     }
 
@@ -348,11 +381,7 @@ impl Model {
                 Ok(())
             }
             Emitted::Publication(generation) => {
-                let Store::Ready {
-                    metadata,
-                    witnessed,
-                } = &self.store
-                else {
+                let Store::Ready { metadata } = &self.store else {
                     return Err(TestCaseError::fail(
                         "a publication must leave a ready credential",
                     ));
@@ -362,7 +391,10 @@ impl Model {
                     generation,
                     "a publication must name the newly committed generation",
                 );
-                prop_assert!(*witnessed, "a publication must mark a current witness");
+                prop_assert!(
+                    self.witness_current,
+                    "a publication must mark a current witness",
+                );
                 prop_assert!(
                     !self.retired.contains(&generation),
                     "a publication must not name a retired generation",

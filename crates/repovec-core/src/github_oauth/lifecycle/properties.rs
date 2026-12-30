@@ -303,7 +303,10 @@ proptest! {
     /// Checked deadline arithmetic refines mathematical addition or errors.
     ///
     /// A returned instant equals the mathematical sum, and a representable sum
-    /// whose duration fits the signed range is always returned.
+    /// whose duration fits the signed range is always returned. This property
+    /// exercises `UnixSeconds::checked_add` itself over generated bases and
+    /// durations, complementing the `checked_deadline` model in
+    /// `verus/github_token_lifecycle_proof.rs`.
     #[test]
     fn checked_addition_refines_mathematical_addition(
         base in any::<i64>(),

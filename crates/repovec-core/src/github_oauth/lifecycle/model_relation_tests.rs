@@ -1,10 +1,17 @@
-//! Direct comparison between the Rust kernel and the Verus decision relation.
+//! Sampled consistency check between the Rust kernel and a transcription of
+//! the Verus decision relation.
 //!
-//! The independent model below mirrors `spec_decision` and the relational
-//! branches in `verus/github_token_lifecycle_model.rs` without calling the
-//! production policy helpers. It checks the Rust `decide_lifecycle` result over
-//! well-formed generated metadata, states, and observations, and records the
-//! checked-addition conversion example that the formal arithmetic model covers.
+//! The Rust model below is a separate transcription of `spec_decision` and the
+//! relational branches in `verus/github_token_lifecycle_model.rs`, written
+//! without calling the production policy helpers. It checks the Rust
+//! `decide_lifecycle` result over well-formed generated metadata, states, and
+//! observations. This is sampled consistency evidence, not a formal equivalence
+//! between the two implementations; the Verus relation and its theorems remain
+//! the unbounded contract, and a change to that relation must be mirrored here
+//! deliberately. The checked-addition test records the `i64` conversion and
+//! bounds case that `verus/github_token_lifecycle_proof.rs` models; the broader
+//! `properties.rs` property checks `UnixSeconds::checked_add` itself over
+//! generated bases and durations.
 
 use std::time::Duration;
 
@@ -275,7 +282,8 @@ fn arb_state_and_observation() -> impl Strategy<Value = (LifecycleState, Lifecyc
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
-    /// The Rust kernel agrees with the independent Verus decision relation.
+    /// The Rust kernel agrees with the transcribed Verus decision relation over
+    /// sampled generated inputs.
     #[test]
     fn rust_kernel_matches_the_independent_decision_relation(
         (state, observation, witnessed) in arb_state_and_observation(),
@@ -292,7 +300,7 @@ proptest! {
         prop_assert_eq!(
             actual,
             expected,
-            "kernel decision for {:?} with {:?} must match the independent relation",
+            "kernel decision for {:?} with {:?} must match the transcribed Verus relation",
             state,
             observation,
         );

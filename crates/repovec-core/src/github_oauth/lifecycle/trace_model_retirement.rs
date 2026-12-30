@@ -18,6 +18,7 @@ impl Model {
                 intended: Store::NeedsDeviceFlow(generation),
                 old_retired: Some(generation),
                 new_used: None,
+                new_pair: None,
             };
             if plan.persistence != Persistence::Succeeded
                 && plan.failure_stage == CommitStage::Initial
@@ -47,6 +48,7 @@ impl Model {
             intended: Store::NeedsDeviceFlow(generation),
             old_retired: Some(generation),
             new_used: None,
+            new_pair: None,
         };
         if persistence != Persistence::Succeeded {
             return self.fail_commit(change, persistence);

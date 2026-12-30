@@ -28,6 +28,7 @@ use super::{
         decide_rejection,
     },
     Emitted,
+    GrantPair,
     GrantPlan,
     Op,
     ReportTarget,
@@ -55,6 +56,10 @@ pub(super) struct Model {
     pub(super) retired: Vec<CredentialGeneration>,
     /// Generations the model has issued into a durable record.
     pub(super) used: Vec<CredentialGeneration>,
+    /// Complete access/refresh grant provenance observed by the model.
+    pub(super) granted: Vec<GrantPair>,
+    /// Whether the model's process witness records the current generation.
+    pub(super) witness_current: bool,
     /// Next fresh generation candidate; retired and used labels are skipped.
     pub(super) next_generation: u128,
     /// Output emitted by the most recent operation.
@@ -66,23 +71,27 @@ pub(super) struct Model {
 impl Model {
     /// Builds a model whose initial durable record is the supplied metadata.
     pub(super) fn new(initial: Option<CredentialMetadata>) -> Self {
+        let granted = initial
+            .as_ref()
+            .map(|metadata| GrantPair {
+                access: metadata.generation.to_u128(),
+                refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
+            })
+            .into_iter()
+            .collect();
         let (store, used) = initial.map_or_else(
             || (Store::Empty, Vec::new()),
             |metadata| {
                 let generation = metadata.generation;
-                (
-                    Store::Ready {
-                        metadata,
-                        witnessed: false,
-                    },
-                    vec![generation],
-                )
+                (Store::Ready { metadata }, vec![generation])
             },
         );
         Self {
             store,
             retired: Vec::new(),
             used,
+            granted,
+            witness_current: false,
             next_generation: 1_u128 << 100,
             emitted: Emitted::None,
             coverage: BTreeSet::new(),
@@ -159,6 +168,7 @@ impl Model {
                 );
                 self.retired.push(reported_generation);
                 self.store = retire(&self.store);
+                self.refresh_witness();
                 self.mark("report:retire");
                 Ok(())
             }
@@ -234,9 +244,8 @@ impl Model {
             LifecycleDecision::Validate => {
                 // The invocation's own validation accepts this credential; a
                 // rejection is offered directly as evidence by another op.
-                if let Store::Ready { witnessed, .. } = &mut self.store {
-                    *witnessed = true;
-                }
+                self.witness_current = matches!(self.store, Store::Ready { .. });
+                self.mark("witness:recorded");
                 Ok(())
             }
             LifecycleDecision::InvalidateRejected => self.invalidate_rejected(*persistence),
@@ -258,6 +267,10 @@ impl Model {
             self.mark("restart:refreshing");
         }
         self.store = restart(self.store.clone());
+        if self.witness_current {
+            self.mark("witness:cleared");
+        }
+        self.witness_current = false;
         self.mark("restart");
     }
 
@@ -296,12 +309,9 @@ impl Model {
     fn state(&self) -> LifecycleState {
         match &self.store {
             Store::Empty => LifecycleState::Empty,
-            Store::Ready {
-                metadata,
-                witnessed,
-            } => LifecycleState::Ready {
+            Store::Ready { metadata } => LifecycleState::Ready {
                 metadata: metadata.clone(),
-                witness: if *witnessed {
+                witness: if self.witness_current {
                     Witness::Witnessed
                 } else {
                     Witness::Unwitnessed
@@ -342,6 +352,16 @@ impl Model {
         self.mark(label);
     }
 
+    /// Clears the process witness when the store is no longer ready for the
+    /// witnessed generation.
+    pub(super) fn refresh_witness(&mut self) {
+        let is_ready = matches!(self.store, Store::Ready { .. });
+        if !is_ready && self.witness_current {
+            self.witness_current = false;
+            self.mark("witness:cleared");
+        }
+    }
+
     /// Returns the coverage labels recorded so far.
     #[cfg(test)]
     pub(super) fn coverage(&self) -> &BTreeSet<&'static str> { &self.coverage }
@@ -360,11 +380,23 @@ fn retire(store: &Store) -> Store {
 /// interrupted refresh still retires its generation.
 fn restart(store: Store) -> Store {
     match store {
-        Store::Refreshing(_) => retire(&store),
-        Store::Ready { metadata, .. } => Store::Ready {
-            metadata,
-            witnessed: false,
-        },
+        Store::Refreshing(generation) => Store::NeedsDeviceFlow(generation),
         other => other,
+    }
+}
+
+/// Returns the current pair identity implied by the stored metadata, when a
+/// credential is recorded.
+pub(super) fn current_pair(store: &Store) -> Option<GrantPair> {
+    match store {
+        Store::Ready { metadata } => Some(GrantPair {
+            access: metadata.generation.to_u128(),
+            refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
+        }),
+        Store::Refreshing(generation) | Store::NeedsDeviceFlow(generation) => Some(GrantPair {
+            access: generation.to_u128(),
+            refresh: Some(generation.to_u128()),
+        }),
+        Store::Empty => None,
     }
 }

@@ -58,12 +58,19 @@ pub struct Pair {
     pub refresh: nat,
 }
 
-/// The abstract world: durable store plus the current credential pair.
+/// The abstract world: durable store, current credential pair, and the
+/// process-scoped witness and grant provenance the application records.
 pub struct World {
     /// Durable store state.
     pub store: Store,
     /// Identity of the current access/refresh pair.
     pub pair: Pair,
+    /// Generation this process witnessed by validation or publication, or `0`
+    /// when the process holds no witness. A restart clears it.
+    pub witness: nat,
+    /// Complete access/refresh pairs observed from external grants. A
+    /// replacement may only commit or publish a pair present here.
+    pub granted: Seq<Pair>,
 }
 
 /// Returns whether the value appears in a generation history.
@@ -110,6 +117,78 @@ pub open spec fn same_world(pre: World, post: World) -> bool {
     same_store(pre.store, post.store)
         && post.pair.access == pre.pair.access
         && post.pair.refresh == pre.pair.refresh
+        && post.witness == pre.witness
+        && post.granted == pre.granted
+}
+
+/// Returns whether a pair identity appears in the external grant history.
+pub open spec fn granted_contains(granted: Seq<Pair>, pair: Pair) -> bool {
+    exists|index: int| 0 <= index < granted.len()
+        && #[trigger] granted[index].access == pair.access
+        && granted[index].refresh == pair.refresh
+}
+
+/// Returns the process witness after recording `generation` as witnessed.
+pub open spec fn record_witness(witness: nat, generation: nat) -> nat {
+    if generation == 0 {
+        witness
+    } else {
+        generation
+    }
+}
+
+/// Returns the process witness after a durable transition records the
+/// observed validation or publication for `generation`.
+///
+/// A rejection report or an invalidation that rotates the stored generation
+/// clears an existing witness, because the witnessed generation is no longer
+/// the stored credential. Other transitions keep the witness; a restart is
+/// modelled separately because the process state is discarded.
+pub open spec fn witness_after_commit(
+    commit: Commit,
+    generation: nat,
+    recorded: (nat, bool),
+    witness: nat,
+) -> nat {
+    match commit {
+        Commit::Restart => 0nat,
+        Commit::Applied(intent) => match intent {
+            Intent::InvalidateRejected(generation) => record_witness(witness, generation),
+            _ => if recorded.1 && recorded.0 == generation {
+                record_witness(witness, generation)
+            } else {
+                witness
+            },
+        },
+        Commit::Failed(_) => witness,
+    }
+}
+
+/// Returns the process witness after a rejected-generation invalidation.
+pub open spec fn witness_after_invalidate(
+    commit: Commit,
+    generation: nat,
+    pre: World,
+    post: World,
+) -> nat {
+    if applies(pre.store, Intent::InvalidateRejected(generation), post.store)
+        && !same_store(pre.store, post.store)
+    {
+        0nat
+    } else {
+        pre.witness
+    }
+}
+
+/// The world invariant combines release, generation, pair consistency, and
+/// grant provenance.
+pub open spec fn world_invariant(world: World) -> bool {
+    release_invariant(world.store) && generation_invariant(world.store)
+        && pair_matches_view(world)
+        && (world.store.view.status != Status::Empty
+            ==> granted_contains(world.granted, world.pair))
+        && (world.witness != 0
+            ==> world.store.generation == world.witness)
 }
 
 /// Returns whether two pairs have the same identity.
@@ -159,12 +238,6 @@ pub open spec fn pair_matches_view(world: World) -> bool {
         world.pair.access != 0
             && (world.store.view.has_refresh <==> world.pair.refresh != 0)
     }
-}
-
-/// The world invariant combines release, generation, and pair consistency.
-pub open spec fn world_invariant(world: World) -> bool {
-    release_invariant(world.store) && generation_invariant(world.store)
-        && pair_matches_view(world)
 }
 
 /// Returns whether a freshly issued credential may be published at `now`.

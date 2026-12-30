@@ -38,6 +38,8 @@ pub enum Action {
     Replacement(Pair, nat, Commit),
     /// Record a rejection naming a generation.
     Reject(nat),
+    /// Observe one external grant and remember its complete pair identity.
+    Grant(Pair),
     /// Reload the durable record after a process restart.
     Restart,
 }
@@ -65,7 +67,25 @@ pub open spec fn commit_is(commit: Commit, intent: Intent, is_applied: bool) -> 
     }
 }
 
+/// Returns whether a world's process witness agrees with the observation.
+pub open spec fn witness_matches(world: World, obs: Obs) -> bool {
+    obs.witnessed <==> (world.witness != 0 && world.witness == world.store.generation)
+}
+
+/// Returns whether an event records a durable transition of the same store.
+///
+/// `same_store` holds for a failed write that kept the old record and for a
+/// redundant commit that was already applied; both leave the process witness
+/// as it was.
+pub open spec fn store_changed(pre: World, post: World) -> bool {
+    !same_store(pre.store, post.store)
+}
+
 /// Contract for a direct-use event.
+///
+/// A release requires the observation's witness flag to agree with the
+/// process witness recorded in the world, so an unattempted validation can
+/// release only a generation this process witnessed.
 pub open spec fn step_direct_use(
     obs: Obs,
     pre: World,
@@ -73,23 +93,35 @@ pub open spec fn step_direct_use(
     output: Output,
 ) -> bool {
     allowed_decision(pre.store.view, obs, Decision::Use)
+        && witness_matches(pre, obs)
         && same_world(pre, post)
         && output == Output::Use(pre.store.generation, pre.pair.access)
 }
 
 /// Contract for a passive observation or validation event.
+///
+/// A successful validation records the current generation as the process
+/// witness; other passive decisions keep the world unchanged.
 pub open spec fn step_passive(
     obs: Obs,
     pre: World,
     post: World,
     output: Output,
 ) -> bool {
-    same_world(pre, post) && output == Output::None && (
-        allowed_decision(pre.store.view, obs, Decision::Validate)
-        || allowed_decision(pre.store.view, obs, Decision::Retryable)
-        || allowed_decision(pre.store.view, obs, Decision::FailClosed)
-        || allowed_decision(pre.store.view, obs, Decision::ConfigurationRequired)
-        || allowed_decision(pre.store.view, obs, Decision::ReauthenticationRequired)
+    output == Output::None && (
+        (allowed_decision(pre.store.view, obs, Decision::Validate)
+            && same_store(pre.store, post.store)
+            && same_pair(pre.pair, post.pair)
+            && post.granted == pre.granted
+            && post.witness == record_witness(pre.witness, pre.store.generation))
+        || (allowed_decision(pre.store.view, obs, Decision::Retryable)
+            && same_world(pre, post))
+        || (allowed_decision(pre.store.view, obs, Decision::FailClosed)
+            && same_world(pre, post))
+        || (allowed_decision(pre.store.view, obs, Decision::ConfigurationRequired)
+            && same_world(pre, post))
+        || (allowed_decision(pre.store.view, obs, Decision::ReauthenticationRequired)
+            && same_world(pre, post))
     )
 }
 
@@ -107,6 +139,8 @@ pub open spec fn step_invalidate(
             || commit_is(commit, Intent::InvalidateRejected(generation), false))
         && commit_allowed(pre.store, commit, post.store)
         && same_pair(pre.pair, post.pair)
+        && post.granted == pre.granted
+        && post.witness == witness_after_invalidate(commit, generation, pre, post)
         && output == Output::None
 }
 
@@ -123,10 +157,15 @@ pub open spec fn step_refresh_intent(
             || commit_is(commit, Intent::Refreshing, false))
         && commit_allowed(pre.store, commit, post.store)
         && same_pair(pre.pair, post.pair)
+        && post.granted == pre.granted
+        && post.witness == pre.witness
         && output == Output::None
 }
 
 /// Contract for retiring a ready or refreshing generation.
+///
+/// A retirement that durably applies clears any existing witness, because the
+/// witnessed generation is no longer ready.
 pub open spec fn step_device_retire(
     obs: Obs,
     commit: Commit,
@@ -145,21 +184,33 @@ pub open spec fn step_device_retire(
             || commit_is(commit, Intent::NeedsDeviceFlow, false))
         && commit_allowed(pre.store, commit, post.store)
         && same_pair(pre.pair, post.pair)
+        && post.granted == pre.granted
+        && post.witness == (if applies(pre.store, Intent::NeedsDeviceFlow, post.store)
+            && store_changed(pre, post)
+        {
+            0nat
+        } else {
+            pre.witness
+        })
         && output == Output::None
 }
 
-/// Returns whether a replacement pair is consistent with its Ready view.
-pub open spec fn replacement_pair_matches(pair: Pair, post: World) -> bool {
+/// Returns whether a replacement pair is consistent with its Ready view and
+/// was observed from an external grant.
+pub open spec fn replacement_pair_matches(pair: Pair, world: World) -> bool {
     pair.access != 0
-        && same_pair(post.pair, pair)
-        && (post.store.view.has_refresh <==> pair.refresh != 0)
+        && same_pair(world.pair, pair)
+        && (world.store.view.has_refresh <==> pair.refresh != 0)
+        && granted_contains(world.granted, pair)
 }
 
 /// Contract for committing a replacement credential pair as Ready.
 ///
 /// A failed commit may leave the old complete record or the complete new
-/// record, but always emits nothing. A successful commit emits the new pair
-/// only when the post-commit freshness check passes.
+/// record, but always emits nothing. A successful commit records the fresh
+/// generation as the process witness and emits the new pair only when the
+/// post-commit freshness check passes; post-commit cancellation or a budget
+/// or clock refusal leaves the committed record and emits nothing.
 pub open spec fn step_replacement(
     obs: Obs,
     pair: Pair,
@@ -173,6 +224,7 @@ pub open spec fn step_replacement(
         if commit_is(commit, Intent::Ready(generation), true) {
             applies(pre.store, Intent::Ready(generation), post.store)
                 && replacement_pair_matches(pair, post)
+                && post.granted == pre.granted
                 && (if obs.clock_consistent
                     && publication_allowed(post.store.view, obs.now)
                 {
@@ -180,21 +232,28 @@ pub open spec fn step_replacement(
                         generation,
                         pair.access,
                         pair.refresh,
+                    ) && post.witness == record_witness(
+                        pre.witness,
+                        generation,
                     )
                 } else {
-                    output == Output::None
+                    output == Output::None && post.witness == 0nat
                 })
         } else {
             commit_is(commit, Intent::Ready(generation), false)
                 && output == Output::None
+                && post.granted == pre.granted
                 && ((same_world(pre, post))
                     || (applies(pre.store, Intent::Ready(generation), post.store)
-                        && replacement_pair_matches(pair, post)))
+                        && replacement_pair_matches(pair, post)
+                        && post.witness == 0nat))
         }
     )
 }
 
 /// Contract for recording a credential rejection.
+///
+/// A rejection that retires the current generation clears any witness.
 pub open spec fn step_reject(
     obs: Obs,
     reported: nat,
@@ -205,13 +264,42 @@ pub open spec fn step_reject(
     obs.validation == Validation::Rejected
         && same_store(post.store, apply_rejection(pre.store, reported))
         && same_pair(pre.pair, post.pair)
+        && post.granted == pre.granted
+        && post.witness == (if store_changed(pre, post) {
+            0nat
+        } else {
+            pre.witness
+        })
+        && output == Output::None
+}
+
+/// Contract for observing one external grant.
+///
+/// The grant does not change the durable store or the currently held pair; it
+/// extends the grant provenance history with the complete pair so a later
+/// replacement can commit and publish exactly that pair.
+pub open spec fn step_grant(
+    pair: Pair,
+    pre: World,
+    post: World,
+    output: Output,
+) -> bool {
+    pair.access != 0 && same_store(pre.store, post.store)
+        && same_pair(pre.pair, post.pair)
+        && post.witness == pre.witness
+        && post.granted == pre.granted.push(pair)
         && output == Output::None
 }
 
 /// Contract for reloading after a restart.
+///
+/// A restart discards the process witness; grant provenance is an external
+/// observation that survives the process.
 pub open spec fn step_restart(pre: World, post: World, output: Output) -> bool {
     commit_allowed(pre.store, Commit::Restart, post.store)
         && same_pair(pre.pair, post.pair)
+        && post.granted == pre.granted
+        && post.witness == 0nat
         && output == Output::None
 }
 
@@ -247,6 +335,7 @@ pub open spec fn step_valid(
             )
         },
         Action::Reject(reported) => step_reject(obs, reported, pre, post, output),
+        Action::Grant(pair) => step_grant(pair, pre, post, output),
         Action::Restart => step_restart(pre, post, output),
     }
 }
@@ -283,6 +372,11 @@ pub open spec fn output_safe(
                 && (post.store.view.has_refresh <==> refresh != 0)
                 && obs.clock_consistent
                 && publication_allowed(post.store.view, obs.now)
+                && post.witness == generation
+                && granted_contains(post.granted, Pair {
+                    access,
+                    refresh,
+                })
                 && (is_refreshing(pre.store.view.status)
                     || is_retired_status(pre.store.view.status)
                     || pre.store.view.status == Status::Empty)

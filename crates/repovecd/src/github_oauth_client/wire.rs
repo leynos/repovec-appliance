@@ -1,4 +1,6 @@
 //! Wire models for OAuth device-flow and refresh HTTP responses.
+//!
+//! They validate lifetimes, token types, and scopes before domain conversion.
 
 use std::time::Duration;
 
@@ -187,6 +189,10 @@ mod tests {
     fn returned_scopes_accept_github_commas_and_oauth_spaces() {
         let scopes = split_scopes("repo,read:org gist").collect::<Vec<_>>();
 
-        assert_eq!(scopes, ["repo", "read:org", "gist"]);
+        assert_eq!(
+            scopes,
+            ["repo", "read:org", "gist"],
+            "scopes must split on both commas and spaces"
+        );
     }
 }

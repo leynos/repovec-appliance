@@ -1,7 +1,10 @@
 //! Shared helpers for the lifecycle operation and its recovery paths.
+//!
+//! They check publication freshness, witness marking, and clock evidence.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use monotony::MonotonicClock;
 use repovec_core::github_oauth::{
     AccessToken,
     IssuedCredential,
@@ -18,6 +21,7 @@ use repovec_core::github_oauth::{
         ValidationEvidence,
         WallClock,
         Witness,
+        decide_publication,
     },
 };
 
@@ -255,6 +259,39 @@ where
     OAuthError: std::error::Error + Send + Sync + 'static,
 {
     configuration_failure(wall.now())
+}
+
+/// Checks both publication deadlines against fresh wall and monotonic time.
+///
+/// The caller uses this before committing a replacement and again after the
+/// durable commit, so a replacement that expires during storage work is never
+/// released or announced as success.
+///
+/// # Errors
+///
+/// Returns `Clock` configuration failure when the wall clock is unusable, and
+/// `Policy` for inconsistent time or an already-expired replacement.
+pub(super) fn publication_check<StoreError, OAuthError>(
+    metadata: &CredentialMetadata,
+    started: Instant,
+    wall: &dyn WallClock,
+    clock: &dyn MonotonicClock,
+) -> Result<UnixSeconds, LifecycleFailure<StoreError, OAuthError>>
+where
+    StoreError: std::error::Error + Send + Sync + 'static,
+    OAuthError: std::error::Error + Send + Sync + 'static,
+{
+    let checked_at = wall_now(wall)?;
+    let elapsed = clock.now().saturating_duration_since(started);
+    decide_publication(
+        metadata,
+        TimeEvidence {
+            now: checked_at,
+            elapsed_since_issue: Some(elapsed),
+        },
+    )
+    .map_err(LifecycleFailure::Policy)?;
+    Ok(checked_at)
 }
 
 /// Fails with `Cancelled` when the caller's signal has fired.

@@ -1,4 +1,6 @@
 //! Unit tests for the pure credential-lifecycle policy.
+//!
+//! They cover expiry, validation, refresh, rejection, and publication rules.
 
 use std::time::Duration;
 

@@ -4,7 +4,14 @@
 //! outcomes: stored credentials, temporary store roots, credential bytes, and
 //! the refresh-then-listing request sequence.
 
-use std::error::Error;
+use std::{
+    error::Error,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use repovec_core::github_oauth::{
@@ -24,7 +31,7 @@ use repovec_test_helpers::recording_http::RecordedRequest;
 use repovecd::{
     github_device_flow::TokenStore,
     github_token_lifecycle::SystemWallClock,
-    github_token_store::EncryptedGitHubTokenStore,
+    github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore},
 };
 
 use crate::listing_composition::ReversibleEncryptor;
@@ -129,10 +136,13 @@ fn store_expired(
         fixture.refresh_secret.is_some(),
     );
     let lease = store.acquire_lease()?;
-    lease.store(&ReadyCredential {
-        credential: fixture.credential(secret),
-        metadata,
-    })?;
+    lease.store(
+        &ReadyCredential {
+            credential: fixture.credential(secret),
+            metadata,
+        },
+        std::time::Duration::from_secs(30),
+    )?;
     Ok(())
 }
 
@@ -219,14 +229,68 @@ pub fn store_user_credential_without_witness(
     let metadata =
         CredentialMetadata::new(CredentialGeneration::from_u128(1), now, lifetime, false);
     let lease = store.acquire_lease()?;
-    lease.store(&ReadyCredential {
-        credential: IssuedCredential {
-            access_token: AccessToken::new(secret, ["repo"]),
-            refresh_token: None,
-            lifetime,
+    lease.store(
+        &ReadyCredential {
+            credential: IssuedCredential {
+                access_token: AccessToken::new(secret, ["repo"]),
+                refresh_token: None,
+                lifetime,
+            },
+            metadata,
         },
-        metadata,
-    })?;
+        std::time::Duration::from_secs(30),
+    )?;
     drop(lease);
     read_credential_bytes(root)
+}
+
+/// A reversible encryptor that counts how often the composition encrypts or
+/// decrypts the stored record.
+#[derive(Clone, Debug)]
+pub struct CountingEncryptor {
+    /// Encrypt attempts observed so far.
+    encrypts: Arc<AtomicUsize>,
+    /// Decrypt attempts observed so far.
+    decrypts: Arc<AtomicUsize>,
+}
+
+impl CountingEncryptor {
+    /// Creates a counting encryptor with fresh counters.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            encrypts: Arc::new(AtomicUsize::new(0)),
+            decrypts: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Returns the number of encrypt attempts observed.
+    #[must_use]
+    pub fn encrypts(&self) -> usize { self.encrypts.load(Ordering::SeqCst) }
+
+    /// Returns the number of decrypt attempts observed.
+    #[must_use]
+    pub fn decrypts(&self) -> usize { self.decrypts.load(Ordering::SeqCst) }
+}
+
+impl CredentialEncryptor for CountingEncryptor {
+    type Error = io::Error;
+
+    fn encrypt(
+        &self,
+        plaintext: &[u8],
+        timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, Self::Error> {
+        self.encrypts.fetch_add(1, Ordering::SeqCst);
+        ReversibleEncryptor.encrypt(plaintext, timeout)
+    }
+
+    fn decrypt(
+        &self,
+        ciphertext: &[u8],
+        timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, Self::Error> {
+        self.decrypts.fetch_add(1, Ordering::SeqCst);
+        ReversibleEncryptor.decrypt(ciphertext, timeout)
+    }
 }

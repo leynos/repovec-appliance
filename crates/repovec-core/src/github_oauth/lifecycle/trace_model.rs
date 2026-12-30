@@ -1,19 +1,53 @@
 //! Generated-history test against an independent abstract model.
 //!
-//! The model keeps its own durable store, retired-generation set, and witness,
-//! and applies the consequence of each decision itself. After every step it
-//! asserts the safety promises: a credential is released only while it is
-//! current and usable, a retired generation is never released again, a stale
-//! rejection leaves the store unchanged, a failed publication releases nothing,
-//! and a restart from an interrupted refresh requires device authorization.
+//! The model keeps its own durable store, retired and issued-generation
+//! histories, witness flag, and emitted output. It applies each decision and
+//! injects persistence outcomes, including old-or-new complete records after a
+//! failed write. After every step it checks that a credential is released only
+//! while current and usable, a retired generation is never released or reused,
+//! a stale rejection leaves the store unchanged, failed persistence emits
+//! nothing, a publication follows a post-commit freshness check, and a restart
+//! from an interrupted refresh requires device authorization.
 
 use proptest::prelude::*;
 
 use super::{
     CredentialGeneration,
     CredentialMetadata,
+    TimeEvidence,
     properties::{arb_lifetime, arb_metadata},
 };
+
+/// Outcome of a durable commit attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Persistence {
+    /// The complete new record became durable.
+    Succeeded,
+    /// The write failed and the old complete record remains visible.
+    FailedOld,
+    /// The write failed after the new complete record became visible.
+    FailedNew,
+}
+
+/// Which durable commit a simulated failure targets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CommitStage {
+    /// The intent or retirement commit before external work.
+    Initial,
+    /// The final Ready publication commit after an external grant.
+    Publication,
+}
+
+/// Output emitted by one abstract operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Emitted {
+    /// Nothing was released.
+    None,
+    /// The current stored access credential was released.
+    Use(CredentialGeneration),
+    /// A new replacement credential was published.
+    Publication(CredentialGeneration),
+}
 
 /// One step of an abstract invocation.
 #[derive(Clone, Debug)]
@@ -32,6 +66,12 @@ enum Op {
         grant: bool,
         /// Access lifetime offered on a successful grant, in seconds.
         fresh_lifetime: Option<u64>,
+        /// Result of the injected durable commit.
+        persistence: Persistence,
+        /// Commit targeted by an injected persistence failure.
+        failure_stage: CommitStage,
+        /// Seconds advanced between pre- and post-commit publication checks.
+        storage_advance: i64,
     },
     /// Report a generation selected relative to the current store.
     Report(ReportTarget),
@@ -68,6 +108,33 @@ enum Store {
     NeedsDeviceFlow(CredentialGeneration),
 }
 
+/// One store transition together with its generation-history updates.
+struct StoreChange {
+    /// Complete intended store to publish.
+    intended: Store,
+    /// Generation retired by this transition, when any.
+    old_retired: Option<CredentialGeneration>,
+    /// Fresh generation issued by this transition, when any.
+    new_used: Option<CredentialGeneration>,
+}
+
+/// External grant and persistence inputs for one refresh or device-flow step.
+#[derive(Clone, Copy)]
+struct GrantPlan {
+    /// Wall and validation evidence offered to the publication check.
+    time: TimeEvidence,
+    /// Whether the external grant succeeds.
+    grant: bool,
+    /// Access lifetime offered on a successful grant, in seconds.
+    fresh_lifetime: Option<u64>,
+    /// Result of the injected durable commit.
+    persistence: Persistence,
+    /// Commit targeted by an injected persistence failure.
+    failure_stage: CommitStage,
+    /// Seconds advanced between pre- and post-commit publication checks.
+    storage_advance: i64,
+}
+
 impl Store {
     /// Returns the generation the record currently names, when any.
     fn generation(&self) -> Option<CredentialGeneration> {
@@ -97,9 +164,26 @@ fn arb_op() -> impl Strategy<Value = Op> {
             any::<bool>(),
             any::<bool>(),
             arb_lifetime(),
+            prop_oneof![
+                Just(Persistence::Succeeded),
+                Just(Persistence::FailedOld),
+                Just(Persistence::FailedNew),
+            ],
+            prop_oneof![Just(CommitStage::Initial), Just(CommitStage::Publication),],
+            0_i64..10_000,
         )
             .prop_map(
-                |(offset, validation, interactive, client_configured, grant, lifetime)| {
+                |(
+                    offset,
+                    validation,
+                    interactive,
+                    client_configured,
+                    grant,
+                    lifetime,
+                    persistence,
+                    failure_stage,
+                    storage_advance,
+                )| {
                     Op::Ensure {
                         offset,
                         validation,
@@ -107,6 +191,9 @@ fn arb_op() -> impl Strategy<Value = Op> {
                         client_configured,
                         grant,
                         fresh_lifetime: lifetime.map(|duration| duration.as_secs()),
+                        persistence,
+                        failure_stage,
+                        storage_advance,
                     }
                 },
             ),
@@ -119,14 +206,24 @@ fn arb_op() -> impl Strategy<Value = Op> {
     ]
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+/// Generates an optional valid initial ready credential with a non-zero label.
+fn arb_initial() -> impl Strategy<Value = Option<CredentialMetadata>> {
+    proptest::option::of(arb_metadata().prop_map(|mut metadata| {
+        if metadata.generation.to_u128() == 0 {
+            metadata.generation = CredentialGeneration::from_u128(1);
+        }
+        metadata
+    }))
+}
 
-    /// The safety promises hold over arbitrary thirty-step histories.
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    /// The safety promises hold over arbitrary histories of length 0 to 128.
     #[test]
     fn safety_holds_over_generated_histories(
-        initial in arb_metadata(),
-        ops in proptest::collection::vec(arb_op(), 0..30),
+        initial in arb_initial(),
+        ops in proptest::collection::vec(arb_op(), 0..=128),
     ) {
         let mut model = Model::new(initial);
         for op in ops {
@@ -135,6 +232,10 @@ proptest! {
     }
 }
 
+#[path = "trace_model_coverage.rs"]
+mod coverage;
+#[path = "trace_model_effects.rs"]
+mod effects;
 #[path = "trace_model_model.rs"]
 mod model;
 

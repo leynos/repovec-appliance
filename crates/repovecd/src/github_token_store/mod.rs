@@ -41,7 +41,8 @@ pub use command_runner::{
 };
 use credential_transform::{SystemdCredsTransform, run_systemd_creds_file_transform};
 pub use errors::{SystemdCredsError, TokenStoreError};
-pub use lease::{CredentialLease, LOCK_FILE, LeaseError};
+pub(crate) use lease::LeaseSession;
+pub use lease::{CredentialLease, LOCK_FILE, LeaseError, StoredStatus};
 use observability::{info_token_store_load, info_token_store_write};
 pub(crate) use record::{LoadedRecord, StoredRecord};
 pub use redaction::LossyStderr;
@@ -69,13 +70,21 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// impl CredentialEncryptor for PrefixEncryptor {
 ///     type Error = Infallible;
 ///
-///     fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+///     fn encrypt(
+///         &self,
+///         plaintext: &[u8],
+///         _timeout: std::time::Duration,
+///     ) -> Result<Vec<u8>, Self::Error> {
 ///         let mut ciphertext = b"encrypted:".to_vec();
 ///         ciphertext.extend_from_slice(plaintext);
 ///         Ok(ciphertext)
 ///     }
 ///
-///     fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+///     fn decrypt(
+///         &self,
+///         ciphertext: &[u8],
+///         _timeout: std::time::Duration,
+///     ) -> Result<Vec<u8>, Self::Error> {
 ///         Ok(ciphertext
 ///             .strip_prefix(b"encrypted:")
 ///             .unwrap_or(ciphertext)
@@ -87,19 +96,19 @@ pub trait CredentialEncryptor {
     /// Error returned by the encryption adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Encrypts plaintext record bytes.
+    /// Encrypts plaintext record bytes within `timeout`.
     ///
     /// # Errors
     ///
-    /// Returns the adapter error when encryption fails.
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error>;
+    /// Returns the adapter error when encryption fails or exceeds `timeout`.
+    fn encrypt(&self, plaintext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error>;
 
-    /// Decrypts ciphertext record bytes.
+    /// Decrypts ciphertext record bytes within `timeout`.
     ///
     /// # Errors
     ///
-    /// Returns the adapter error when decryption fails.
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error>;
+    /// Returns the adapter error when decryption fails or exceeds `timeout`.
+    fn decrypt(&self, ciphertext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error>;
 }
 
 /// Encrypted GitHub token store rooted below `/etc/repovec`.
@@ -179,19 +188,22 @@ where
     /// # Errors
     ///
     /// Returns a typed storage error when the record cannot be preserved.
-    pub(crate) fn preserve_corrupt(&self) -> Result<(), TokenStoreError<E::Error>> {
-        backup::preserve_corrupt(self)
+    pub(crate) fn preserve_corrupt(
+        &self,
+        timeout: Duration,
+    ) -> Result<(), TokenStoreError<E::Error>> {
+        backup::preserve_corrupt(self, timeout)
     }
 
-    /// Reads, decrypts, and decodes the durable record.
-    fn read_record(&self) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
+    /// Reads, decrypts, and decodes the durable record within `timeout`.
+    fn read_record(&self, timeout: Duration) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
         let span = tracing::info_span!("github_token_store.load");
         let _entered = span.enter();
         let started_at = Instant::now();
         let result = match self.root.read(TOKEN_CREDENTIAL_FILE) {
             Ok(ciphertext) => self
                 .encryptor
-                .decrypt(&ciphertext)
+                .decrypt(&ciphertext, timeout)
                 .map_err(TokenStoreError::Decrypt)
                 .and_then(record::decode),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(LoadedRecord::Missing),
@@ -203,15 +215,20 @@ where
         result
     }
 
-    /// Encodes, encrypts, and atomically writes the durable record.
-    fn write_record(&self, record: &StoredRecord) -> Result<(), TokenStoreError<E::Error>> {
+    /// Encodes, encrypts, and atomically writes the durable record within
+    /// `timeout`.
+    fn write_record(
+        &self,
+        record: &StoredRecord,
+        timeout: Duration,
+    ) -> Result<(), TokenStoreError<E::Error>> {
         let span = tracing::info_span!("github_token_store.store");
         let _entered = span.enter();
         let started_at = Instant::now();
         let plaintext = record::encode(record)?;
         let ciphertext = self
             .encryptor
-            .encrypt(&plaintext)
+            .encrypt(&plaintext, timeout)
             .map_err(TokenStoreError::Encrypt)?;
         write_atomically(&self.root, TOKEN_CREDENTIAL_FILE, &ciphertext)
             .map_err(TokenStoreError::Write)?;
@@ -251,11 +268,13 @@ impl<R> SystemdCredsEncryptor<R>
 where
     R: CommandRunner,
 {
-    /// Runs one `systemd-creds` transformation over the credential payload.
+    /// Runs one `systemd-creds` transformation over the credential payload
+    /// within `timeout`, never exceeding the fixed command limit.
     fn transform(
         &self,
         operation: &'static str,
         input: &[u8],
+        timeout: Duration,
     ) -> Result<Vec<u8>, SystemdCredsError<R::Error>> {
         run_systemd_creds_file_transform(&SystemdCredsTransform {
             runner: &self.runner,
@@ -263,7 +282,7 @@ where
             operation,
             name: Some(TOKEN_CREDENTIAL_NAME),
             input,
-            timeout: COMMAND_TIMEOUT,
+            timeout: timeout.min(COMMAND_TIMEOUT),
         })
     }
 }
@@ -274,12 +293,12 @@ where
 {
     type Error = SystemdCredsError<R::Error>;
 
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        self.transform("encrypt", plaintext)
+    fn encrypt(&self, plaintext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+        self.transform("encrypt", plaintext, timeout)
     }
 
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        self.transform("decrypt", ciphertext)
+    fn decrypt(&self, ciphertext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+        self.transform("decrypt", ciphertext, timeout)
     }
 }
 

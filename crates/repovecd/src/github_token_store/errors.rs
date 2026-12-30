@@ -1,4 +1,6 @@
 //! Error types for encrypted credential persistence.
+//!
+//! Variants separate root, read, write, decode, lease, and transform failures.
 
 use thiserror::Error;
 

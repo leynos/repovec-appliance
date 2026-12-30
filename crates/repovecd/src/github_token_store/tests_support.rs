@@ -1,4 +1,6 @@
 //! Shared fixtures for the token-store and record-codec tests.
+//!
+//! They provide capability-rooted stores, recording runners, and record builders.
 
 use std::{cell::RefCell, convert::Infallible, ffi::OsStr, rc::Rc, time::Duration};
 #[cfg(target_os = "linux")]
@@ -36,6 +38,9 @@ use crate::github_token_store::{
     TokenStoreError,
 };
 
+/// Timeout used by store tests that do not exercise deadline expiry.
+pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A reversible test encryptor that provides no cryptographic security.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PrefixEncryptor;
@@ -43,13 +48,13 @@ pub(super) struct PrefixEncryptor;
 impl CredentialEncryptor for PrefixEncryptor {
     type Error = Infallible;
 
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
         let mut encrypted = b"encrypted:".to_vec();
         encrypted.extend(plaintext.iter().rev());
         Ok(encrypted)
     }
 
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(&self, ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
         let encrypted = ciphertext.strip_prefix(b"encrypted:").unwrap_or(ciphertext);
         Ok(encrypted.iter().rev().copied().collect())
     }
@@ -67,9 +72,13 @@ pub(super) struct FailingDecryptor;
 impl CredentialEncryptor for FailingDecryptor {
     type Error = DecryptFailure;
 
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> { Ok(plaintext.to_vec()) }
+    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+        Ok(plaintext.to_vec())
+    }
 
-    fn decrypt(&self, _ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> { Err(DecryptFailure) }
+    fn decrypt(&self, _ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+        Err(DecryptFailure)
+    }
 }
 
 /// A store rooted in a temporary directory.

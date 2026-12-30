@@ -299,6 +299,7 @@ impl World {
                 &session,
                 &witnesses,
                 CredentialGeneration::from_u128(reported),
+                &monotony::StdMonotonicClock,
             )
         });
         let Ok((outcome, logs)) = captured else {

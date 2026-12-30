@@ -1,24 +1,22 @@
 //! One fallback device authorization and its publication.
+//!
+//! The operation retires the stored pair, runs at most one interactive device
+//! flow under the invocation budget, and commits the approved credential as a
+//! durable `Ready` record before releasing it. Publication freshness and
+//! cancellation are rechecked both before and after that final commit.
 
 use std::time::{Duration, Instant};
 
-use monotony::MonotonicClock;
 use repovec_core::github_oauth::{
     ClientId,
-    lifecycle::{
-        CredentialStatus,
-        LifecycleDecision,
-        ReadyCredential,
-        TimeEvidence,
-        decide_publication,
-    },
+    lifecycle::{CredentialStatus, LifecycleDecision, ReadyCredential},
 };
 
 use super::{
     super::{
-        budget::DEVICE_FLOW_EXTENSION_LIMIT,
+        budget::OperationBudget,
         events,
-        failure::LifecycleFailure,
+        failure::{ConfigurationError, LifecycleFailure},
         session::{Cancellation, CommittedCredential, CredentialHttp, CredentialSession},
     },
     EnsureMode,
@@ -26,10 +24,10 @@ use super::{
     IssuedUserToken,
     Recovery,
     check_cancel,
-    commit::{map_device_flow_failure, require_reauthentication, retire},
+    commit::map_device_flow_failure,
     mark_current_witness,
     released,
-    wall_now,
+    support::publication_check,
 };
 use crate::github_device_flow::{
     DeviceFlowApi,
@@ -50,38 +48,39 @@ struct LeaseStore<'a, S: CredentialSession>(&'a S);
 impl<S: CredentialSession> TokenStore for LeaseStore<'_, S> {
     type Error = S::Error;
 
-    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error> {
-        self.0.commit(&CommittedCredential {
-            status: CredentialStatus::Ready,
-            credential: credential.credential.clone(),
-            metadata: credential.metadata.clone(),
-        })
+    fn store(&self, credential: &ReadyCredential, timeout: Duration) -> Result<(), Self::Error> {
+        self.0.commit(
+            &CommittedCredential {
+                status: CredentialStatus::Ready,
+                credential: credential.credential.clone(),
+                metadata: credential.metadata.clone(),
+            },
+            timeout,
+        )
     }
 }
 
-/// Bridges cancellation and the budget deadline to the device-flow abort signal.
-struct ControlBridge<'a> {
+/// Fixed limit for one device-flow request or poll, capped by the budget.
+const POLL_STEP_LIMIT: Duration = Duration::from_secs(30);
+
+/// Bridges cancellation and the operation budget to the device-flow control.
+struct ControlBridge<'b, 'a> {
     /// Caller's cancellation signal.
-    cancellation: &'a dyn Cancellation,
-    /// Monotonic clock used for the deadline check.
-    clock: &'a dyn MonotonicClock,
-    /// Instant after which polling must stop.
-    deadline: Instant,
+    cancellation: &'b dyn Cancellation,
+    /// Remaining operation budget, extended once on authorization.
+    budget: &'b OperationBudget<'a>,
 }
 
-impl FlowControl for ControlBridge<'_> {
+impl FlowControl for ControlBridge<'_, '_> {
     fn should_abort(&self) -> bool {
-        self.cancellation.is_cancelled() || self.clock.now() >= self.deadline
+        self.cancellation.is_cancelled() || self.budget.remaining().is_none()
     }
 
-    fn step_limit(&self) -> Option<Duration> {
-        let remaining = self.deadline.checked_duration_since(self.clock.now())?;
-        (remaining >= Duration::from_secs(1)).then(|| remaining.min(Duration::from_secs(30)))
-    }
+    fn step_limit(&self) -> Option<Duration> { self.budget.step_limit(POLL_STEP_LIMIT) }
 
-    fn sleep_limit(&self) -> Option<Duration> {
-        self.deadline.checked_duration_since(self.clock.now())
-    }
+    fn sleep_limit(&self) -> Option<Duration> { self.budget.remaining() }
+
+    fn on_authorization(&self, expires_in: Duration) { self.budget.extend(expires_in); }
 }
 
 /// The inputs one device-flow attempt needs.
@@ -92,8 +91,6 @@ struct FlowPlan<'p> {
     scopes: &'p [String],
     /// Prompt callback presented before polling.
     present_prompt: &'p dyn Fn(&DeviceLoginPrompt),
-    /// Instant after which polling must stop.
-    deadline: Instant,
 }
 
 impl<H, A, S> Invocation<'_, '_, H, A, S>
@@ -120,11 +117,15 @@ where
         match decision {
             LifecycleDecision::BeginDeviceFlow => self.begin_device_flow(session, recovery),
             LifecycleDecision::ReauthenticationRequired => {
-                require_reauthentication(session, recovery, "reauthentication_required")?;
+                self.require_reauthentication(session, recovery, "reauthentication_required")?;
+                check_cancel(self.runtime.cancellation)?;
                 Err(LifecycleFailure::ReauthenticationRequired)
             }
-            // Core selects recovery only for these two decisions; any other
-            // value would be a caller defect best surfaced as retryable.
+            LifecycleDecision::ConfigurationRequired => Err(LifecycleFailure::Configuration(
+                ConfigurationError::ClientNotConfigured,
+            )),
+            // Core selects recovery only for these decisions; any other value
+            // would be a caller defect best surfaced as retryable.
             _ => Err(LifecycleFailure::Retryable),
         }
     }
@@ -139,29 +140,28 @@ where
         St: CredentialSession,
     {
         let EnsureMode::Interactive(present_prompt) = self.mode else {
-            require_reauthentication(session, recovery, "reauthentication_required")?;
+            self.require_reauthentication(session, recovery, "reauthentication_required")?;
+            check_cancel(self.runtime.cancellation)?;
             return Err(LifecycleFailure::ReauthenticationRequired);
         };
-        let Some(client_id) = self.request.client_id.clone() else {
-            return Err(LifecycleFailure::Configuration(
-                super::super::failure::ConfigurationError::Request {
-                    reason: "GitHub OAuth client identifier is not configured",
-                },
-            ));
-        };
+        let client_id = self
+            .request
+            .client_id
+            .clone()
+            .ok_or(LifecycleFailure::Configuration(
+                ConfigurationError::ClientNotConfigured,
+            ))?;
         check_cancel(self.runtime.cancellation)?;
-        retire(
+        self.retire(
             session,
             recovery.retirement.as_ref(),
             "device_flow_required",
         )?;
         check_cancel(self.runtime.cancellation)?;
-        self.budget.extend(DEVICE_FLOW_EXTENSION_LIMIT);
         let plan = FlowPlan {
             client_id,
             scopes: &self.request.scopes,
             present_prompt: *present_prompt,
-            deadline: self.budget.deadline(),
         };
         let started = self.runtime.clock.now();
         let pending = self.run_device_flow(session, &plan)?;
@@ -182,24 +182,33 @@ where
         if self.budget.remaining().is_none() {
             return Err(LifecycleFailure::BudgetExceeded);
         }
-        let checked_at = wall_now(self.runtime.wall)?;
-        let elapsed = self.runtime.clock.now().saturating_duration_since(started);
-        decide_publication(
+        let _checked_before = publication_check::<St::Error, A::Error>(
             &pending.metadata,
-            TimeEvidence {
-                now: checked_at,
-                elapsed_since_issue: Some(elapsed),
-            },
-        )
-        .map_err(LifecycleFailure::Policy)?;
-        session
-            .commit(&CommittedCredential {
+            started,
+            self.runtime.wall,
+            self.runtime.clock,
+        )?;
+        self.commit_record(
+            session,
+            &CommittedCredential {
                 status: CredentialStatus::Ready,
                 credential: pending.credential.clone(),
                 metadata: pending.metadata.clone(),
-            })
-            .map_err(LifecycleFailure::Storage)?;
+            },
+        )?;
         record_storage_success();
+        // Recheck cancellation, budget, and both deadlines after durable
+        // persistence so nothing expired during storage work is released.
+        check_cancel(self.runtime.cancellation)?;
+        if self.budget.remaining().is_none() {
+            return Err(LifecycleFailure::BudgetExceeded);
+        }
+        let checked_at = publication_check::<St::Error, A::Error>(
+            &pending.metadata,
+            started,
+            self.runtime.wall,
+            self.runtime.clock,
+        )?;
         mark_current_witness(self.runtime, &pending.metadata, checked_at)?;
         events::token_stored(pending.generation, "device_flow");
         Ok(released(pending.credential, &pending.metadata))
@@ -217,8 +226,7 @@ where
         let store = LeaseStore(session);
         let control = ControlBridge {
             cancellation: self.runtime.cancellation,
-            clock: self.runtime.clock,
-            deadline: plan.deadline,
+            budget: &self.budget,
         };
         let device_runtime = DeviceFlowRuntime {
             api: self.runtime.device_api,

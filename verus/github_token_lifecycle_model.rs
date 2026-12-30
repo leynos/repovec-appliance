@@ -1,8 +1,10 @@
-//! Types, abstraction relation, and transitions for the token lifecycle model.
+//! Types, abstraction relation, and decisions for the token lifecycle model.
 //!
-//! This module is the independent mathematical model. It declares the abstract
-//! store, observation, decision, commit, and rejection relations that the proof
-//! module reasons about, and that the executable mirror refines.
+//! This module is the independent mathematical model of the pure policy. It
+//! declares the credential view, observation, and decision relation that the
+//! history and proof modules reason about, and that the executable mirror
+//! refines. Durable transitions and emitted-output safety live in the sibling
+//! history and trace modules.
 
 use vstd::prelude::*;
 
@@ -58,6 +60,8 @@ pub enum Decision {
     ReauthenticationRequired,
     /// Rotate a rejected generation to a fresh unreleasable Ready record.
     InvalidateRejected,
+    /// Report that recovery needs an OAuth client identifier that is absent.
+    ConfigurationRequired,
     /// Retry later; nothing changed.
     Retryable,
     /// Fail closed without releasing or changing anything.
@@ -94,32 +98,6 @@ pub struct Obs {
     pub witnessed: bool,
 }
 
-/// A durable store plus the identity history the application records.
-pub struct Store {
-    /// Decision-visible properties of the current record.
-    pub view: CredentialView,
-    /// Generation currently recorded; `0` means none.
-    pub generation: nat,
-    /// Generations retired by an intent or rejection commit.
-    pub retired: Seq<nat>,
-}
-
-/// Durable transitions the application may commit.
-pub enum Commit {
-    /// Ready to Refreshing for the current generation.
-    Refreshing,
-    /// Ready or Refreshing to NeedsDeviceFlow for the current generation.
-    NeedsDeviceFlow,
-    /// Commit a fresh replacement generation as Ready.
-    Ready(nat),
-    /// Rotate a rejected generation to a fresh Ready record with access
-    /// lifetime zero, which the model represents as an already reached
-    /// deadline at instant zero.
-    InvalidateRejected(nat),
-    /// Reload the durable record after a process restart.
-    Restart,
-}
-
 /// Returns whether the status admits hosting a releasable credential.
 pub open spec fn is_ready(status: Status) -> bool {
     match status {
@@ -152,7 +130,10 @@ pub open spec fn deadline_reached(deadline: Option<nat>, now: nat) -> bool {
     }
 }
 
-/// Returns whether a deadline has not been reached; it is the strict converse.
+/// Returns whether a deadline has not been reached.
+///
+/// `None` means the credential advertised no such deadline; absence is an
+/// explicit observation, not a default that hides an unknown expiry.
 pub open spec fn deadline_ok(deadline: Option<nat>, now: nat) -> bool {
     match deadline {
         Some(deadline) => now < deadline,
@@ -168,11 +149,6 @@ pub open spec fn access_expired(view: CredentialView, now: nat) -> bool {
 /// Returns whether the refresh credential may be exchanged.
 pub open spec fn refresh_usable(view: CredentialView, now: nat) -> bool {
     view.has_refresh && !deadline_reached(view.refresh_deadline, now)
-}
-
-/// Returns whether the generation appears in the retired history.
-pub open spec fn retired_contains(retired: Seq<nat>, generation: nat) -> bool {
-    exists|index: int| 0 <= index < retired.len() && #[trigger] retired[index] == generation
 }
 
 /// Returns whether a decision releases the credential.
@@ -191,12 +167,46 @@ pub open spec fn is_releasable(obs: Obs) -> bool {
     }
 }
 
-/// Returns whether the decision is the device-authorization outcome.
-pub open spec fn prompting_decision(prompting: Prompting, decision: Decision) -> bool {
+/// Returns whether the prompting permission is interactive.
+pub open spec fn is_interactive(prompting: Prompting) -> bool {
     match prompting {
-        Prompting::Interactive => match decision {
-            Decision::BeginDeviceFlow => true,
-            _ => false,
+        Prompting::Interactive => true,
+        _ => false,
+    }
+}
+
+/// The device-authorization outcome for a prompting mode and client presence.
+pub open spec fn device_flow_decision_value(
+    prompting: Prompting,
+    client_configured: bool,
+) -> Decision {
+    match prompting {
+        Prompting::Interactive => if client_configured {
+            Decision::BeginDeviceFlow
+        } else {
+            Decision::ConfigurationRequired
+        },
+        Prompting::NonInteractive => Decision::ReauthenticationRequired,
+    }
+}
+
+/// The independent relation for the device-authorization outcome.
+pub open spec fn device_flow_decision(
+    prompting: Prompting,
+    client_configured: bool,
+    decision: Decision,
+) -> bool {
+    match prompting {
+        Prompting::Interactive => if client_configured {
+            match decision {
+                Decision::BeginDeviceFlow => true,
+                _ => false,
+            }
+        } else {
+            match decision {
+                Decision::ConfigurationRequired => true,
+                _ => false,
+            }
         },
         Prompting::NonInteractive => match decision {
             Decision::ReauthenticationRequired => true,
@@ -205,10 +215,81 @@ pub open spec fn prompting_decision(prompting: Prompting, decision: Decision) ->
     }
 }
 
+/// The total rejected-validation branch matching the production policy.
+pub open spec fn rejected_decision_value(view: CredentialView, obs: Obs) -> Decision {
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            Decision::Refresh
+        } else {
+            Decision::InvalidateRejected
+        }
+    } else if !obs.client_configured && is_interactive(obs.prompting) {
+        Decision::InvalidateRejected
+    } else {
+        device_flow_decision_value(obs.prompting, obs.client_configured)
+    }
+}
+
+/// The independent relation for the rejected-validation branch.
+pub open spec fn rejected_decision(view: CredentialView, obs: Obs, decision: Decision) -> bool {
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            match decision {
+                Decision::Refresh => true,
+                _ => false,
+            }
+        } else {
+            match decision {
+                Decision::InvalidateRejected => true,
+                _ => false,
+            }
+        }
+    } else if !obs.client_configured && is_interactive(obs.prompting) {
+        match decision {
+            Decision::InvalidateRejected => true,
+            _ => false,
+        }
+    } else {
+        device_flow_decision(obs.prompting, obs.client_configured, decision)
+    }
+}
+
+/// The total recovery branch matching the production policy.
+pub open spec fn recovery_decision_value(view: CredentialView, obs: Obs) -> Decision {
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            Decision::Refresh
+        } else {
+            Decision::ConfigurationRequired
+        }
+    } else {
+        device_flow_decision_value(obs.prompting, obs.client_configured)
+    }
+}
+
+/// The independent relation for the recovery branch.
+pub open spec fn recovery_decision(view: CredentialView, obs: Obs, decision: Decision) -> bool {
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            match decision {
+                Decision::Refresh => true,
+                _ => false,
+            }
+        } else {
+            match decision {
+                Decision::ConfigurationRequired => true,
+                _ => false,
+            }
+        }
+    } else {
+        device_flow_decision(obs.prompting, obs.client_configured, decision)
+    }
+}
+
 /// The independent transition relation for one lifecycle decision.
 pub open spec fn allowed_decision(view: CredentialView, obs: Obs, decision: Decision) -> bool {
     if !is_ready(view.status) {
-        prompting_decision(obs.prompting, decision)
+        device_flow_decision(obs.prompting, obs.client_configured, decision)
     } else if !obs.clock_consistent {
         match decision {
             Decision::FailClosed => true,
@@ -238,139 +319,28 @@ pub open spec fn allowed_decision(view: CredentialView, obs: Obs, decision: Deci
     }
 }
 
-/// Returns whether the prompting permission is interactive.
-pub open spec fn is_interactive(prompting: Prompting) -> bool {
-    match prompting {
-        Prompting::Interactive => true,
-        _ => false,
-    }
-}
-
-/// The relation's rejected-validation branch.
+/// Total decision matching the production branch structure.
 ///
-/// A configured client selects refresh when usable and otherwise the prompt
-/// outcome. Without a client, a recovery that would need one rotates the
-/// rejected generation instead; an unrefreshable non-interactive rejection can
-/// still retire directly.
-pub open spec fn rejected_decision(view: CredentialView, obs: Obs, decision: Decision) -> bool {
-    if refresh_usable(view, obs.now) {
-        if obs.client_configured {
-            match decision {
-                Decision::Refresh => true,
-                _ => false,
-            }
-        } else {
-            match decision {
-                Decision::InvalidateRejected => true,
-                _ => false,
-            }
-        }
-    } else if !obs.client_configured && is_interactive(obs.prompting) {
-        match decision {
-            Decision::InvalidateRejected => true,
-            _ => false,
-        }
+/// The proof relates this executable shape to `allowed_decision` and proves
+/// uniqueness, so production's total function can be compared with the
+/// independent relation rather than with a second copy of the relation.
+pub open spec fn spec_decision(view: CredentialView, obs: Obs) -> Decision {
+    if !is_ready(view.status) {
+        device_flow_decision_value(obs.prompting, obs.client_configured)
+    } else if !obs.clock_consistent {
+        Decision::FailClosed
     } else {
-        prompting_decision(obs.prompting, decision)
-    }
-}
-
-/// The relation's recovery branch: refresh when usable, otherwise prompt.
-pub open spec fn recovery_decision(view: CredentialView, obs: Obs, decision: Decision) -> bool {
-    if refresh_usable(view, obs.now) {
-        match decision {
-            Decision::Refresh => true,
-            _ => false,
-        }
-    } else {
-        prompting_decision(obs.prompting, decision)
-    }
-}
-
-/// The release guard: exactly what a `Use` decision must establish.
-///
-/// Rejection and transient validation never permit release, even with a
-/// witness; an unattempted validation permits release only with a witness.
-pub open spec fn release_guard(store: Store, obs: Obs) -> bool {
-    is_ready(store.view.status)
-        && obs.clock_consistent
-        && deadline_ok(store.view.access_deadline, obs.now)
-        && (match obs.validation {
-            Validation::Accepted => true,
-            Validation::NotAttempted => obs.witnessed,
-            Validation::Rejected | Validation::Transient => false,
-        })
-}
-
-/// The durable invariant: a ready generation is non-zero and unretired.
-pub open spec fn release_invariant(store: Store) -> bool {
-    is_ready(store.view.status) ==> (store.generation != 0
-        && !retired_contains(store.retired, store.generation))
-}
-
-/// The independent relation for durable transitions.
-pub open spec fn commit_allowed(pre: Store, commit: Commit, post: Store) -> bool {
-    match commit {
-        Commit::Refreshing => same_credentials(pre.view, post.view)
-            && is_ready(pre.view.status)
-            && is_refreshing(post.view.status)
-            && post.generation == pre.generation
-            && post.retired == pre.retired.push(pre.generation),
-        Commit::NeedsDeviceFlow => same_credentials(pre.view, post.view)
-            && (is_ready(pre.view.status) || is_refreshing(pre.view.status))
-            && is_retired_status(post.view.status)
-            && post.generation == pre.generation
-            && post.retired == pre.retired.push(pre.generation),
-        Commit::Ready(generation) => generation != 0
-            && generation != pre.generation
-            && !retired_contains(pre.retired, generation)
-            && is_ready(post.view.status)
-            && post.generation == generation
-            && post.retired == pre.retired,
-        Commit::InvalidateRejected(generation) => is_ready(pre.view.status)
-            && generation != 0
-            && generation != pre.generation
-            && !retired_contains(pre.retired, generation)
-            && is_ready(post.view.status)
-            && post.generation == generation
-            && post.retired == pre.retired
-            && post.view.access_deadline == Some(0)
-            && post.view.refresh_deadline == pre.view.refresh_deadline
-            && post.view.has_refresh == pre.view.has_refresh,
-        Commit::Restart => post.generation == pre.generation && (if is_refreshing(pre.view.status) {
-            same_credentials(pre.view, post.view)
-                && is_retired_status(post.view.status)
-                && post.retired == pre.retired.push(pre.generation)
-        } else {
-            post.view.status == pre.view.status
-                && same_credentials(pre.view, post.view)
-                && post.retired == pre.retired
-        }),
-    }
-}
-
-/// Returns whether two stores keep the same advertised credential metadata.
-pub open spec fn same_credentials(pre: CredentialView, post: CredentialView) -> bool {
-    pre.access_deadline == post.access_deadline
-        && pre.refresh_deadline == post.refresh_deadline
-        && pre.has_refresh == post.has_refresh
-}
-
-/// The rejection report relation, naming the generation that was rejected.
-pub open spec fn apply_rejection(pre: Store, reported: nat) -> Store {
-    if is_ready(pre.view.status) && reported == pre.generation {
-        Store {
-            view: CredentialView {
-                status: Status::NeedsDeviceFlow,
-                access_deadline: pre.view.access_deadline,
-                refresh_deadline: pre.view.refresh_deadline,
-                has_refresh: pre.view.has_refresh,
+        match obs.validation {
+            Validation::Transient => Decision::Retryable,
+            Validation::Rejected => rejected_decision_value(view, obs),
+            _ => if access_expired(view, obs.now) {
+                recovery_decision_value(view, obs)
+            } else if is_releasable(obs) {
+                Decision::Use
+            } else {
+                Decision::Validate
             },
-            generation: pre.generation,
-            retired: pre.retired.push(pre.generation),
         }
-    } else {
-        pre
     }
 }
 

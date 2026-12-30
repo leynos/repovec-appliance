@@ -1,4 +1,6 @@
 //! Rejection-reporting and rejected-token invalidation cases.
+//!
+//! They cover matching generations, stale reports, and failed invalidation.
 
 use std::time::Duration;
 
@@ -16,6 +18,7 @@ fn a_stale_rejection_leaves_the_store_unchanged() {
         &harness.session,
         &harness.witnesses,
         CredentialGeneration::from_u128(7),
+        &harness.clock,
     )
     .expect("the stale report should be recorded as superseded");
 
@@ -45,6 +48,7 @@ fn a_matching_rejection_retires_the_credential() {
         &harness.session,
         &harness.witnesses,
         CredentialGeneration::from_u128(8),
+        &harness.clock,
     )
     .expect("the matching report should retire the record");
 
@@ -104,10 +108,10 @@ fn reject_without_client_id(
         matches!(
             result,
             Err(LifecycleFailure::Configuration(
-                ConfigurationError::Request { .. }
+                ConfigurationError::ClientNotConfigured
             ))
         ),
-        "a missing client identifier must still be a configuration failure, got {result:?}"
+        "a missing client identifier must be a typed configuration failure, got {result:?}"
     );
     assert_eq!(
         harness.session.committed_statuses(),

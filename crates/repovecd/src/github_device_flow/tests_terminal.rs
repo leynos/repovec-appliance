@@ -1,4 +1,6 @@
 //! Terminal device-flow outcome tests.
+//!
+//! They cover denial, expiry, and unsupported errors without a token.
 
 use std::time::Duration;
 

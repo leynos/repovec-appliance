@@ -1,4 +1,7 @@
 //! Errors returned by the OAuth HTTP adapter.
+//!
+//! Variants classify transport, status, decode, and protocol failures without
+//! exposing request credentials.
 
 use oauth2::reqwest::StatusCode;
 use thiserror::Error;

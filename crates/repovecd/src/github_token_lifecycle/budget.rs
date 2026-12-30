@@ -5,7 +5,10 @@
 //! starting. The budget is the maximum time the exclusive lease may be held,
 //! apart from the bounded reap allowance of a killed credential command.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use monotony::MonotonicClock;
 
@@ -16,6 +19,9 @@ pub const NON_INTERACTIVE_BUDGET: Duration = Duration::from_secs(120);
 /// authorization.
 pub const DEVICE_FLOW_EXTENSION_LIMIT: Duration = Duration::from_mins(15);
 
+/// Fixed limit for one storage load or commit, capped by the budget.
+pub(crate) const STORAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Smallest remaining budget a step may start with.
 const MINIMUM_STEP: Duration = Duration::from_secs(1);
 
@@ -24,7 +30,9 @@ pub struct OperationBudget<'a> {
     /// Monotonic clock all measurements use.
     clock: &'a dyn MonotonicClock,
     /// Instant after which no new step may start.
-    deadline: Instant,
+    deadline: Cell<Instant>,
+    /// Whether the one interactive device-authorization extension was used.
+    extended: Cell<bool>,
 }
 
 impl<'a> OperationBudget<'a> {
@@ -35,25 +43,39 @@ impl<'a> OperationBudget<'a> {
         let deadline = now
             .checked_add(budget)
             .unwrap_or_else(|| now.checked_add(Duration::from_hours(24)).unwrap_or(now));
-        Self { clock, deadline }
+        Self {
+            clock,
+            deadline: Cell::new(deadline),
+            extended: Cell::new(false),
+        }
     }
 
     /// Returns the remaining time, or `None` once the deadline is reached.
     #[must_use]
     pub fn remaining(&self) -> Option<Duration> {
+        let deadline = self.deadline.get();
         let now = self.clock.now();
-        (now < self.deadline).then(|| self.deadline.saturating_duration_since(now))
+        (now < deadline).then(|| deadline.saturating_duration_since(now))
     }
 
-    /// Extends the deadline by at most `extension`.
-    pub fn extend(&mut self, extension: Duration) {
+    /// Extends the deadline once by at most `extension`.
+    ///
+    /// A second call changes nothing, so an invocation reaches device
+    /// authorization at most once and cannot accumulate extensions.
+    pub fn extend(&self, extension: Duration) {
+        if self.extended.replace(true) {
+            return;
+        }
+        let deadline = self.deadline.get();
         let capped = extension.min(DEVICE_FLOW_EXTENSION_LIMIT);
-        self.deadline = self.deadline.checked_add(capped).unwrap_or(self.deadline);
+        self.deadline
+            .set(deadline.checked_add(capped).unwrap_or(deadline));
     }
 
     /// Returns the instant after which no new step may start.
+    #[cfg(test)]
     #[must_use]
-    pub const fn deadline(&self) -> Instant { self.deadline }
+    pub const fn deadline(&self) -> Instant { self.deadline.get() }
 
     /// Returns the limit for one step: the smaller of its fixed limit and the
     /// remaining budget.
@@ -110,7 +132,7 @@ mod tests {
     fn extend_caps_at_the_device_flow_extension_limit() {
         let base = Instant::now();
         let clock = ManualClock::at(base);
-        let mut budget = OperationBudget::new(&clock, Duration::from_secs(120));
+        let budget = OperationBudget::new(&clock, Duration::from_secs(120));
 
         budget.extend(Duration::from_hours(2));
 
@@ -161,7 +183,7 @@ mod tests {
             "the instant must be close enough to the platform ceiling to overflow"
         );
         let clock = ManualClock::at(near_max);
-        let mut budget = OperationBudget::new(&clock, Duration::ZERO);
+        let budget = OperationBudget::new(&clock, Duration::ZERO);
 
         budget.extend(DEVICE_FLOW_EXTENSION_LIMIT);
 
@@ -169,6 +191,43 @@ mod tests {
             budget.deadline(),
             near_max,
             "an overflowing extension must leave the deadline unchanged"
+        );
+    }
+
+    #[test]
+    fn extend_changes_the_deadline_only_once() {
+        let base = Instant::now();
+        let clock = ManualClock::at(base);
+        let budget = OperationBudget::new(&clock, Duration::from_secs(120));
+
+        budget.extend(Duration::from_secs(60));
+        let after_first = budget.deadline();
+        budget.extend(Duration::from_secs(60));
+
+        assert_eq!(
+            budget.deadline(),
+            after_first,
+            "a second extension must not extend the deadline again"
+        );
+        assert_eq!(
+            after_first,
+            base + Duration::from_secs(180),
+            "the first extension must add the advertised lifetime"
+        );
+    }
+
+    #[test]
+    fn extend_uses_a_shorter_advertised_lifetime() {
+        let base = Instant::now();
+        let clock = ManualClock::at(base);
+        let budget = OperationBudget::new(&clock, Duration::from_secs(120));
+
+        budget.extend(Duration::from_secs(30));
+
+        assert_eq!(
+            budget.deadline(),
+            base + Duration::from_secs(150),
+            "an advertised lifetime below the cap must set the extension exactly"
         );
     }
 

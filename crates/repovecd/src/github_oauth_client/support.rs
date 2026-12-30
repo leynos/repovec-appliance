@@ -1,4 +1,6 @@
 //! Response handling and request-shaping helpers for the OAuth adapter.
+//!
+//! It bounds bodies, decodes wire types, and classifies OAuth outcomes.
 
 use std::io::Read;
 

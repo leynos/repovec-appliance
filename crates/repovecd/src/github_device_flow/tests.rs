@@ -1,4 +1,6 @@
 //! Tests for device-flow orchestration.
+//!
+//! They cover prompt ordering, polling, expiry, and storage publication.
 
 use std::{
     cell::RefCell,

@@ -1,4 +1,6 @@
 //! Unit tests for OAuth adapter helpers.
+//!
+//! They cover endpoint validation, response mapping, and error redaction.
 
 use oauth2::reqwest::StatusCode;
 use repovec_core::github_oauth::TokenPollOutcome;
@@ -37,30 +39,40 @@ fn refresh_response(access_token: Option<&str>, error: Option<&str>) -> TokenRes
 
 #[test]
 fn scopes_are_joined_with_spaces() {
-    assert_eq!(join_scopes(["repo", "read:org"]), "repo read:org");
+    assert_eq!(
+        join_scopes(["repo", "read:org"]),
+        "repo read:org",
+        "scopes must be joined with a single space"
+    );
 }
 
-#[test]
-fn invalid_device_code_url_is_rejected() {
-    let result = GitHubOAuthClient::new(DeviceFlowEndpoints::new(
-        "not a URL",
-        "https://example.test/token",
-    ));
+#[rstest::rstest]
+#[case::device_code(
+    GitHubOAuthClient::new(DeviceFlowEndpoints::new("not a URL", "https://example.test/token",)),
+    ExpectedEndpointError::DeviceCode
+)]
+#[case::token(
+    GitHubOAuthClient::new(DeviceFlowEndpoints::new("https://example.test/device", "not a URL",)),
+    ExpectedEndpointError::Token
+)]
+fn invalid_endpoint_url_is_rejected(
+    #[case] result: Result<GitHubOAuthClient, OAuthClientError>,
+    #[case] expected: ExpectedEndpointError,
+) {
+    let matches_expected = match expected {
+        ExpectedEndpointError::DeviceCode => {
+            matches!(result, Err(OAuthClientError::InvalidDeviceCodeUrl(_)))
+        }
+        ExpectedEndpointError::Token => matches!(result, Err(OAuthClientError::InvalidTokenUrl(_))),
+    };
 
-    assert!(matches!(
-        result,
-        Err(OAuthClientError::InvalidDeviceCodeUrl(_))
-    ));
+    assert!(matches_expected, "expected {expected:?}, got {result:?}");
 }
 
-#[test]
-fn invalid_token_url_is_rejected() {
-    let result = GitHubOAuthClient::new(DeviceFlowEndpoints::new(
-        "https://example.test/device",
-        "not a URL",
-    ));
-
-    assert!(matches!(result, Err(OAuthClientError::InvalidTokenUrl(_))));
+#[derive(Clone, Copy, Debug)]
+enum ExpectedEndpointError {
+    DeviceCode,
+    Token,
 }
 
 #[rstest::rstest]
@@ -75,7 +87,10 @@ fn token_poll_maps_device_flow_error_codes(
     let outcome = token_poll_outcome(token_response(None, Some(error)), false)
         .expect("known device-flow error should map to an outcome");
 
-    assert_eq!(outcome, expected);
+    assert_eq!(
+        outcome, expected,
+        "each known OAuth error code must map to its expected poll outcome"
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -320,8 +335,8 @@ fn a_braced_token_type_is_accepted_case_insensitively() {
 fn non_success_device_code_status_is_rejected() {
     let result = super::ensure_device_code_status(StatusCode::BAD_GATEWAY, &tracing::Span::none());
 
-    assert!(matches!(
-        result,
-        Err(OAuthClientError::UnexpectedStatus { .. })
-    ));
+    assert!(
+        matches!(result, Err(OAuthClientError::UnexpectedStatus { .. })),
+        "a non-success device-code status must be rejected"
+    );
 }

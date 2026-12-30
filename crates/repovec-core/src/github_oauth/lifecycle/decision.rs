@@ -136,9 +136,12 @@ pub struct LifecycleObservation {
     pub prompting: Prompting,
     /// Whether an OAuth client identifier is configured for recovery.
     ///
-    /// A rejection cannot start refresh or device authorization without one;
-    /// the policy then selects [`LifecycleDecision::InvalidateRejected`]
-    /// instead of an impossible external exchange.
+    /// Refresh and device authorization cannot run without one. An expired or
+    /// rejected credential that would need a client then selects
+    /// [`LifecycleDecision::ConfigurationRequired`] or
+    /// [`LifecycleDecision::InvalidateRejected`] instead of an impossible
+    /// external exchange; a non-interactive run can still report
+    /// [`LifecycleDecision::ReauthenticationRequired`].
     pub client_configured: bool,
 }
 
@@ -213,6 +216,8 @@ impl LifecycleState {
 /// rotates a rejected generation to a fresh `Ready` record whose effective
 /// access lifetime is zero, keeping any refresh credential for a corrected
 /// retry without making the rejected access token releasable.
+/// `ConfigurationRequired` reports that refresh or device authorization needs
+/// an OAuth client identifier that is not configured, changing nothing.
 ///
 /// # Examples
 ///
@@ -236,6 +241,8 @@ pub enum LifecycleDecision {
     ReauthenticationRequired,
     /// Rotate a rejected generation to a fresh unreleasable `Ready` record.
     InvalidateRejected,
+    /// Refresh or device authorization needs an unconfigured OAuth client.
+    ConfigurationRequired,
     /// A transient failure changed nothing; retry later.
     Retryable,
     /// Fail closed without releasing or changing anything.

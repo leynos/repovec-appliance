@@ -1,4 +1,6 @@
 //! Harness and builders shared by the lifecycle operation tests.
+//!
+//! It wires fake adapters, witnesses, clocks, and request fixtures together.
 
 use std::{
     cell::Cell,

@@ -1,4 +1,6 @@
 //! GitHub OAuth endpoint URLs and their validation.
+//!
+//! Explicit endpoint values keep production GitHub origins out of callers.
 
 use oauth2::url::Url;
 

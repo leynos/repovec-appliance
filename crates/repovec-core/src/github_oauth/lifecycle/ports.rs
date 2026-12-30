@@ -79,6 +79,9 @@ pub enum GenerationError {
     /// The operating system's random source failed.
     #[error("the operating system random source is unavailable")]
     Unavailable,
+    /// The random source produced the reserved zero generation.
+    #[error("the operating system random source returned an unusable generation")]
+    Zero,
 }
 
 /// Random source for committed credential generations.
@@ -108,11 +111,12 @@ pub enum GenerationError {
 /// );
 /// ```
 pub trait GenerationSource {
-    /// Returns a fresh random generation.
+    /// Returns a fresh non-zero random generation.
     ///
     /// # Errors
     ///
     /// Returns [`GenerationError::Unavailable`] when the operating system's
-    /// random source fails.
+    /// random source fails, and [`GenerationError::Zero`] when it yields the
+    /// reserved zero value.
     fn next_generation(&self) -> Result<CredentialGeneration, GenerationError>;
 }

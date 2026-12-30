@@ -1,4 +1,6 @@
 //! In-memory adapters for the lifecycle behavioural tests.
+//!
+//! They record calls, timeouts, and commits and can inject scripted failures.
 
 use std::{
     cell::{Cell, RefCell},
@@ -120,9 +122,11 @@ impl FakeSession {
 impl CredentialSession for FakeSession {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> { Ok(self.state.borrow().clone()) }
+    fn load(&self, _timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        Ok(self.state.borrow().clone())
+    }
 
-    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error> {
+    fn commit(&self, record: &CommittedCredential, _timeout: Duration) -> Result<(), Self::Error> {
         if let Some(remaining) = self.fail_after.get() {
             if remaining == 0 {
                 return Err(FakeStoreError);
@@ -138,7 +142,7 @@ impl CredentialSession for FakeSession {
         Ok(())
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { Ok(()) }
+    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> { Ok(()) }
 }
 
 /// A scripted HTTP boundary.

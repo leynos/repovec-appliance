@@ -228,6 +228,17 @@ come from the source and the verifier.
       developers' guide, and `docs/migrations/0-2-0.md` describe the record,
       the one-way migration, the exit status, `REPOVEC_GITHUB_CLIENT_ID`, and
       the journal events. Roadmap 2.1.2 is checked and marked complete.
+- [x] 2026-12-20 (review round 6): Added the process-level local-server
+      workflow with the real lifecycle operation, OAuth/identity HTTP adapters,
+      and encrypted store covering login, expiry, refresh, restart, and
+      reauthentication. The workflow test passes; the real `systemd-creds`
+      boundary test on this host reports the explicit unsupported-host
+      `InteractiveAuthenticationRequired` outcome. Reconciled the round-4
+      budget decision, expanded module documentation, and updated runtime
+      documentation examples for the store timeout. Commit-gate and
+      hosted-assessment evidence is recorded separately in the pull request;
+      the non-root system-scope `systemd-creds` round trip remains an
+      unfulfilled limitation.
 
 ## Surprises & discoveries
 
@@ -427,17 +438,17 @@ evidence must distinguish the two.
 - 2026-12-19 (review round 4): The witness registry now carries the elapsed age
   from issuance to the witness mark, so a wall-clock rollback cannot release an
   aged credential. The refresh path rechecks the budget after committing
-  `Refreshing`, restores `Ready` without sending a request when too little
-  remains, and treats a failed restore as a durable intent requiring login.
-  Device-flow publication rechecks cancellation after the final commit. The
-  identity adapter keeps a `401` rejection when body draining fails, and the
-  token response converter rejects an empty access token. Device-flow polling
-  checks the step budget before recording an attempt or its metric, and
-  `DeviceFlowOAuth` is no longer advertised as retryable without logging in.
-  Post-exit output draining is capped at the invocation deadline and reports a
-  timeout. Cleanup and lifecycle tests now use deterministic gates, explicit
-  descendant-exit checks, ordered prompt/poll observations, and direct
-  stale-event capture.
+  `Refreshing` and treats too little remaining as a durable intent requiring
+  login; round 6 removes the earlier `Ready` restore so no request is sent and
+  `Refreshing` stays durable. Device-flow publication rechecks cancellation
+  after the final commit. The identity adapter keeps a `401` rejection when
+  body draining fails, and the token response converter rejects an empty access
+  token. Device-flow polling checks the step budget before recording an attempt
+  or its metric, and `DeviceFlowOAuth` is no longer advertised as retryable
+  without logging in. Post-exit output draining is capped at the invocation
+  deadline and reports a timeout. Cleanup and lifecycle tests now use
+  deterministic gates, explicit descendant-exit checks, ordered prompt/poll
+  observations, and direct stale-event capture.
 - 2026-12-09: EP-M3 removed the temporary token-returning store reader
   (`load_ready_token` and `CredentialReadError`). The store now exposes only
   the record codec, the exclusive lease, and the encryption boundary;
@@ -470,6 +481,36 @@ evidence must distinguish the two.
   failures share one mapping; cancellation tests share a fixture and assertion
   helpers; and the unused device-flow fake builds its error through one helper.
   `cs delta origin/main` reports no issues.
+- 2026-12-20 (review round 6): Addressed the remaining implementation and proof
+  findings. Refresh and device-flow publication now recheck cancellation, the
+  operation budget, and both deadlines after the durable `Ready` commit before
+  releasing or emitting success; deterministic commit hooks and wrapper tests
+  cover expiry during commit, cancellation at each refresh/device boundary, and
+  failed retirement or migration events. Refresh intent budget exhaustion
+  leaves durable `Refreshing` and sends no request; device authorization
+  extends by the advertised lifetime capped at the 15-minute limit, and every
+  storage call receives the smaller of 30 seconds and the remaining budget.
+  Missing-client decisions moved to core
+  `LifecycleDecision::ConfigurationRequired`; public lease and
+  `CredentialSession` access are isolated so no caller loads a token outside
+  the lifecycle; corrupt backups use atomic no-replace rename with a collision
+  test; and witness clearing precedes store opening in rejection reporting. The
+  Verus model now covers failed persistence with old or new complete records,
+  output history and pair identity, generation used/retired freshness with its
+  explicit collision assumption, and checked Rust duration conversion;
+  `make verus` reports `41 verified, 0 errors` across eight modules. A Rust
+  production-model relation proptest, deterministic trace coverage, and
+  generated histories of length 0 to 128 complement the proofs. EP-M4's
+  local-server workflow now uses the real lifecycle operation, real
+  OAuth/identity HTTP adapters, and the encrypted store against a scripted
+  loopback server for login, expiry, refresh, restart, and reauthentication
+  (`cargo test -p repovecd --test github_token_lifecycle_workflow` and
+  `token-lifecycle-test --scenario workflow`). The real `systemd-creds` test
+  accepts only explicit unsupported-host diagnostics; this host still reports
+  `InteractiveAuthenticationRequired` without root key access, so the
+  system-scope round trip remains an unfulfilled limitation. All changed Rust
+  modules now carry at least three module-documentation lines, and runtime
+  documentation examples take the store timeout.
 
 ## Outcomes & retrospective
 
@@ -538,6 +579,23 @@ evidence must distinguish the two.
   reports 19 verified, 0 errors. The full local sequential gate suite did not
   complete because compiler admission stayed saturated; hosted CI results are
   recorded separately in the pull request checks.
+
+### Review round 6 validation (2026-12-20)
+
+- `make verus` reports `41 verified, 0 errors` over the split model, history,
+  event, and trace proof modules.
+- `cargo test -p repovec-core --lib github_oauth::lifecycle` passes 57 tests,
+  including the independent production-model relation and generated histories
+  of length 0 to 128.
+- `cargo test -p repovecd --lib github_token_lifecycle` passes 77 tests,
+  including post-commit freshness, cancellation boundaries, storage budget
+  propagation, and retirement-event ordering.
+- `cargo test -p repovecd --test github_token_lifecycle_workflow` passes the
+  process-level local-server workflow.
+- The real `systemd-creds` boundary test accepts only explicit unsupported-host
+  diagnostics; this non-root host returns `InteractiveAuthenticationRequired`,
+  so a successful production system-scope round trip remains unfulfilled and is
+  recorded as a limitation rather than claimed.
 
 Planning-only note (superseded): no feature or proof had been implemented at
 approval time, no implementation gate had been claimed, and the roadmap task is

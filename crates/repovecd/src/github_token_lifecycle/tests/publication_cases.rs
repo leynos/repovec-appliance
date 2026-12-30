@@ -1,4 +1,6 @@
 //! Publication checks that run before a recovered pair becomes durable `Ready`.
+//!
+//! They prove expired or elapsed replacements are neither committed nor released.
 
 use repovec_core::github_oauth::{
     DeviceAuthorization,

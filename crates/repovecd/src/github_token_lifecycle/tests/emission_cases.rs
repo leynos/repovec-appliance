@@ -91,6 +91,7 @@ fn rejection_events(
             &harness.session,
             &harness.witnesses,
             CredentialGeneration::from_u128(reported),
+            &harness.clock,
         )
     })?;
     decision?;

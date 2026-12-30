@@ -1,4 +1,6 @@
 //! Tests for encrypted credential persistence and the writer lease.
+//!
+//! They cover atomic writes, backups, lock contention, and record statuses.
 
 use std::{error::Error, thread, time::Duration};
 
@@ -12,6 +14,7 @@ use super::{
     EncryptedGitHubTokenStore,
     LOCK_FILE,
     LeaseError,
+    LeaseSession,
     LoadedRecord,
     TokenStoreError,
     support::{
@@ -19,6 +22,7 @@ use super::{
         FixtureError,
         PrefixEncryptor,
         StoreFixture,
+        TEST_TIMEOUT,
         open_store,
         read_root_file,
         ready,
@@ -48,8 +52,8 @@ fn a_committed_record_round_trips(
     let fixture = store_fixture?;
     let credential = ready("gho_secret", 7, 100);
     let lease = fixture.store.acquire_lease()?;
-    lease.store(&credential)?;
-    let loaded = lease.load_record()?;
+    lease.store(&credential, TEST_TIMEOUT)?;
+    let loaded = lease.load_record(TEST_TIMEOUT)?;
     drop(lease);
 
     match loaded {
@@ -220,8 +224,8 @@ fn a_retired_record_keeps_its_retired_status(
     let mut record = stored_with_refresh("gho_secret", 1);
     record.status = status;
     let lease = fixture.store.acquire_lease()?;
-    lease.commit_record(&record)?;
-    match lease.load()? {
+    lease.commit_record(&record, TEST_TIMEOUT)?;
+    match LeaseSession::new(&lease).load(TEST_TIMEOUT)? {
         LoadedCredential::Versioned {
             status: loaded_status,
             ..
@@ -253,7 +257,10 @@ fn a_missing_record_is_reported_separately(
     let lease = fixture.store.acquire_lease()?;
 
     assert!(
-        matches!(lease.load()?, LoadedCredential::Missing),
+        matches!(
+            LeaseSession::new(&lease).load(TEST_TIMEOUT)?,
+            LoadedCredential::Missing
+        ),
         "an absent credential must be reported as missing"
     );
     Ok(())
@@ -261,7 +268,7 @@ fn a_missing_record_is_reported_separately(
 
 /// Writes `plaintext` as the encrypted credential of `fixture`.
 fn write_plaintext_record(fixture: &StoreFixture, plaintext: &[u8]) -> Result<(), Box<dyn Error>> {
-    let ciphertext = PrefixEncryptor.encrypt(plaintext)?;
+    let ciphertext = PrefixEncryptor.encrypt(plaintext, TEST_TIMEOUT)?;
     write_root_file(
         &fixture.root,
         EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
@@ -289,7 +296,7 @@ fn a_plaintext_record_decodes_or_fails_closed(
     let fixture = store_fixture?;
     write_plaintext_record(&fixture, plaintext)?;
     let lease = fixture.store.acquire_lease()?;
-    let loaded = lease.load_record();
+    let loaded = lease.load_record(TEST_TIMEOUT);
 
     match expected {
         DecodeExpectation::Legacy => {
@@ -323,7 +330,7 @@ fn an_unsupported_record_version_fails_closed(
     let lease = fixture.store.acquire_lease()?;
     assert!(
         matches!(
-            lease.load(),
+            LeaseSession::new(&lease).load(TEST_TIMEOUT),
             Err(TokenStoreError::UnsupportedRecordVersion(9))
         ),
         "an unknown schema version must be reported as unsupported"
@@ -349,7 +356,10 @@ fn a_decrypt_failure_is_a_storage_error(
     let lease = store.acquire_lease()?;
 
     assert!(
-        matches!(lease.load(), Err(TokenStoreError::Decrypt(_))),
+        matches!(
+            LeaseSession::new(&lease).load(TEST_TIMEOUT),
+            Err(TokenStoreError::Decrypt(_))
+        ),
         "a decrypt failure must be a storage error"
     );
     Ok(())

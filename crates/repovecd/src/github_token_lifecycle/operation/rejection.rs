@@ -1,6 +1,8 @@
 //! Rejection reporting: retire exactly the generation an authenticated
 //! rejection named, and ignore every other report.
+//! Each report checks the durable generation before any invalidation commit.
 
+use monotony::MonotonicClock;
 use repovec_core::github_oauth::lifecycle::{
     CredentialGeneration,
     CredentialStatus,
@@ -12,6 +14,7 @@ use thiserror::Error;
 
 use super::{
     super::{
+        budget::{NON_INTERACTIVE_BUDGET, OperationBudget, STORAGE_TIMEOUT},
         events,
         session::{CommittedCredential, CredentialSession, LoadedCredential},
         witness::{WitnessRegistry, WitnessRegistryError},
@@ -31,6 +34,9 @@ where
     /// The credential store failed while loading or retiring the record.
     #[error("the GitHub credential could not be stored")]
     Store(#[source] E),
+    /// The operation budget was exhausted before a storage step could start.
+    #[error("the operation budget was exhausted")]
+    BudgetExceeded,
 }
 
 /// Reports a rejection of the given generation under the session lease.
@@ -46,11 +52,18 @@ pub fn report_rejection<St: CredentialSession>(
     session: &St,
     witnesses: &WitnessRegistry,
     reported: CredentialGeneration,
+    clock: &dyn MonotonicClock,
 ) -> Result<RejectionDecision, RejectionReportError<St::Error>> {
     // The reporting process saw this generation rejected, so any witness it
     // held for it is no longer evidence of acceptance.
     witnesses.clear(reported)?;
-    let loaded = session.load().map_err(RejectionReportError::Store)?;
+    let budget = OperationBudget::new(clock, NON_INTERACTIVE_BUDGET);
+    let load_timeout = budget
+        .step_limit(STORAGE_TIMEOUT)
+        .ok_or(RejectionReportError::BudgetExceeded)?;
+    let loaded = session
+        .load(load_timeout)
+        .map_err(RejectionReportError::Store)?;
     let stored = match &loaded {
         LoadedCredential::Versioned {
             status, metadata, ..
@@ -65,12 +78,18 @@ pub fn report_rejection<St: CredentialSession>(
                 ..
             } = &loaded
             {
+                let commit_timeout = budget
+                    .step_limit(STORAGE_TIMEOUT)
+                    .ok_or(RejectionReportError::BudgetExceeded)?;
                 session
-                    .commit(&CommittedCredential {
-                        status: CredentialStatus::NeedsDeviceFlow,
-                        credential: credential.clone(),
-                        metadata: metadata.clone(),
-                    })
+                    .commit(
+                        &CommittedCredential {
+                            status: CredentialStatus::NeedsDeviceFlow,
+                            credential: credential.clone(),
+                            metadata: metadata.clone(),
+                        },
+                        commit_timeout,
+                    )
                     .map_err(RejectionReportError::Store)?;
             }
             events::token_rejected(reported);

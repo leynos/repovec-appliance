@@ -6,16 +6,13 @@
 use std::time::Instant;
 
 use repovec_core::github_oauth::{
-    ClientId,
     IssuedCredential,
     lifecycle::{
         CredentialGeneration,
         CredentialMetadata,
         CredentialStatus,
         RefreshToken,
-        TimeEvidence,
         UnixSeconds,
-        decide_publication,
         prompt_or_reauth,
     },
 };
@@ -38,8 +35,8 @@ use super::{
     Recovery,
     Retirement,
     check_cancel,
-    commit::{commit_status, retire},
     released,
+    support::publication_check,
     wall_now,
 };
 use crate::github_device_flow::{DeviceFlowApi, Sleeper};
@@ -64,26 +61,20 @@ struct RefreshSetup {
     retirement: Retirement,
     /// Generation of the pair being refreshed.
     generation: CredentialGeneration,
-    /// Configured OAuth client identifier.
-    client_id: ClientId,
 }
 
-/// Why a loaded candidate cannot start a refresh exchange.
-enum RefreshBlocker {
-    /// The pair needs recovery through the core-selected decision.
-    Recovery(Box<Recovery>),
-    /// Local configuration is incomplete and the pair stays intact.
-    Configuration(ConfigurationError),
-}
-
-/// Everything the refresh outcome needs to select its next step.
-struct RefreshContext {
-    /// The exchange outcome.
-    outcome: Result<RefreshOutcome, HttpError>,
+/// The stored pair and generation a failed refresh must retire.
+struct RefreshFailure {
     /// Pair and metadata to retire on failure.
     retirement: Retirement,
     /// Generation of the pair being refreshed.
     generation: CredentialGeneration,
+}
+
+/// Everything a successful refresh outcome needs to publish its replacement.
+struct RefreshContext {
+    /// Stored pair and generation to retire on failure.
+    failure: RefreshFailure,
     /// Wall time captured before the request.
     issued_at: UnixSeconds,
     /// Monotonic instant captured before the request.
@@ -107,16 +98,20 @@ where
     where
         St: CredentialSession,
     {
-        let setup = match self.refresh_setup(candidate) {
+        let setup = match Self::refresh_setup(candidate) {
             Ok(setup) => setup,
-            Err(RefreshBlocker::Recovery(recovery)) => {
+            Err(recovery) => {
                 let decision = prompt_or_reauth(self.mode.prompting());
                 return self.recover(session, &recovery, decision);
             }
-            Err(RefreshBlocker::Configuration(error)) => {
-                return Err(LifecycleFailure::Configuration(error));
-            }
         };
+        let client_id = self
+            .request
+            .client_id
+            .clone()
+            .ok_or(LifecycleFailure::Configuration(
+                ConfigurationError::ClientNotConfigured,
+            ))?;
         check_cancel(self.runtime.cancellation)?;
         // Prepare every local input before durably recording the refresh
         // intent: a budget, clock, or generation failure must leave the record
@@ -135,60 +130,61 @@ where
                 .map_err(|error| {
                     LifecycleFailure::Configuration(ConfigurationError::Generation(error))
                 })?;
-        if let Err(error) = commit_status(session, CredentialStatus::Refreshing, &setup.retirement)
+        if let Err(error) =
+            self.commit_status(session, CredentialStatus::Refreshing, &setup.retirement)
         {
-            events::refresh_failed(setup.generation, "intent_commit_failed");
+            if !matches!(error, LifecycleFailure::Cancelled) {
+                events::refresh_failed(setup.generation, "intent_commit_failed");
+            }
             return Err(error);
         }
+        // A cancellation observed during the durable intent commit stops
+        // before the read-only exchange; the durable `Refreshing` state forces
+        // recovery instead of replaying a possibly consumed pair.
+        check_cancel(self.runtime.cancellation)?;
         // The intent commit consumed budget. If too little remains to start
-        // the request, restore `Ready` without sending it. If that restore
-        // fails, the durable `Refreshing` intent remains and forces a fresh
-        // login instead of replaying the exchange.
+        // the request, leave the durable `Refreshing` intent and send nothing;
+        // a later invocation recovers through a fresh login instead of
+        // replaying the exchange, and no storage step starts past the deadline.
         let Some(timeout) = self.budget.step_limit(self.limits.refresh) else {
             events::refresh_failed(setup.generation, "budget_exceeded");
-            commit_status(session, CredentialStatus::Ready, &setup.retirement)?;
+            check_cancel(self.runtime.cancellation)?;
             return Err(LifecycleFailure::BudgetExceeded);
         };
+        check_cancel(self.runtime.cancellation)?;
         events::refresh_started(setup.generation);
         let outcome = self
             .runtime
             .http
-            .refresh(&setup.client_id, &setup.refresh_token, timeout);
+            .refresh(&client_id, &setup.refresh_token, timeout);
+        check_cancel(self.runtime.cancellation)?;
         let context = RefreshContext {
-            outcome,
-            retirement: setup.retirement,
-            generation: setup.generation,
+            failure: RefreshFailure {
+                retirement: setup.retirement,
+                generation: setup.generation,
+            },
             issued_at,
             started,
             replacement_generation,
         };
-        self.act_on_refresh(session, context)
+        self.act_on_refresh(session, context, outcome)
     }
 
     /// Returns the refresh inputs, or the recovery action when refresh is
     /// impossible.
-    fn refresh_setup(&self, candidate: &Candidate) -> Result<RefreshSetup, RefreshBlocker> {
+    fn refresh_setup(candidate: &Candidate) -> Result<RefreshSetup, Box<Recovery>> {
         let generation = candidate.metadata.generation;
         let retirement = candidate.retirement();
         let Some(refresh_token) = candidate.credential.refresh_token.clone() else {
-            return Err(RefreshBlocker::Recovery(Box::new(Recovery {
+            return Err(Box::new(Recovery {
                 retirement: Some(retirement),
                 generation: Some(generation),
-            })));
-        };
-        let Some(client_id) = self.request.client_id.clone() else {
-            // A missing OAuth client is local configuration, not evidence the
-            // refresh credential is unusable. Report it without committing an
-            // intent or retiring the pair, so a corrected retry can refresh.
-            return Err(RefreshBlocker::Configuration(ConfigurationError::Request {
-                reason: "GitHub OAuth client identifier is not configured",
             }));
         };
         Ok(RefreshSetup {
             refresh_token,
             retirement,
             generation,
-            client_id,
         })
     }
 
@@ -197,48 +193,99 @@ where
         &mut self,
         session: &St,
         context: RefreshContext,
+        outcome: Result<RefreshOutcome, HttpError>,
     ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
     where
         St: CredentialSession,
     {
-        match context.outcome {
-            Ok(RefreshOutcome::Refreshed(credential)) => self.publish(
-                session,
-                Replacement {
-                    credential,
-                    issued_at: context.issued_at,
-                    started: context.started,
-                    generation: context.replacement_generation,
-                },
-            ),
-            Ok(RefreshOutcome::Rejected) => {
-                events::refresh_failed(context.generation, "refresh_rejected");
-                let decision = prompt_or_reauth(self.mode.prompting());
-                self.recover(
-                    session,
-                    &Recovery {
-                        retirement: Some(context.retirement),
-                        generation: Some(context.generation),
-                    },
-                    decision,
-                )
+        match outcome {
+            Ok(RefreshOutcome::Refreshed(credential)) => {
+                self.publish_refreshed(session, &context, credential)
             }
+            Ok(RefreshOutcome::Rejected) => self.reject_refresh(session, context.failure),
             Err(HttpError::Configuration { reason }) => {
-                // The port contract promises a configuration rejection happens
-                // before any exchange, so the pair is still refreshable. Clear
-                // the intent before reporting the configuration failure.
-                events::refresh_failed(context.generation, "configuration");
-                commit_status(session, CredentialStatus::Ready, &context.retirement)?;
-                Err(LifecycleFailure::Configuration(
-                    ConfigurationError::Request { reason },
-                ))
+                self.reject_configuration(session, &context.failure, reason)
             }
-            Err(HttpError::Uncertain) => {
-                events::refresh_failed(context.generation, "refresh_uncertain");
-                retire(session, Some(&context.retirement), "refresh_uncertain")?;
-                Err(LifecycleFailure::ReauthenticationRequired)
-            }
+            Err(HttpError::Uncertain) => self.retire_uncertain_refresh(session, &context.failure),
         }
+    }
+
+    /// Publishes a replacement pair returned by the refresh exchange.
+    fn publish_refreshed<St>(
+        &self,
+        session: &St,
+        context: &RefreshContext,
+        credential: IssuedCredential,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        self.publish(
+            session,
+            Replacement {
+                credential,
+                issued_at: context.issued_at,
+                started: context.started,
+                generation: context.replacement_generation,
+            },
+        )
+    }
+
+    /// Recovers from an explicit refresh rejection.
+    fn reject_refresh<St>(
+        &mut self,
+        session: &St,
+        failure: RefreshFailure,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        events::refresh_failed(failure.generation, "refresh_rejected");
+        let decision = prompt_or_reauth(self.mode.prompting());
+        self.recover(
+            session,
+            &Recovery {
+                retirement: Some(failure.retirement),
+                generation: Some(failure.generation),
+            },
+            decision,
+        )
+    }
+
+    /// Clears the intent when the HTTP port rejects the request configuration.
+    ///
+    /// The port contract promises a configuration rejection happens before any
+    /// exchange, so the pair is still refreshable.
+    fn reject_configuration<St>(
+        &mut self,
+        session: &St,
+        failure: &RefreshFailure,
+        reason: &'static str,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        events::refresh_failed(failure.generation, "configuration");
+        self.commit_status(session, CredentialStatus::Ready, &failure.retirement)?;
+        check_cancel(self.runtime.cancellation)?;
+        Err(LifecycleFailure::Configuration(
+            ConfigurationError::Request { reason },
+        ))
+    }
+
+    /// Retires a pair whose refresh outcome is uncertain.
+    fn retire_uncertain_refresh<St>(
+        &mut self,
+        session: &St,
+        failure: &RefreshFailure,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        events::refresh_failed(failure.generation, "refresh_uncertain");
+        self.retire(session, Some(&failure.retirement), "refresh_uncertain")?;
+        check_cancel(self.runtime.cancellation)?;
+        Err(LifecycleFailure::ReauthenticationRequired)
     }
 
     /// Rechecks both deadlines, then commits and publishes a replacement pair.
@@ -261,31 +308,40 @@ where
         );
         // Observe time again and recheck both bounds before the durable Ready
         // commit, so a refused replacement never becomes durable Ready.
-        let checked_at = wall_now(self.runtime.wall)?;
-        let elapsed = self
-            .runtime
-            .clock
-            .now()
-            .saturating_duration_since(replacement.started);
-        decide_publication(
+        let _checked_before = publication_check::<St::Error, A::Error>(
             &metadata,
-            TimeEvidence {
-                now: checked_at,
-                elapsed_since_issue: Some(elapsed),
-            },
-        )
-        .map_err(LifecycleFailure::Policy)?;
-        if let Err(error) = session
-            .commit(&CommittedCredential {
+            replacement.started,
+            self.runtime.wall,
+            self.runtime.clock,
+        )?;
+        match self.commit_record(
+            session,
+            &CommittedCredential {
                 status: CredentialStatus::Ready,
                 credential: replacement.credential.clone(),
                 metadata: metadata.clone(),
-            })
-            .map_err(LifecycleFailure::Storage)
-        {
-            events::refresh_failed(replacement.generation, "replacement_commit_failed");
-            return Err(error);
+            },
+        ) {
+            Ok(()) => {}
+            Err(error @ LifecycleFailure::Storage(_)) => {
+                events::refresh_failed(replacement.generation, "replacement_commit_failed");
+                return Err(error);
+            }
+            Err(error) => return Err(error),
         }
+        // Recheck cancellation and both deadlines after durable persistence so
+        // a pair that expired during encryption or write is never released or
+        // announced as a success, even though the complete record is durable.
+        check_cancel(self.runtime.cancellation)?;
+        if self.budget.remaining().is_none() {
+            return Err(LifecycleFailure::BudgetExceeded);
+        }
+        let _checked_after = publication_check::<St::Error, A::Error>(
+            &metadata,
+            replacement.started,
+            self.runtime.wall,
+            self.runtime.clock,
+        )?;
         self.runtime
             .witnesses
             .mark(replacement.generation, replacement.started)

@@ -11,6 +11,8 @@
 //! typed busy result so the caller can retry after the active operation
 //! finishes. There is no queue, lease expiry, or stealing.
 
+use std::time::Duration;
+
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt;
 use cap_std::fs_utf8::{File, OpenOptions};
@@ -24,7 +26,10 @@ use super::{
     StoredRecord,
     TokenStoreError,
 };
-use crate::github_device_flow::TokenStore;
+use crate::{
+    github_device_flow::TokenStore,
+    github_token_lifecycle::{CommittedCredential, CredentialSession, LoadedCredential},
+};
 
 /// Stable sibling lock filename, created once and never replaced.
 pub const LOCK_FILE: &str = "github-oauth-token.lock";
@@ -67,6 +72,20 @@ fn take_exclusive_lock(_lock: &File) -> Result<(), LeaseError> {
     )))
 }
 
+/// Non-secret lifecycle status observed under the exclusive lease.
+///
+/// This lets diagnostics and tests inspect the durable record without
+/// exposing any stored credential through a public store reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredStatus {
+    /// No durable record exists.
+    Missing,
+    /// A legacy bare bearer is stored.
+    Legacy,
+    /// A versioned record with this lifecycle status is stored.
+    Versioned(CredentialStatus),
+}
+
 /// A held exclusive lease over one credential store.
 pub struct CredentialLease<'a, E> {
     /// Store whose record this lease protects.
@@ -93,17 +112,20 @@ where
         Ok(Self { store, _lock: lock })
     }
 
-    /// Loads the durable record while the lease is held.
+    /// Loads the durable record while the lease is held within `timeout`.
     ///
     /// # Errors
     ///
     /// Returns the store's typed error when the record cannot be read,
     /// decrypted, or decoded.
-    pub(crate) fn load_record(&self) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
-        self.store.read_record()
+    pub(crate) fn load_record(
+        &self,
+        timeout: Duration,
+    ) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
+        self.store.read_record(timeout)
     }
 
-    /// Commits a durable record while the lease is held.
+    /// Commits a durable record while the lease is held within `timeout`.
     ///
     /// # Errors
     ///
@@ -112,8 +134,26 @@ where
     pub(crate) fn commit_record(
         &self,
         record: &StoredRecord,
+        timeout: Duration,
     ) -> Result<(), TokenStoreError<E::Error>> {
-        self.store.write_record(record)
+        self.store.write_record(record, timeout)
+    }
+
+    /// Returns the non-secret lifecycle status of the durable record.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's typed error when the record cannot be read,
+    /// decrypted, or decoded.
+    pub fn record_status(
+        &self,
+        timeout: Duration,
+    ) -> Result<StoredStatus, TokenStoreError<E::Error>> {
+        match self.load_record(timeout)? {
+            LoadedRecord::Missing => Ok(StoredStatus::Missing),
+            LoadedRecord::Legacy(_) => Ok(StoredStatus::Legacy),
+            LoadedRecord::Versioned(record) => Ok(StoredStatus::Versioned(record.status)),
+        }
     }
 }
 
@@ -123,39 +163,52 @@ where
 {
     type Error = TokenStoreError<E::Error>;
 
-    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error> {
+    fn store(&self, credential: &ReadyCredential, timeout: Duration) -> Result<(), Self::Error> {
         let issued = &credential.credential;
         if credential.metadata.has_refresh != issued.refresh_token.is_some() {
             return Err(TokenStoreError::RecordInconsistent);
         }
-        self.commit_record(&StoredRecord {
-            status: CredentialStatus::Ready,
-            access_token: issued.access_token.clone(),
-            refresh_token: issued.refresh_token.clone(),
-            metadata: credential.metadata.clone(),
-        })
+        self.commit_record(
+            &StoredRecord {
+                status: CredentialStatus::Ready,
+                access_token: issued.access_token.clone(),
+                refresh_token: issued.refresh_token.clone(),
+                metadata: credential.metadata.clone(),
+            },
+            timeout,
+        )
     }
 }
 
-impl<E> crate::github_token_lifecycle::CredentialSession for CredentialLease<'_, E>
+/// Crate-private session adapter that lets the lifecycle operation load the
+/// production store without exposing a token-returning store reader publicly.
+pub(crate) struct LeaseSession<'a, 'store, E> {
+    /// Lease whose durable operations this session performs.
+    lease: &'a CredentialLease<'store, E>,
+}
+
+impl<'a, 'store, E> LeaseSession<'a, 'store, E> {
+    /// Wraps a held lease as a lifecycle session.
+    pub(crate) const fn new(lease: &'a CredentialLease<'store, E>) -> Self { Self { lease } }
+}
+
+impl<E> CredentialSession for LeaseSession<'_, '_, E>
 where
     E: CredentialEncryptor,
 {
     type Error = TokenStoreError<E::Error>;
 
-    fn load(&self) -> Result<crate::github_token_lifecycle::LoadedCredential, Self::Error> {
-        match self.load_record()? {
-            LoadedRecord::Missing => Ok(crate::github_token_lifecycle::LoadedCredential::Missing),
-            LoadedRecord::Legacy(token) => Ok(
-                crate::github_token_lifecycle::LoadedCredential::Legacy(token),
-            ),
+    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        match self.lease.load_record(timeout)? {
+            LoadedRecord::Missing => Ok(LoadedCredential::Missing),
+            LoadedRecord::Legacy(token) => Ok(LoadedCredential::Legacy(token)),
             LoadedRecord::Versioned(record) => {
                 let credential = repovec_core::github_oauth::IssuedCredential {
                     access_token: record.access_token,
                     refresh_token: record.refresh_token,
                     lifetime: record.metadata.lifetime,
                 };
-                Ok(crate::github_token_lifecycle::LoadedCredential::Versioned {
+                Ok(LoadedCredential::Versioned {
                     status: record.status,
                     credential,
                     metadata: record.metadata,
@@ -164,17 +217,19 @@ where
         }
     }
 
-    fn commit(
-        &self,
-        record: &crate::github_token_lifecycle::CommittedCredential,
-    ) -> Result<(), Self::Error> {
-        self.commit_record(&StoredRecord {
-            status: record.status,
-            access_token: record.credential.access_token.clone(),
-            refresh_token: record.credential.refresh_token.clone(),
-            metadata: record.metadata.clone(),
-        })
+    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
+        self.lease.commit_record(
+            &StoredRecord {
+                status: record.status,
+                access_token: record.credential.access_token.clone(),
+                refresh_token: record.credential.refresh_token.clone(),
+                metadata: record.metadata.clone(),
+            },
+            timeout,
+        )
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { self.store.preserve_corrupt() }
+    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
+        self.lease.store.preserve_corrupt(timeout)
+    }
 }

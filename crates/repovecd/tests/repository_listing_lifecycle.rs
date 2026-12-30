@@ -11,13 +11,7 @@ mod listing_lifecycle_fixtures;
 #[path = "common/listing_observation.rs"]
 mod listing_observation;
 
-use std::{
-    io,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::io;
 
 use listing_composition::{
     ReversibleEncryptor,
@@ -27,6 +21,7 @@ use listing_composition::{
     user_tokens_with_encryptor,
 };
 use listing_lifecycle_fixtures::{
+    CountingEncryptor,
     assert_refresh_then_listing,
     read_credential_bytes,
     store_expired_refreshable_token,
@@ -42,52 +37,10 @@ use repovec_test_helpers::{
 use repovecd::{
     github_oauth_client::DeviceFlowEndpoints,
     github_repository_client::GitHubApiEndpoint,
-    github_token_lifecycle::{CredentialSession, LoadedCredential, WitnessRegistry},
-    github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore},
+    github_token_lifecycle::WitnessRegistry,
+    github_token_store::{EncryptedGitHubTokenStore, StoredStatus},
     repository_listing_command::{ListingMode, RunStatus},
 };
-
-/// A reversible encryptor that counts how often the composition encrypts or
-/// decrypts the stored record.
-#[derive(Clone, Debug)]
-struct CountingEncryptor {
-    /// Encrypt attempts observed so far.
-    encrypts: Arc<AtomicUsize>,
-    /// Decrypt attempts observed so far.
-    decrypts: Arc<AtomicUsize>,
-}
-
-impl CountingEncryptor {
-    /// Creates a counting encryptor with fresh counters.
-    fn new() -> Self {
-        Self {
-            encrypts: Arc::new(AtomicUsize::new(0)),
-            decrypts: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-
-    /// Returns the number of encrypt attempts observed.
-    #[must_use]
-    fn encrypts(&self) -> usize { self.encrypts.load(Ordering::SeqCst) }
-
-    /// Returns the number of decrypt attempts observed.
-    #[must_use]
-    fn decrypts(&self) -> usize { self.decrypts.load(Ordering::SeqCst) }
-}
-
-impl CredentialEncryptor for CountingEncryptor {
-    type Error = io::Error;
-
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        self.encrypts.fetch_add(1, Ordering::SeqCst);
-        ReversibleEncryptor.encrypt(plaintext)
-    }
-
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        self.decrypts.fetch_add(1, Ordering::SeqCst);
-        ReversibleEncryptor.decrypt(ciphertext)
-    }
-}
 
 #[test]
 fn an_expired_stored_credential_is_refreshed_before_listing()
@@ -173,14 +126,12 @@ fn a_401_during_listing_retires_the_generation_used() -> Result<(), Box<dyn std:
     let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
         .expect("the token store should open");
     let lease = store.acquire_lease().expect("the lease should be free");
-    let loaded = lease.load().expect("the retired record should load");
-    let status = match loaded {
-        LoadedCredential::Versioned { status, .. } => Some(status),
-        _ => None,
-    };
+    let status = lease
+        .record_status(std::time::Duration::from_secs(5))
+        .expect("the retired record should load");
     assert_eq!(
         status,
-        Some(CredentialStatus::NeedsDeviceFlow),
+        StoredStatus::Versioned(CredentialStatus::NeedsDeviceFlow),
         "a rejected generation must be retired"
     );
     Ok(())
@@ -238,14 +189,12 @@ fn an_uncertain_identity_check_leaves_the_record_ready_and_retires_nothing()
     let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)
         .expect("the token store should open");
     let lease = store.acquire_lease().expect("the lease should be free");
-    let loaded = lease.load().expect("the record should load");
-    let status = match loaded {
-        LoadedCredential::Versioned { status, .. } => Some(status),
-        _ => None,
-    };
+    let status = lease
+        .record_status(std::time::Duration::from_secs(5))
+        .expect("the record should load");
     assert_eq!(
         status,
-        Some(CredentialStatus::Ready),
+        StoredStatus::Versioned(CredentialStatus::Ready),
         "an uncertain identity check must not retire or change the record"
     );
     let after =
@@ -336,14 +285,10 @@ fn assert_witnessed_record_preserved(
     );
     let store = EncryptedGitHubTokenStore::open(root, ReversibleEncryptor)?;
     let lease = store.acquire_lease()?;
-    let loaded = lease.load()?;
-    let status = match loaded {
-        LoadedCredential::Versioned { status, .. } => Some(status),
-        _ => None,
-    };
+    let status = lease.record_status(std::time::Duration::from_secs(5))?;
     assert_eq!(
         status,
-        Some(CredentialStatus::Ready),
+        StoredStatus::Versioned(CredentialStatus::Ready),
         "the witnessed record must remain Ready after listing"
     );
     Ok(())

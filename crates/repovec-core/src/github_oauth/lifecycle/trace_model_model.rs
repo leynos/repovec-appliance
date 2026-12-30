@@ -1,13 +1,17 @@
-//! Abstract model implementation for the lifecycle trace property.
+//! Core state and decision bridge for the abstract trace model.
+//!
+//! The model applies the Rust kernel's decision to its own state and then
+//! delegates the durable and external effects to the effects module. It also
+//! tracks issued and retired generations, the emitted output, and named
+//! coverage points for every state and action exercised by tests.
 
-use std::time::Duration;
+use std::collections::BTreeSet;
 
 use proptest::prelude::*;
 
 use super::{
     super::{
         CredentialGeneration,
-        CredentialLifetime,
         CredentialMetadata,
         CredentialStatus,
         LifecycleDecision,
@@ -21,9 +25,10 @@ use super::{
         ValidationEvidence,
         Witness,
         decide_lifecycle,
-        decide_publication,
         decide_rejection,
     },
+    Emitted,
+    GrantPlan,
     Op,
     ReportTarget,
     Store,
@@ -45,42 +50,66 @@ struct ObservationSpec {
 /// The independent abstract model.
 pub(super) struct Model {
     /// Durable record the model believes is stored.
-    store: Store,
+    pub(super) store: Store,
     /// Generations the model knows were retired.
-    retired: Vec<CredentialGeneration>,
-    /// Next fresh generation generator; never reused.
-    next_generation: u128,
+    pub(super) retired: Vec<CredentialGeneration>,
+    /// Generations the model has issued into a durable record.
+    pub(super) used: Vec<CredentialGeneration>,
+    /// Next fresh generation candidate; retired and used labels are skipped.
+    pub(super) next_generation: u128,
+    /// Output emitted by the most recent operation.
+    pub(super) emitted: Emitted,
+    /// Coverage labels reached so far.
+    pub(super) coverage: BTreeSet<&'static str>,
 }
 
 impl Model {
     /// Builds a model whose initial durable record is the supplied metadata.
-    pub(super) fn new(metadata: CredentialMetadata) -> Self {
-        Self {
-            store: Store::Ready {
-                metadata,
-                witnessed: false,
+    pub(super) fn new(initial: Option<CredentialMetadata>) -> Self {
+        let (store, used) = initial.map_or_else(
+            || (Store::Empty, Vec::new()),
+            |metadata| {
+                let generation = metadata.generation;
+                (
+                    Store::Ready {
+                        metadata,
+                        witnessed: false,
+                    },
+                    vec![generation],
+                )
             },
+        );
+        Self {
+            store,
             retired: Vec::new(),
+            used,
             next_generation: 1_u128 << 100,
+            emitted: Emitted::None,
+            coverage: BTreeSet::new(),
         }
     }
 
     /// Applies one operation and checks every promise it exercises.
     pub(super) fn apply(&mut self, op: &Op) -> Result<(), TestCaseError> {
+        self.emitted = Emitted::None;
+        self.mark_state();
         match op {
             Op::Restart => {
-                self.store = restart(self.store.clone());
+                self.restart();
                 Ok(())
             }
             Op::Report(reported) => self.report(reported),
             Op::Ensure { .. } => self.ensure(op),
-        }
+        }?;
+        self.mark_state();
+        self.check_invariants()?;
+        self.check_emitted()
     }
 
-    /// Applies a rejection report to the model store.
-    fn report(&mut self, target: &ReportTarget) -> Result<(), TestCaseError> {
+    /// Returns the generation named by a rejection report target.
+    fn reported_generation(&self, target: &ReportTarget) -> CredentialGeneration {
         let current = self.store.generation();
-        let reported_generation = match target {
+        match target {
             ReportTarget::Stored => current.unwrap_or_else(|| CredentialGeneration::from_u128(0)),
             ReportTarget::Previous => {
                 let previous =
@@ -88,16 +117,30 @@ impl Model {
                 CredentialGeneration::from_u128(previous)
             }
             ReportTarget::Other(value) => CredentialGeneration::from_u128(*value),
-        };
-        let identity = current.map(|generation| StoredIdentity::new(self.status(), generation));
-        let expected = match identity {
+        }
+    }
+
+    /// Returns the expected decision for a reported generation against stored identity.
+    fn expected_rejection(
+        identity: Option<StoredIdentity>,
+        reported_generation: CredentialGeneration,
+    ) -> RejectionDecision {
+        match identity {
             None => RejectionDecision::Superseded,
             Some(stored) if stored.generation() != reported_generation => {
                 RejectionDecision::Superseded
             }
             Some(stored) if stored.is_ready() => RejectionDecision::Retire,
             Some(_) => RejectionDecision::AlreadyRetired,
-        };
+        }
+    }
+
+    /// Applies a rejection report to the model store.
+    fn report(&mut self, target: &ReportTarget) -> Result<(), TestCaseError> {
+        let current = self.store.generation();
+        let reported_generation = self.reported_generation(target);
+        let identity = current.map(|generation| StoredIdentity::new(self.status(), generation));
+        let expected = Self::expected_rejection(identity, reported_generation);
         let decision = decide_rejection(identity, reported_generation);
         prop_assert_eq!(
             decision,
@@ -116,6 +159,7 @@ impl Model {
                 );
                 self.retired.push(reported_generation);
                 self.store = retire(&self.store);
+                self.mark("report:retire");
                 Ok(())
             }
             RejectionDecision::AlreadyRetired => {
@@ -129,6 +173,7 @@ impl Model {
                     before_retired,
                     "an already-retired report must not add a retirement",
                 );
+                self.mark("report:already-retired");
                 Ok(())
             }
             RejectionDecision::Superseded => {
@@ -142,6 +187,7 @@ impl Model {
                     before_retired,
                     "a stale rejection must not retire anything",
                 );
+                self.mark("report:superseded");
                 Ok(())
             }
         }
@@ -156,6 +202,9 @@ impl Model {
             client_configured,
             grant,
             fresh_lifetime,
+            persistence,
+            failure_stage,
+            storage_advance,
         } = op
         else {
             return Err(TestCaseError::fail("an Ensure operation was expected"));
@@ -167,8 +216,21 @@ impl Model {
             client_configured: *client_configured,
         });
         let decision = decide_lifecycle(&self.state(), &evidence);
+        self.mark_decision(decision);
+        let plan = GrantPlan {
+            time: evidence.time,
+            grant: *grant,
+            fresh_lifetime: *fresh_lifetime,
+            persistence: *persistence,
+            failure_stage: *failure_stage,
+            storage_advance: *storage_advance,
+        };
         match decision {
-            LifecycleDecision::Use => self.release(evidence.time, evidence.validation),
+            LifecycleDecision::Use => {
+                let generation = self.release(evidence.time, evidence.validation)?;
+                self.emitted = Emitted::Use(generation);
+                Ok(())
+            }
             LifecycleDecision::Validate => {
                 // The invocation's own validation accepts this credential; a
                 // rejection is offered directly as evidence by another op.
@@ -177,145 +239,26 @@ impl Model {
                 }
                 Ok(())
             }
-            LifecycleDecision::InvalidateRejected => self.invalidate_rejected(),
-            LifecycleDecision::Refresh => {
-                self.intend_refresh();
-                self.grant(evidence.time, *grant, *fresh_lifetime)
-            }
-            LifecycleDecision::BeginDeviceFlow => {
-                self.store = retire(&self.store);
-                self.grant(evidence.time, *grant, *fresh_lifetime)
-            }
-            LifecycleDecision::ReauthenticationRequired => {
-                self.store = retire(&self.store);
-                Ok(())
-            }
-            LifecycleDecision::Retryable | LifecycleDecision::FailClosed(_) => Ok(()),
+            LifecycleDecision::InvalidateRejected => self.invalidate_rejected(*persistence),
+            LifecycleDecision::Refresh => self.refresh(plan),
+            LifecycleDecision::BeginDeviceFlow => self.begin_device_flow(plan),
+            LifecycleDecision::ReauthenticationRequired => self.retire_for_reauth(*persistence),
+            LifecycleDecision::ConfigurationRequired
+            | LifecycleDecision::Retryable
+            | LifecycleDecision::FailClosed(_) => Ok(()),
         }
     }
 
-    /// Rotates a rejected credential to a fresh unreleasable generation.
-    fn invalidate_rejected(&mut self) -> Result<(), TestCaseError> {
-        let Some(metadata) = self.store.metadata().cloned() else {
-            return Err(TestCaseError::fail(
-                "invalidated a rejection without a ready credential",
-            ));
-        };
-        if self.retired.contains(&metadata.generation) {
-            return Err(TestCaseError::fail(
-                "invalidated a generation that was already retired",
-            ));
-        }
-        let generation = CredentialGeneration::from_u128(self.next_generation);
-        self.next_generation = self.next_generation.saturating_add(1);
-        let rotated = CredentialMetadata::new(
-            generation,
-            metadata.issued_at,
-            CredentialLifetime {
-                access: Some(Duration::ZERO),
-                refresh: metadata.lifetime.refresh,
-            },
-            metadata.has_refresh,
-        );
-        self.store = Store::Ready {
-            metadata: rotated,
-            witnessed: false,
-        };
-        Ok(())
-    }
-
-    /// Releases the current credential after checking its guards.
-    fn release(
-        &self,
-        time: TimeEvidence,
-        validation: ValidationEvidence,
-    ) -> Result<(), TestCaseError> {
-        let Some(metadata) = self.store.metadata() else {
-            return Err(TestCaseError::fail("released without a ready credential"));
-        };
-        if self.retired.contains(&metadata.generation) {
-            return Err(TestCaseError::fail("released a retired generation"));
-        }
-        if matches!(
-            validation,
-            ValidationEvidence::Rejected | ValidationEvidence::TransientFailure
-        ) {
-            return Err(TestCaseError::fail(
-                "released despite rejected or transient validation evidence",
-            ));
-        }
-        let witnessed = matches!(
-            self.store,
-            Store::Ready {
-                witnessed: true,
-                ..
+    /// Applies one process restart to the model state.
+    fn restart(&mut self) {
+        if let Store::Refreshing(generation) = &self.store {
+            if !self.retired.contains(generation) {
+                self.retired.push(*generation);
             }
-        );
-        if !(matches!(validation, ValidationEvidence::Accepted) || witnessed) {
-            return Err(TestCaseError::fail(
-                "released without an accepted validation or a witness",
-            ));
+            self.mark("restart:refreshing");
         }
-        prop_assert_eq!(
-            metadata.access_usable(time),
-            Ok(true),
-            "a released credential must be usable",
-        );
-        prop_assert_eq!(
-            metadata.check_clock(time),
-            Ok(()),
-            "a released credential must have consistent clock evidence",
-        );
-        Ok(())
-    }
-
-    /// Commits a durable refresh intent for the current generation.
-    fn intend_refresh(&mut self) {
-        if let Some(generation) = self.store.generation() {
-            self.retired.push(generation);
-            self.store = Store::Refreshing(generation);
-        }
-    }
-
-    /// Applies an external grant or its failure, then the publication check.
-    fn grant(
-        &mut self,
-        time: TimeEvidence,
-        grant: bool,
-        fresh_lifetime: Option<u64>,
-    ) -> Result<(), TestCaseError> {
-        if !grant {
-            self.store = retire(&self.store);
-            return Ok(());
-        }
-        let generation = CredentialGeneration::from_u128(self.next_generation);
-        self.next_generation = self.next_generation.saturating_add(1);
-        if self.retired.contains(&generation) {
-            return Err(TestCaseError::fail("the model reused a retired generation"));
-        }
-        let metadata = CredentialMetadata::new(
-            generation,
-            time.now,
-            CredentialLifetime {
-                access: fresh_lifetime.map(Duration::from_secs),
-                refresh: None,
-            },
-            false,
-        );
-        if let Ok(()) = decide_publication(&metadata, time) {
-            self.store = Store::Ready {
-                metadata,
-                witnessed: true,
-            };
-            Ok(())
-        } else {
-            if matches!(self.store, Store::Ready { .. }) {
-                return Err(TestCaseError::fail(
-                    "a failed publication restored a ready state",
-                ));
-            }
-            Ok(())
-        }
+        self.store = restart(self.store.clone());
+        self.mark("restart");
     }
 
     /// Builds the observation the model offers to the kernel.
@@ -368,6 +311,40 @@ impl Model {
             Store::NeedsDeviceFlow(_) => LifecycleState::NeedsDeviceFlow,
         }
     }
+
+    /// Records a named coverage point.
+    pub(super) fn mark(&mut self, label: &'static str) { self.coverage.insert(label); }
+
+    /// Records the current durable state as a coverage point.
+    fn mark_state(&mut self) {
+        let label = match self.store {
+            Store::Empty => "state:empty",
+            Store::Ready { .. } => "state:ready",
+            Store::Refreshing(_) => "state:refreshing",
+            Store::NeedsDeviceFlow(_) => "state:needs-device-flow",
+        };
+        self.mark(label);
+    }
+
+    /// Records the decision chosen by the kernel.
+    fn mark_decision(&mut self, decision: LifecycleDecision) {
+        let label = match decision {
+            LifecycleDecision::Use => "decision:use",
+            LifecycleDecision::Validate => "decision:validate",
+            LifecycleDecision::Refresh => "decision:refresh",
+            LifecycleDecision::BeginDeviceFlow => "decision:begin-device-flow",
+            LifecycleDecision::ReauthenticationRequired => "decision:reauthentication-required",
+            LifecycleDecision::InvalidateRejected => "decision:invalidate-rejected",
+            LifecycleDecision::ConfigurationRequired => "decision:configuration-required",
+            LifecycleDecision::Retryable => "decision:retryable",
+            LifecycleDecision::FailClosed(_) => "decision:fail-closed",
+        };
+        self.mark(label);
+    }
+
+    /// Returns the coverage labels recorded so far.
+    #[cfg(test)]
+    pub(super) fn coverage(&self) -> &BTreeSet<&'static str> { &self.coverage }
 }
 
 /// Maps a store to the retirement state for its current generation.

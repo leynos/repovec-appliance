@@ -1,4 +1,6 @@
 //! Tests for device-flow waits against the operation budget.
+//!
+//! They prove that sleeps, requests, and polls respect the shared deadline.
 
 use std::{
     cell::{Cell, RefCell},

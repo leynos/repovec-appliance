@@ -79,12 +79,19 @@ where
     T: TokenStore,
     S: Sleeper,
 {
+    let timeout = runtime
+        .control
+        .step_limit()
+        .ok_or(DeviceFlowRunError::Aborted)?;
     runtime
         .store
-        .store(&ReadyCredential {
-            credential: pending.credential.clone(),
-            metadata: pending.metadata.clone(),
-        })
+        .store(
+            &ReadyCredential {
+                credential: pending.credential.clone(),
+                metadata: pending.metadata.clone(),
+            },
+            timeout,
+        )
         .map_err(DeviceFlowRunError::Storage)?;
     record_storage_success();
     Ok(super::CompletedDeviceFlow {
@@ -124,6 +131,7 @@ where
         .api
         .request_device_code(&request.client_id, &request.scopes, timeout)
         .map_err(DeviceFlowRunError::OAuth)?;
+    runtime.control.on_authorization(authorization.expires_in);
     let prompt = DeviceLoginPrompt {
         verification_uri: authorization.verification_uri.clone(),
         user_code: authorization.user_code.clone(),

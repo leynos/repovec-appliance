@@ -1,4 +1,6 @@
 //! Unit tests for the lifecycle operation's order of checks and recovery.
+//!
+//! Submodules group operation, publication, cancellation, and budget cases.
 
 pub(crate) use std::{cell::Cell, time::Duration};
 
@@ -35,9 +37,12 @@ pub(crate) use harness::*;
 mod architecture_cases;
 mod budget_cases;
 mod cancellation_cases;
+mod commit_cases;
+mod commit_support;
 mod emission_cases;
 mod event_cases;
 mod operation_cases;
 mod publication_cases;
 mod recovery_cases;
 mod rejection_cases;
+mod storage_budget_cases;

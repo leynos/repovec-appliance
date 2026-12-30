@@ -235,12 +235,26 @@ proptest! {
                 Ok(false),
                 "device authorization follows only an unusable refresh credential",
             );
-            if matches!(validation, ValidationEvidence::Rejected) {
-                prop_assert!(
-                    client_configured,
-                    "device authorization after rejection requires a configured client",
-                );
-            }
+            prop_assert!(
+                client_configured,
+                "device authorization requires a configured client",
+            );
+        }
+        if decision == LifecycleDecision::ConfigurationRequired {
+            prop_assert!(
+                !client_configured,
+                "configuration-required reports an absent client identifier",
+            );
+            prop_assert_ne!(
+                validation,
+                ValidationEvidence::Rejected,
+                "a rejection with an absent client invalidates instead of requiring configuration",
+            );
+            prop_assert!(
+                metadata.refresh_usable(evidence.time) == Ok(true)
+                    || prompting == Prompting::Interactive,
+                "configuration is required only when recovery would need a client",
+            );
         }
         if decision == LifecycleDecision::InvalidateRejected {
             prop_assert_eq!(

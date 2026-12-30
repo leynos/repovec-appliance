@@ -1,4 +1,6 @@
 //! Test helpers for capturing `tracing` output.
+//!
+//! They restore the global subscriber and return captured text or errors.
 
 use std::{
     io::{self, Write},

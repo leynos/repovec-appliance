@@ -1,4 +1,6 @@
 //! Test doubles shared by the device-flow orchestration tests.
+//!
+//! They provide deterministic clocks, sleepers, APIs, and credential stores.
 
 use std::{
     cell::{Cell, RefCell},
@@ -164,7 +166,11 @@ impl FakeStore {
 impl TokenStore for FakeStore {
     type Error = FakeStoreError;
 
-    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error> {
+    fn store(
+        &self,
+        credential: &ReadyCredential,
+        _timeout: std::time::Duration,
+    ) -> Result<(), Self::Error> {
         if let Some(error) = self.error {
             return Err(error);
         }

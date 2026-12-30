@@ -1,4 +1,6 @@
 //! GitHub OAuth device-flow policy and domain types.
+//!
+//! Protocol decisions stay independent of HTTP, clocks, and storage adapters.
 
 use std::{fmt, time::Duration};
 

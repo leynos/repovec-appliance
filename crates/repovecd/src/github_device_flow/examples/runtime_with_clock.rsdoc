@@ -47,7 +47,7 @@ impl MonotonicClock for FixedClock {
 # }
 # impl TokenStore for Store {
 #     type Error = Infallible;
-#     fn store(&self, _credential: &ReadyCredential) -> Result<(), Self::Error> {
+#     fn store(&self, _credential: &ReadyCredential, _timeout: Duration) -> Result<(), Self::Error> {
 #         Ok(())
 #     }
 # }

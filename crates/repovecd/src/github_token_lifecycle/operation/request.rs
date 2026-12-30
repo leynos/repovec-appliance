@@ -1,4 +1,6 @@
 //! Public request, mode, result, and runtime types for the lifecycle operation.
+//!
+//! They group the inputs and injected adapters one invocation needs.
 
 use monotony::MonotonicClock;
 use repovec_core::github_oauth::{

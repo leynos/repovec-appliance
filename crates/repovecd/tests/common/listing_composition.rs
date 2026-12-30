@@ -58,13 +58,21 @@ pub struct ReversibleEncryptor;
 impl CredentialEncryptor for ReversibleEncryptor {
     type Error = io::Error;
 
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(
+        &self,
+        plaintext: &[u8],
+        _timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, Self::Error> {
         let mut ciphertext = plaintext.to_vec();
         ciphertext.reverse();
         Ok(ciphertext)
     }
 
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(
+        &self,
+        ciphertext: &[u8],
+        _timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, Self::Error> {
         let mut plaintext = ciphertext.to_vec();
         plaintext.reverse();
         Ok(plaintext)
@@ -156,10 +164,13 @@ fn store_user_credential(
     let generation = CredentialGeneration::from_u128(1);
     let metadata = CredentialMetadata::new(generation, now, lifetime, false);
     let lease = store.acquire_lease()?;
-    lease.store(&ReadyCredential {
-        credential,
-        metadata,
-    })?;
+    lease.store(
+        &ReadyCredential {
+            credential,
+            metadata,
+        },
+        std::time::Duration::from_secs(30),
+    )?;
     Ok(generation)
 }
 

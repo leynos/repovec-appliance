@@ -40,17 +40,19 @@ struct CancelOnLoad<'a> {
 impl CredentialSession for CancelOnLoad<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> {
-        let loaded = self.inner.load()?;
+    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        let loaded = self.inner.load(timeout)?;
         self.cancel.cancelled.set(true);
         Ok(loaded)
     }
 
-    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error> {
-        self.inner.commit(record)
+    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
+        self.inner.commit(record, timeout)
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { self.inner.preserve_corrupt() }
+    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(timeout)
+    }
 }
 
 /// Device adapter that raises cancellation after a successful poll response.

@@ -9,5 +9,6 @@ the GitHub credential could not be stored
 the GitHub device flow ended without a token
 the GitHub device-flow request failed
 the GitHub credential configuration is unusable
+the GitHub credential configuration is unusable
 the operation was cancelled
 the operation budget was exhausted

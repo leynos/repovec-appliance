@@ -1,4 +1,6 @@
 //! Operation order-of-checks and recovery cases.
+//!
+//! They cover validation, refresh, device fallback, and transient failures.
 
 use super::*;
 

@@ -5,8 +5,9 @@
 //! overwritten. If no backup name is free, recovery fails closed rather than
 //! destroy the corrupt record.
 
-use std::io::ErrorKind;
+use std::{io::ErrorKind, time::Duration};
 
+use cap_std::fs_utf8::Dir;
 use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
 use super::{CredentialEncryptor, EncryptedGitHubTokenStore, TokenStoreError};
@@ -24,6 +25,7 @@ const MAX_BACKUPS: u32 = 100;
 /// is taken.
 pub(super) fn preserve_corrupt<E>(
     store: &EncryptedGitHubTokenStore<E>,
+    _timeout: Duration,
 ) -> Result<(), TokenStoreError<E::Error>>
 where
     E: CredentialEncryptor,
@@ -35,13 +37,8 @@ where
     }
     for index in 0..MAX_BACKUPS {
         let name = backup_name(index);
-        match store.root.metadata(&name) {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                store
-                    .root
-                    .rename(GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &store.root, &name)
-                    .map_err(TokenStoreError::Write)?;
+        match rename_noreplace(&store.root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name) {
+            Ok(()) => {
                 store
                     .root
                     .open(".")
@@ -50,10 +47,31 @@ where
                     .map_err(TokenStoreError::Write)?;
                 return Ok(());
             }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(TokenStoreError::Write(error)),
         }
     }
     Err(TokenStoreError::BackupUnavailable)
+}
+
+/// Renames `from` to `to`, failing with `AlreadyExists` rather than replacing
+/// an existing destination.
+///
+/// The Linux `renameat2(2)` no-replace flag makes the destination check atomic,
+/// so two concurrent recoveries cannot overwrite each other's backup.
+#[cfg(target_os = "linux")]
+pub(super) fn rename_noreplace(root: &Dir, from: &str, to: &str) -> std::io::Result<()> {
+    rustix::fs::renameat_with(root, from, root, to, rustix::fs::RenameFlags::NOREPLACE)
+        .map_err(std::io::Error::from)
+}
+
+/// Reports that atomic no-replace renames require Linux.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn rename_noreplace(_root: &Dir, _from: &str, _to: &str) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        ErrorKind::Unsupported,
+        "atomic no-replace rename requires Linux",
+    ))
 }
 
 /// Returns the backup name for an index.

@@ -1,4 +1,6 @@
 //! Device-flow polling state, expiry decisions, and terminal outcomes.
+//!
+//! It maps each poll result to the next wait or terminal login outcome.
 
 use std::time::{Duration, Instant};
 

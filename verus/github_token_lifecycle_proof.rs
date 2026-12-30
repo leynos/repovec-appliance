@@ -1,13 +1,12 @@
-//! Safety theorems and the executable mirror for the token lifecycle model.
+//! Decision and release theorems for the token lifecycle model.
 //!
-//! The theorems quantify over the independent relations in [`super::github_token_lifecycle_model`].
-//! `mirror_decide` is the executable mirror of the production kernel's branch
-//! structure; its postcondition proves every action it returns is one the
-//! relation permits. The remaining lemmas establish initialization,
-//! preservation, release safety, retirement permanence, and stale-rejection
-//! non-interference.
+//! These lemmas relate the independent decision relation to its executable
+//! shape, prove the release guard and rejection-report properties, and model
+//! the checked deadline arithmetic used by the production kernel. Durable
+//! commit and output-history theorems live in the history proof module.
 
 use vstd::prelude::*;
+use super::github_token_lifecycle_history::*;
 use super::github_token_lifecycle_model::*;
 
 verus! {
@@ -23,42 +22,156 @@ pub proof fn empty_store_establishes_invariant()
         },
         generation: 0,
         retired: Seq::empty(),
+        used: Seq::empty(),
     }),
 {
 }
 
-/// A decoded ready record with a fresh generation satisfies the invariant.
+/// A decoded ready record with a fresh issued generation satisfies the
+/// release and generation invariants.
 pub proof fn decoded_store_establishes_invariant(store: Store)
     requires
         store.generation != 0,
         !retired_contains(store.retired, store.generation),
-    ensures release_invariant(store),
+        used_contains(store.used, store.generation),
+        forall|index: int| 0 <= index < store.retired.len()
+            ==> used_contains(store.used, #[trigger] store.retired[index]),
+    ensures
+        release_invariant(store),
+        generation_invariant(store),
 {
 }
 
-/// Every permitted durable transition preserves the release invariant.
-pub proof fn commits_preserve_invariant(pre: Store, commit: Commit, post: Store)
-    requires
-        commit_allowed(pre, commit, post),
-        release_invariant(pre),
-    ensures release_invariant(post),
+/// The device-flow relation matches its total decision function.
+pub proof fn device_flow_decision_matches_value(
+    prompting: Prompting,
+    client_configured: bool,
+    decision: Decision,
+)
+    ensures
+        device_flow_decision(prompting, client_configured, decision) <==> decision
+            == device_flow_decision_value(prompting, client_configured),
 {
-    match commit {
-        Commit::Refreshing => {},
-        Commit::NeedsDeviceFlow => {},
-        Commit::Ready(generation) => {
-            assert(!retired_contains(post.retired, post.generation));
+    match prompting {
+        Prompting::Interactive => {
+            if client_configured {
+                assert(device_flow_decision_value(prompting, client_configured)
+                    == Decision::BeginDeviceFlow);
+            } else {
+                assert(device_flow_decision_value(prompting, client_configured)
+                    == Decision::ConfigurationRequired);
+            }
         },
-        Commit::InvalidateRejected(_) => {
-            assert(!retired_contains(post.retired, post.generation));
-        },
-        Commit::Restart => {
-            assert(!is_refreshing(pre.view.status) ==> (
-                post.view.status == pre.view.status
-                && is_ready(post.view.status) ==> is_ready(pre.view.status)
-            ));
+        Prompting::NonInteractive => {
+            assert(device_flow_decision_value(prompting, client_configured)
+                == Decision::ReauthenticationRequired);
         },
     }
+}
+
+/// The rejected branch relation matches its total decision function.
+pub proof fn rejected_decision_matches_value(
+    view: CredentialView,
+    obs: Obs,
+    decision: Decision,
+)
+    ensures
+        rejected_decision(view, obs, decision) <==> decision
+            == rejected_decision_value(view, obs),
+{
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            assert(rejected_decision_value(view, obs) == Decision::Refresh);
+        } else {
+            assert(rejected_decision_value(view, obs) == Decision::InvalidateRejected);
+        }
+    } else if !obs.client_configured && is_interactive(obs.prompting) {
+        assert(rejected_decision_value(view, obs) == Decision::InvalidateRejected);
+    } else {
+        device_flow_decision_matches_value(
+            obs.prompting,
+            obs.client_configured,
+            decision,
+        );
+        assert(rejected_decision_value(view, obs)
+            == device_flow_decision_value(obs.prompting, obs.client_configured));
+    }
+}
+
+/// The recovery branch relation matches its total decision function.
+pub proof fn recovery_decision_matches_value(
+    view: CredentialView,
+    obs: Obs,
+    decision: Decision,
+)
+    ensures
+        recovery_decision(view, obs, decision) <==> decision
+            == recovery_decision_value(view, obs),
+{
+    if refresh_usable(view, obs.now) {
+        if obs.client_configured {
+            assert(recovery_decision_value(view, obs) == Decision::Refresh);
+        } else {
+            assert(recovery_decision_value(view, obs) == Decision::ConfigurationRequired);
+        }
+    } else {
+        device_flow_decision_matches_value(
+            obs.prompting,
+            obs.client_configured,
+            decision,
+        );
+        assert(recovery_decision_value(view, obs)
+            == device_flow_decision_value(obs.prompting, obs.client_configured));
+    }
+}
+
+/// The independent relation accepts exactly the production-shaped decision.
+pub proof fn allowed_decision_iff_spec(view: CredentialView, obs: Obs, decision: Decision)
+    ensures allowed_decision(view, obs, decision) <==> decision == spec_decision(view, obs),
+{
+    if !is_ready(view.status) {
+        device_flow_decision_matches_value(
+            obs.prompting,
+            obs.client_configured,
+            decision,
+        );
+    } else if !obs.clock_consistent {
+        assert(spec_decision(view, obs) == Decision::FailClosed);
+    } else {
+        match obs.validation {
+            Validation::Transient => {
+                assert(spec_decision(view, obs) == Decision::Retryable);
+            },
+            Validation::Rejected => {
+                rejected_decision_matches_value(view, obs, decision);
+            },
+            _ => {
+                if access_expired(view, obs.now) {
+                    recovery_decision_matches_value(view, obs, decision);
+                } else if is_releasable(obs) {
+                    assert(spec_decision(view, obs) == Decision::Use);
+                } else {
+                    assert(spec_decision(view, obs) == Decision::Validate);
+                }
+            },
+        }
+    }
+}
+
+/// Every view and observation admits exactly one decision.
+pub proof fn allowed_decision_is_unique(
+    view: CredentialView,
+    obs: Obs,
+    first: Decision,
+    second: Decision,
+)
+    requires
+        allowed_decision(view, obs, first),
+        allowed_decision(view, obs, second),
+    ensures first == second,
+{
+    allowed_decision_iff_spec(view, obs, first);
+    allowed_decision_iff_spec(view, obs, second);
 }
 
 /// A `Use` decision releases only the current, usable, unrejected credential.
@@ -86,54 +199,6 @@ pub proof fn use_is_safe(store: Store, obs: Obs)
     assert(is_ready(store.view.status));
 }
 
-/// A generation present in the retired history stays present in it.
-pub proof fn push_preserves_membership(retired: Seq<nat>, added: nat, existing: nat)
-    requires retired_contains(retired, existing),
-    ensures retired_contains(retired.push(added), existing),
-{
-    broadcast use vstd::seq::group_seq_axioms;
-
-    let index = choose|index: int| 0 <= index < retired.len()
-        && #[trigger] retired[index] == existing;
-    assert(0 <= index < retired.push(added).len());
-    assert(retired.push(added)[index] == existing);
-}
-
-/// A pushed generation is itself present in the resulting history.
-pub proof fn push_contains_added(retired: Seq<nat>, added: nat)
-    ensures retired_contains(retired.push(added), added),
-{
-    broadcast use vstd::seq::group_seq_axioms;
-
-    let index = retired.len() as int;
-    assert(0 <= index < retired.push(added).len());
-    assert(retired.push(added)[index] == added);
-}
-
-/// Retirement permanence: a retired generation stays retired after any commit.
-pub proof fn retirement_is_permanent(pre: Store, commit: Commit, post: Store, generation: nat)
-    requires
-        commit_allowed(pre, commit, post),
-        retired_contains(pre.retired, generation),
-    ensures retired_contains(post.retired, generation),
-{
-    match commit {
-        Commit::Refreshing => push_preserves_membership(pre.retired, pre.generation, generation),
-        Commit::NeedsDeviceFlow => push_preserves_membership(
-            pre.retired,
-            pre.generation,
-            generation,
-        ),
-        Commit::Ready(_) => {},
-        Commit::InvalidateRejected(_) => {},
-        Commit::Restart => {
-            if is_refreshing(pre.view.status) {
-                push_preserves_membership(pre.retired, pre.generation, generation);
-            }
-        },
-    }
-}
-
 /// A stale rejection naming another generation cannot change the store.
 pub proof fn stale_rejection_preserves_store(pre: Store, reported: nat)
     requires reported != pre.generation,
@@ -141,6 +206,7 @@ pub proof fn stale_rejection_preserves_store(pre: Store, reported: nat)
         apply_rejection(pre, reported).view.status == pre.view.status,
         apply_rejection(pre, reported).generation == pre.generation,
         apply_rejection(pre, reported).retired == pre.retired,
+        apply_rejection(pre, reported).used == pre.used,
 {
 }
 
@@ -153,25 +219,29 @@ pub proof fn matching_rejection_retires(pre: Store, reported: nat)
         is_retired_status(apply_rejection(pre, reported).view.status),
         apply_rejection(pre, reported).generation == pre.generation,
         apply_rejection(pre, reported).retired == pre.retired.push(pre.generation),
+        apply_rejection(pre, reported).used == pre.used,
 {
 }
 
-/// Rotating a rejected generation keeps the resulting record unreleasable.
+/// Rotating a rejected generation keeps the applied record unreleasable.
 ///
 /// The production commit sets the access lifetime to zero, so every
 /// clock-consistent observation is at or past the access deadline. The model
 /// encodes that already-reached deadline as instant zero. No decision can
-/// select `Use` for the rotated record, even after an accepting validation.
+/// select `Use` for the newly rotated record, even after an accepted
+/// validation; a failed invalidation may leave the old record intact.
 pub proof fn invalidation_blocks_release(
     pre: Store,
     generation: nat,
     post: Store,
     obs: Obs,
 )
-    requires
-        commit_allowed(pre, Commit::InvalidateRejected(generation), post),
-    ensures
-        !allowed_decision(post.view, obs, Decision::Use),
+    requires commit_allowed(
+        pre,
+        Commit::Applied(Intent::InvalidateRejected(generation)),
+        post,
+    ),
+    ensures !allowed_decision(post.view, obs, Decision::Use),
 {
     assert(post.view.access_deadline == Some(0));
     assert(is_ready(post.view.status));
@@ -196,138 +266,60 @@ pub proof fn invalidation_blocks_release(
     }
 }
 
-/// Checked deadline arithmetic refines mathematical addition or fails.
+/// Checked deadline arithmetic including the Rust duration conversion.
 ///
-/// The production kernel computes `issued_at + lifetime` with checked `i64`
-/// addition and returns `InvalidMetadata` when the sum is not representable.
-/// For representable inputs the graph below is exactly mathematical addition.
+/// The production kernel converts `duration.as_secs()` to `i64` and then
+/// performs checked `i64` addition. `maximum` and `minimum` model the `i64`
+/// bounds. A duration whose seconds exceed `maximum` fails the conversion;
+/// otherwise the sum must remain within the representable range.
 pub open spec fn checked_deadline(
     issued_at: int,
-    lifetime: nat,
+    lifetime_seconds: nat,
+    minimum: int,
     maximum: int,
 ) -> Option<int> {
-    if issued_at + lifetime <= maximum {
-        Some(issued_at + lifetime)
-    } else {
+    let sum: int = issued_at + (lifetime_seconds as int);
+    if (lifetime_seconds as int) > maximum {
         None
+    } else if sum > maximum || sum < minimum {
+        None
+    } else {
+        Some(sum)
     }
 }
 
-/// The checked deadline is mathematical addition whenever it is defined.
-pub proof fn checked_deadline_refines_math(issued_at: int, lifetime: nat, maximum: int)
+/// The checked deadline equals mathematical addition exactly when defined.
+pub proof fn checked_deadline_refines_math(
+    issued_at: int,
+    lifetime_seconds: nat,
+    minimum: int,
+    maximum: int,
+)
+    requires
+        minimum <= issued_at <= maximum,
+        maximum >= 0,
     ensures
-        checked_deadline(issued_at, lifetime, maximum) matches Some(value) ==> value
-            == issued_at + lifetime,
+        checked_deadline(issued_at, lifetime_seconds, minimum, maximum)
+            matches Some(value) ==> value == issued_at + (lifetime_seconds as int),
+        checked_deadline(issued_at, lifetime_seconds, minimum, maximum) is None
+            <==> ((lifetime_seconds as int) > maximum
+                || issued_at + (lifetime_seconds as int) > maximum
+                || issued_at + (lifetime_seconds as int) < minimum),
 {
 }
 
-/// The executable mirror of the production kernel's decision branches.
-///
-/// The branch order matches `decide_lifecycle`: the clock check first, then
-/// the non-ready states, then `decide_ready`'s transient and rejected arms,
-/// then `decide_usable_credential`'s local deadline, release, and validation
-/// split. Recovery mirrors `recover`, and both prompting outcomes mirror
-/// `prompt_or_reauth`.
-pub fn mirror_decide(view: CredentialView, obs: Obs) -> (decision: Decision)
-    ensures allowed_decision(view, obs, decision),
+/// A duration above the `i64` maximum is rejected before addition.
+pub proof fn checked_deadline_rejects_oversized_duration(
+    issued_at: int,
+    lifetime_seconds: nat,
+    minimum: int,
+    maximum: int,
+)
+    requires
+        (lifetime_seconds as int) > maximum,
+        maximum >= 0,
+    ensures checked_deadline(issued_at, lifetime_seconds, minimum, maximum) is None,
 {
-    let ready = match view.status {
-        Status::Ready => true,
-        _ => false,
-    };
-    if !ready {
-        // `Empty`, `Refreshing`, and `NeedsDeviceFlow` prompt or report.
-        return prompt_or_reauth(obs.prompting);
-    }
-    // `decide_ready` checks the recorded clock before anything else.
-    if !obs.clock_consistent {
-        return Decision::FailClosed;
-    }
-    match obs.validation {
-        // A transient failure changes nothing.
-        Validation::Transient => Decision::Retryable,
-        // An authoritative rejection starts recovery, or invalidates the
-        // generation when recovery would need an absent client identifier.
-        Validation::Rejected => mirror_rejected(view, obs),
-        _ => {
-            // A known deadline is applied before any validation request.
-            let expired = match view.access_deadline {
-                Some(deadline) => obs.now >= deadline,
-                None => false,
-            };
-            if expired {
-                mirror_recover(view, obs)
-            } else {
-                let releasable = match obs.validation {
-                    Validation::Accepted => true,
-                    _ => obs.witnessed,
-                };
-                if releasable {
-                    Decision::Use
-                } else {
-                    Decision::Validate
-                }
-            }
-        },
-    }
-}
-
-/// Mirrors the rejected-validation recovery branch.
-fn mirror_rejected(view: CredentialView, obs: Obs) -> (decision: Decision)
-    ensures rejected_decision(view, obs, decision),
-{
-    let usable = view.has_refresh && match view.refresh_deadline {
-        Some(deadline) => obs.now < deadline,
-        None => true,
-    };
-    let interactive = match obs.prompting {
-        Prompting::Interactive => true,
-        _ => false,
-    };
-    assert(usable == refresh_usable(view, obs.now));
-    assert(interactive == is_interactive(obs.prompting));
-    if usable {
-        if obs.client_configured {
-            assert(rejected_decision(view, obs, Decision::Refresh));
-            Decision::Refresh
-        } else {
-            assert(rejected_decision(view, obs, Decision::InvalidateRejected));
-            Decision::InvalidateRejected
-        }
-    } else if !obs.client_configured && interactive {
-        assert(rejected_decision(view, obs, Decision::InvalidateRejected));
-        Decision::InvalidateRejected
-    } else {
-        let decision = prompt_or_reauth(obs.prompting);
-        assert(prompting_decision(obs.prompting, decision));
-        assert(rejected_decision(view, obs, decision));
-        decision
-    }
-}
-
-/// Mirrors the recovery branch: refresh when usable, otherwise prompt.
-fn mirror_recover(view: CredentialView, obs: Obs) -> (decision: Decision)
-    ensures recovery_decision(view, obs, decision),
-{
-    let usable = view.has_refresh && match view.refresh_deadline {
-        Some(deadline) => obs.now < deadline,
-        None => true,
-    };
-    if usable {
-        Decision::Refresh
-    } else {
-        prompt_or_reauth(obs.prompting)
-    }
-}
-
-/// Mirrors the prompting branch.
-fn prompt_or_reauth(prompting: Prompting) -> (decision: Decision)
-    ensures prompting_decision(prompting, decision),
-{
-    match prompting {
-        Prompting::Interactive => Decision::BeginDeviceFlow,
-        Prompting::NonInteractive => Decision::ReauthenticationRequired,
-    }
 }
 
 } // verus!

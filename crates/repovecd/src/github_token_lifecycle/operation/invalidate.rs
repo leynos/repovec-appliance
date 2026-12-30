@@ -33,7 +33,7 @@ use super::{
     },
     Candidate,
     Invocation,
-    commit::retire,
+    check_cancel,
 };
 use crate::github_device_flow::{DeviceFlowApi, Sleeper};
 
@@ -80,20 +80,23 @@ where
             Ok(generation) => generation,
             Err(error) => {
                 let retirement = candidate.retirement();
-                retire(session, Some(&retirement), retire_reason)?;
+                self.retire(session, Some(&retirement), retire_reason)?;
+                check_cancel(self.runtime.cancellation)?;
                 return Err(LifecycleFailure::Configuration(
                     ConfigurationError::Generation(error),
                 ));
             }
         };
         let metadata = rejected_access_metadata(&candidate.metadata, generation);
-        session
-            .commit(&CommittedCredential {
+        self.commit_record(
+            session,
+            &CommittedCredential {
                 status: CredentialStatus::Ready,
                 credential: candidate.credential.clone(),
                 metadata: metadata.clone(),
-            })
-            .map_err(LifecycleFailure::Storage)?;
+            },
+        )?;
+        check_cancel(self.runtime.cancellation)?;
         candidate.metadata = metadata;
         Ok(())
     }

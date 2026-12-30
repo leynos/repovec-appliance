@@ -1,4 +1,6 @@
 //! Classification of a loaded record into a policy candidate or recovery.
+//!
+//! Missing, legacy, retired, and refreshing records map to explicit actions.
 
 use repovec_core::github_oauth::lifecycle::{
     CredentialGeneration,
@@ -30,6 +32,8 @@ pub(super) enum Classified {
     Recovery(Recovery),
     /// A record the policy retires because a fresh login is required.
     Reauthenticate(Recovery),
+    /// Recovery needs an OAuth client identifier that is not configured.
+    Configuration,
 }
 
 /// The retirement and generation a recovery path needs.
@@ -156,6 +160,7 @@ fn classify_recovery(
     };
     match decide_lifecycle(state, &observation) {
         LifecycleDecision::BeginDeviceFlow => Classified::Recovery(recovery),
+        LifecycleDecision::ConfigurationRequired => Classified::Configuration,
         // `ReauthenticationRequired`, and any decision that cannot arise from
         // `Empty`/`Refreshing`/`NeedsDeviceFlow`, require a fresh login.
         _ => Classified::Reauthenticate(recovery),
@@ -169,5 +174,6 @@ pub(super) const fn is_recovery(decision: LifecycleDecision) -> bool {
         LifecycleDecision::Refresh
             | LifecycleDecision::BeginDeviceFlow
             | LifecycleDecision::ReauthenticationRequired
+            | LifecycleDecision::ConfigurationRequired
     )
 }

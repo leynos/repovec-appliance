@@ -1,4 +1,6 @@
 //! Test doubles shared by the lifecycle operation tests.
+//!
+//! They record timeouts, calls, and commits while supporting injected failures.
 
 use std::{
     cell::{Cell, RefCell},
@@ -69,6 +71,10 @@ pub(crate) struct FakeSession {
     pub(crate) fail_after: Cell<Option<usize>>,
     /// Current durable status shared with observers.
     pub(crate) current_status: Rc<Cell<Option<CredentialStatus>>>,
+    /// Time limits passed to each load call.
+    pub(crate) load_timeouts: RefCell<Vec<Duration>>,
+    /// Time limits passed to each commit call.
+    pub(crate) commit_timeouts: RefCell<Vec<Duration>>,
 }
 
 impl FakeSession {
@@ -83,6 +89,8 @@ impl FakeSession {
             commits: RefCell::new(Vec::new()),
             fail_after: Cell::new(None),
             current_status: Rc::new(Cell::new(status)),
+            load_timeouts: RefCell::new(Vec::new()),
+            commit_timeouts: RefCell::new(Vec::new()),
         }
     }
 
@@ -107,9 +115,13 @@ impl FakeSession {
 impl CredentialSession for FakeSession {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> { Ok(self.state.borrow().clone()) }
+    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        self.load_timeouts.borrow_mut().push(timeout);
+        Ok(self.state.borrow().clone())
+    }
 
-    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error> {
+    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
+        self.commit_timeouts.borrow_mut().push(timeout);
         if let Some(remaining) = self.fail_after.get() {
             if remaining == 0 {
                 return Err(FakeStoreError);
@@ -126,7 +138,7 @@ impl CredentialSession for FakeSession {
         Ok(())
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { Ok(()) }
+    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> { Ok(()) }
 }
 
 /// An HTTP boundary that returns queued outcomes and records its calls.
@@ -141,6 +153,10 @@ pub(crate) struct FakeHttp {
     pub(crate) session_status: Rc<Cell<Option<CredentialStatus>>>,
     /// Durable status observed at the last refresh request, if any.
     pub(crate) refresh_start_status: Cell<Option<CredentialStatus>>,
+    /// Time limits passed to each refresh call.
+    pub(crate) refresh_timeouts: RefCell<Vec<Duration>>,
+    /// Time limits passed to each validate call.
+    pub(crate) validate_timeouts: RefCell<Vec<Duration>>,
 }
 
 impl FakeHttp {
@@ -152,6 +168,8 @@ impl FakeHttp {
             calls: RefCell::new(Vec::new()),
             session_status,
             refresh_start_status: Cell::new(None),
+            refresh_timeouts: RefCell::new(Vec::new()),
+            validate_timeouts: RefCell::new(Vec::new()),
         }
     }
 }
@@ -161,8 +179,9 @@ impl CredentialHttp for FakeHttp {
         &self,
         _client_id: &ClientId,
         _refresh_token: &RefreshToken,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> Result<RefreshOutcome, HttpError> {
+        self.refresh_timeouts.borrow_mut().push(timeout);
         self.refresh_start_status.set(self.session_status.get());
         dequeue(&self.calls, &self.refreshes, "refresh")
     }
@@ -170,8 +189,9 @@ impl CredentialHttp for FakeHttp {
     fn validate(
         &self,
         _token: &AccessToken,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> Result<ValidationOutcome, HttpError> {
+        self.validate_timeouts.borrow_mut().push(timeout);
         dequeue(&self.calls, &self.validations, "validate")
     }
 }

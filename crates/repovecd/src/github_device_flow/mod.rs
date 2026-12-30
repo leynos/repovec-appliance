@@ -1,4 +1,6 @@
 //! Application orchestration for GitHub OAuth device-flow login.
+//!
+//! It coordinates the OAuth API, durable store, sleeper, and prompt boundary.
 
 use std::time::Duration;
 
@@ -71,13 +73,13 @@ pub trait TokenStore {
     /// Error returned by the storage adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Stores the completed credential as a `Ready` record.
+    /// Stores the completed credential as a `Ready` record within `timeout`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be encoded, encrypted,
-    /// or written.
-    fn store(&self, credential: &ReadyCredential) -> Result<(), Self::Error>;
+    /// or written within `timeout`.
+    fn store(&self, credential: &ReadyCredential, timeout: Duration) -> Result<(), Self::Error>;
 }
 
 /// Sleep boundary used to make polling tests deterministic.
@@ -102,6 +104,12 @@ pub trait FlowControl {
     ///
     /// Polling uses this to refuse a wait that would end after the deadline.
     fn sleep_limit(&self) -> Option<Duration>;
+
+    /// Records the advertised device-code lifetime after authorization.
+    ///
+    /// A budgeted interactive flow uses this to grant its single extension by
+    /// the smaller of the advertised lifetime and the extension limit.
+    fn on_authorization(&self, _expires_in: Duration) {}
 }
 
 /// Abort signal that never fires.

@@ -1,4 +1,6 @@
 //! Refresh-exchange outcome exposed by the OAuth adapter.
+//!
+//! It distinguishes a replacement pair from a terminal rejection.
 
 use repovec_core::github_oauth::IssuedCredential;
 

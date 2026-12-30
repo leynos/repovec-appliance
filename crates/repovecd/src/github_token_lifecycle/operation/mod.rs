@@ -18,8 +18,12 @@ mod request;
 mod support;
 
 use classify::{Classified, Recovery, RecoveryStep, Step, classify_loaded, is_recovery};
-use commit::{require_reauthentication, retire};
-pub use entry::{recover_credential, run_credential_lifecycle};
+pub use entry::{
+    recover_credential,
+    recover_stored_credential,
+    run_credential_lifecycle,
+    run_stored_credential_lifecycle,
+};
 pub use rejection::{RejectionReportError, rejection_unrecorded, report_rejection};
 use repovec_core::github_oauth::lifecycle::{
     CredentialStatus,
@@ -57,10 +61,19 @@ use super::{
         CredentialHttp,
         CredentialSession,
         HttpError,
+        LoadedCredential,
         ValidationOutcome,
     },
 };
 use crate::github_device_flow::{DeviceFlowApi, Sleeper};
+
+/// The next step after loading and classifying one stored record.
+enum LoadedStep {
+    /// A ready candidate whose initial policy decision must be evaluated.
+    Candidate(Candidate),
+    /// Handling the classified record already produced the invocation result.
+    Completed(IssuedUserToken),
+}
 
 /// One invocation's adapters, request, mode, and budget.
 struct Invocation<'r, 'a, H, A, S> {
@@ -106,24 +119,57 @@ where
         St: CredentialSession,
     {
         check_cancel(self.runtime.cancellation)?;
-        let loaded = session.load().map_err(LifecycleFailure::Storage)?;
+        let timeout = self.storage_limit::<St>()?;
+        let loaded = session.load(timeout).map_err(LifecycleFailure::Storage)?;
+        check_cancel(self.runtime.cancellation)?;
         record_loaded(&loaded);
-        let client_configured = self.request.client_id.is_some();
-        let candidate = match classify_loaded(
+        let candidate = match self.classify_record(session, &loaded)? {
+            LoadedStep::Candidate(candidate) => candidate,
+            LoadedStep::Completed(token) => return Ok(token),
+        };
+        self.evaluate_candidate(session, candidate)
+    }
+
+    /// Classifies the loaded record and handles any immediate recovery outcome.
+    fn classify_record<St>(
+        &mut self,
+        session: &St,
+        loaded: &LoadedCredential,
+    ) -> Result<LoadedStep, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        match classify_loaded(
             self.runtime,
-            &loaded,
+            loaded,
             self.mode.prompting(),
-            client_configured,
+            self.request.client_id.is_some(),
         )? {
-            Classified::Ready(candidate) => candidate,
+            Classified::Ready(candidate) => Ok(LoadedStep::Candidate(candidate)),
             Classified::Recovery(recovery) => {
-                return self.recover(session, &recovery, LifecycleDecision::BeginDeviceFlow);
+                let token = self.recover(session, &recovery, LifecycleDecision::BeginDeviceFlow)?;
+                Ok(LoadedStep::Completed(token))
             }
             Classified::Reauthenticate(recovery) => {
-                require_reauthentication(session, &recovery, "reauthentication_required")?;
-                return Err(LifecycleFailure::ReauthenticationRequired);
+                self.require_reauthentication(session, &recovery, "reauthentication_required")?;
+                check_cancel(self.runtime.cancellation)?;
+                Err(LifecycleFailure::ReauthenticationRequired)
             }
-        };
+            Classified::Configuration => Err(LifecycleFailure::Configuration(
+                ConfigurationError::ClientNotConfigured,
+            )),
+        }
+    }
+
+    /// Evaluates the initial policy decision for a ready candidate.
+    fn evaluate_candidate<St>(
+        &mut self,
+        session: &St,
+        candidate: Candidate,
+    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
         let now = wall_now(self.runtime.wall)?;
         let witness = witness_for(self.runtime, &candidate.metadata)?;
         let time = evidence_for(self.runtime, &candidate.metadata, now)?;
@@ -133,7 +179,7 @@ where
                 time,
                 validation: ValidationEvidence::NotAttempted,
                 prompting: self.mode.prompting(),
-                client_configured,
+                client_configured: self.request.client_id.is_some(),
             },
         );
         self.act_on_decision(
@@ -199,9 +245,13 @@ where
                 LifecycleDecision::BeginDeviceFlow,
             ),
             LifecycleDecision::ReauthenticationRequired => {
-                retire(session, Some(&candidate.retirement()), retire_reason)?;
+                self.retire(session, Some(&candidate.retirement()), retire_reason)?;
+                check_cancel(self.runtime.cancellation)?;
                 Err(LifecycleFailure::ReauthenticationRequired)
             }
+            LifecycleDecision::ConfigurationRequired => Err(LifecycleFailure::Configuration(
+                ConfigurationError::ClientNotConfigured,
+            )),
             LifecycleDecision::Retryable
             | LifecycleDecision::Use
             | LifecycleDecision::Validate
@@ -224,11 +274,12 @@ where
             .budget
             .step_limit(self.limits.validate)
             .ok_or(LifecycleFailure::BudgetExceeded)?;
-        let evidence = match self
+        let outcome = self
             .runtime
             .http
-            .validate(&candidate.credential.access_token, timeout)
-        {
+            .validate(&candidate.credential.access_token, timeout);
+        check_cancel(self.runtime.cancellation)?;
+        let evidence = match outcome {
             Ok(ValidationOutcome::Accepted) => {
                 events::validation_accepted(candidate.metadata.generation);
                 ValidationEvidence::Accepted
@@ -297,9 +348,7 @@ where
                     "validation_rejected",
                 )?;
                 Err(LifecycleFailure::Configuration(
-                    ConfigurationError::Request {
-                        reason: "GitHub OAuth client identifier is not configured",
-                    },
+                    ConfigurationError::ClientNotConfigured,
                 ))
             }
             decision => self.act_on_recovery(
@@ -322,16 +371,19 @@ where
     where
         St: CredentialSession,
     {
+        check_cancel(self.runtime.cancellation)?;
         if candidate.legacy {
             let now = wall_now(self.runtime.wall)?;
             let metadata = candidate.metadata.clone().with_observed_at(now);
-            session
-                .commit(&CommittedCredential {
+            self.commit_record(
+                session,
+                &CommittedCredential {
                     status: CredentialStatus::Ready,
                     credential: candidate.credential.clone(),
                     metadata: metadata.clone(),
-                })
-                .map_err(LifecycleFailure::Storage)?;
+                },
+            )?;
+            check_cancel(self.runtime.cancellation)?;
             mark_current_witness(self.runtime, &metadata, now)?;
             events::token_stored(metadata.generation, "migrated");
             return Ok(released(candidate.credential, &metadata));

@@ -1,9 +1,11 @@
-//! Policy tests for rejection recovery without an OAuth client identifier.
+//! Policy tests for recovery without an OAuth client identifier.
 //!
 //! Recovery cannot refresh or start device authorization when no client
-//! identifier is configured. The core policy distinguishes preserving a
-//! refreshable or interactive rejected pair under a fresh, unreleasable
-//! generation from retiring an unrefreshable non-interactive record.
+//! identifier is configured. The core policy selects
+//! `ConfigurationRequired` for an expired credential that needs a client,
+//! preserves a rejected pair under a fresh, unreleasable generation when a
+//! rejection would otherwise enter recovery, and retires an unrefreshable
+//! non-interactive record without needing a client.
 
 use std::time::Duration;
 
@@ -37,14 +39,23 @@ fn metadata(has_refresh: bool) -> CredentialMetadata {
     )
 }
 
-/// Builds a rejected observation at 200 seconds.
-fn rejected(prompting: Prompting, client_configured: bool) -> LifecycleObservation {
+/// Builds an observation at 200 seconds with the supplied evidence.
+fn observation(
+    prompting: Prompting,
+    client_configured: bool,
+    validation: ValidationEvidence,
+) -> LifecycleObservation {
     LifecycleObservation {
         time: TimeEvidence::at(UnixSeconds::new(200)),
-        validation: ValidationEvidence::Rejected,
+        validation,
         prompting,
         client_configured,
     }
+}
+
+/// Builds a rejected observation at 200 seconds.
+fn rejected(prompting: Prompting, client_configured: bool) -> LifecycleObservation {
+    observation(prompting, client_configured, ValidationEvidence::Rejected)
 }
 
 #[rstest]
@@ -104,4 +115,97 @@ fn a_rejection_with_a_client_recovers_normally(
         expected,
         "a configured client must restore the normal recovery decision",
     );
+}
+
+#[rstest]
+#[case::refreshable_interactive(true, Prompting::Interactive)]
+#[case::refreshable_non_interactive(true, Prompting::NonInteractive)]
+#[case::unrefreshable_interactive(false, Prompting::Interactive)]
+fn an_expired_credential_without_a_client_requires_configuration(
+    #[case] has_refresh: bool,
+    #[case] prompting: Prompting,
+) {
+    let state = LifecycleState::Ready {
+        metadata: metadata(has_refresh),
+        witness: Witness::Witnessed,
+    };
+
+    assert_eq!(
+        decide_lifecycle(
+            &state,
+            &observation(prompting, false, ValidationEvidence::NotAttempted),
+        ),
+        LifecycleDecision::ConfigurationRequired,
+        "refresh or device authorization without a client must report configuration",
+    );
+}
+
+#[test]
+fn an_unrefreshable_non_interactive_expired_credential_without_a_client_retires() {
+    let state = LifecycleState::Ready {
+        metadata: metadata(false),
+        witness: Witness::Witnessed,
+    };
+
+    assert_eq!(
+        decide_lifecycle(
+            &state,
+            &observation(
+                Prompting::NonInteractive,
+                false,
+                ValidationEvidence::NotAttempted,
+            ),
+        ),
+        LifecycleDecision::ReauthenticationRequired,
+        "a direct retirement needs no client identifier",
+    );
+}
+
+#[rstest]
+#[case::empty(
+    Prompting::Interactive,
+    false,
+    LifecycleDecision::ConfigurationRequired
+)]
+#[case::empty_configured(Prompting::Interactive, true, LifecycleDecision::BeginDeviceFlow)]
+#[case::empty_non_interactive(
+    Prompting::NonInteractive,
+    false,
+    LifecycleDecision::ReauthenticationRequired
+)]
+#[case::needs_device_flow(
+    Prompting::Interactive,
+    false,
+    LifecycleDecision::ConfigurationRequired
+)]
+#[case::refreshing(
+    Prompting::Interactive,
+    false,
+    LifecycleDecision::ConfigurationRequired
+)]
+fn unreleasable_states_apply_the_client_precondition(
+    #[case] prompting: Prompting,
+    #[case] client_configured: bool,
+    #[case] expected: LifecycleDecision,
+) {
+    // Every state here is durably unreleasable; the helper runs each one so
+    // the shared recovery branch covers all states that need device flow.
+    for state in [
+        LifecycleState::Empty,
+        LifecycleState::NeedsDeviceFlow,
+        LifecycleState::Refreshing,
+    ] {
+        assert_eq!(
+            decide_lifecycle(
+                &state,
+                &observation(
+                    prompting,
+                    client_configured,
+                    ValidationEvidence::NotAttempted,
+                ),
+            ),
+            expected,
+            "an unreleasable state must apply the client precondition: {state:?}",
+        );
+    }
 }

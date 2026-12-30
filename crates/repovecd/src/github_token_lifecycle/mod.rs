@@ -26,9 +26,11 @@ pub use operation::{
     LifecycleRuntime,
     RejectionReportError,
     recover_credential,
+    recover_stored_credential,
     rejection_unrecorded,
     report_rejection,
     run_credential_lifecycle,
+    run_stored_credential_lifecycle,
 };
 use repovec_core::github_oauth::lifecycle::{CredentialGeneration, RejectionDecision};
 pub use session::{
@@ -48,6 +50,7 @@ use crate::github_token_store::{
     CredentialEncryptor,
     EncryptedGitHubTokenStore,
     LeaseError,
+    LeaseSession,
     TokenStoreError,
 };
 
@@ -64,6 +67,7 @@ pub fn report_rejection_for_store<E>(
     store: &EncryptedGitHubTokenStore<E>,
     witnesses: &WitnessRegistry,
     reported: CredentialGeneration,
+    clock: &dyn monotony::MonotonicClock,
 ) -> Result<RejectionDecision, LifecycleFailure<TokenStoreError<E::Error>, std::convert::Infallible>>
 where
     E: CredentialEncryptor,
@@ -76,12 +80,17 @@ where
         .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
     match store.acquire_lease() {
         Ok(lease) => {
-            report_rejection(&lease, witnesses, reported).map_err(|report_error| match report_error
-            {
-                RejectionReportError::Witness(witness_error) => {
-                    LifecycleFailure::Configuration(ConfigurationError::Witness(witness_error))
+            let session = LeaseSession::new(&lease);
+            report_rejection(&session, witnesses, reported, clock).map_err(|report_error| {
+                match report_error {
+                    RejectionReportError::Witness(witness_error) => {
+                        LifecycleFailure::Configuration(ConfigurationError::Witness(witness_error))
+                    }
+                    RejectionReportError::Store(store_error) => {
+                        LifecycleFailure::Storage(store_error)
+                    }
+                    RejectionReportError::BudgetExceeded => LifecycleFailure::BudgetExceeded,
                 }
-                RejectionReportError::Store(store_error) => LifecycleFailure::Storage(store_error),
             })
         }
         Err(LeaseError::Busy) => {

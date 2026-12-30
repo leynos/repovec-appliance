@@ -42,12 +42,19 @@ impl GenerationSource for OsGenerationSource {
 }
 
 /// Fills sixteen random bytes and folds them into a generation label.
+///
+/// Zero is reserved for the model's empty store, so a zero fold is rejected
+/// rather than committed as a real generation.
 fn next_generation_with<E>(
     fill: impl FnOnce(&mut [u8; 16]) -> Result<(), E>,
 ) -> Result<CredentialGeneration, GenerationError> {
     let mut bytes = [0_u8; 16];
     fill(&mut bytes).map_err(|_| GenerationError::Unavailable)?;
-    Ok(fold_generation(bytes))
+    let generation = fold_generation(bytes);
+    if generation.to_u128() == 0 {
+        return Err(GenerationError::Zero);
+    }
+    Ok(generation)
 }
 
 /// Folds sixteen bytes into an opaque generation value without endianness.
@@ -138,6 +145,20 @@ mod tests {
             fold_generation(bytes),
             CredentialGeneration::from_u128(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f),
             "the fold must combine bytes in order"
+        );
+    }
+
+    #[test]
+    fn generation_source_rejects_the_zero_generation() {
+        let zero: Result<CredentialGeneration, GenerationError> = next_generation_with(|bytes| {
+            *bytes = [0_u8; 16];
+            Ok::<(), ()>(())
+        });
+
+        assert_eq!(
+            zero,
+            Err(GenerationError::Zero),
+            "a zero random fold must fail closed as Zero"
         );
     }
 

@@ -1543,25 +1543,50 @@ and a single credential source. Do not add another token-returning load path.
 The proof inventory is:
 
 - `verus/github_token_lifecycle.rs` is the entry point and declares
-  `github_token_lifecycle_model` (the independent relations) and
-  `github_token_lifecycle_proof` (theorems and the executable mirror).
-- The proved properties are release safety (`use_is_safe`), invariant
-  initialization and preservation over durable commits
-  (`empty_store_establishes_invariant`, `decoded_store_establishes_invariant`,
-  `commits_preserve_invariant`), retirement permanence
-  (`retirement_is_permanent` with the sequence lemmas), matching and stale
-  rejection behaviour (`matching_rejection_retires`,
-  `stale_rejection_preserves_store`), rejected-token invalidation safety
-  (`invalidation_blocks_release`, with the `rejected_decision` relation and
-  `Commit::InvalidateRejected`), and refinement of the executable mirror to the
-  independent relation (`mirror_decide`, `mirror_recover`, `prompt_or_reauth`).
-  `make verus` reports `21 verified, 0 errors`.
+  `github_token_lifecycle_model` (decision relation and total shape),
+  `github_token_lifecycle_history` (durable transitions and invariants),
+  `github_token_lifecycle_trace` (events and emitted outputs),
+  `github_token_lifecycle_proof` (decision, release, rejection, and checked
+  arithmetic theorems), `github_token_lifecycle_mirror` (the executable branch
+  mirror), `github_token_lifecycle_history_proof` (commit and persistence
+  invariant preservation, retirement permanence, and rejection),
+  `github_token_lifecycle_step_proof` (event invariant and output safety), and
+  `github_token_lifecycle_trace_proof` (the finite-history induction).
+- The proved properties include the full decision relation and its uniqueness
+  (`allowed_decision_iff_spec`, `allowed_decision_is_unique`, and
+  `mirror_decide` including `ConfigurationRequired`); release safety
+  (`use_is_safe`); invariant initialization and preservation over applied and
+  failed durable commits (`empty_store_establishes_invariant`,
+  `decoded_store_establishes_invariant`, `commits_preserve_invariant`,
+  `intent_preserves_generation`, and `restart_preserves_invariant`); retirement
+  permanence (`retirement_is_permanent`); matching and stale rejection behaviour
+  (`matching_rejection_retires`, `stale_rejection_preserves_store`, and
+  `rejection_preserves_invariant`); applied-token invalidation safety
+  (`invalidation_blocks_release`); the output-history contract
+  (`step_preserves_invariant`, `step_outputs_safe`, `trace_safety`,
+  `failed_replacement_emits_nothing`, and `publication_is_one_complete_pair`);
+  and checked deadline arithmetic (`checked_deadline_refines_math`,
+  `checked_deadline_rejects_oversized_duration`). `make verus` reports
+  `41 verified, 0 errors`.
+- The generation invariant tracks both issued (`used`) and `retired` labels.
+  A replacement or invalidation requires a non-zero label absent from both
+  histories, and invalidation records the previous label as retired as well as
+  issued. Production rejects the zero fold (`GenerationError::Zero`). A
+  collision with a previously issued 128-bit label is outside the model's
+  premise; under independent uniform draws its probability per draw is at most
+  `(labels issued so far) / 2^128`. The model also assumes atomic old-or-new
+  persistence of a complete record after a failed write, well-formed decodable
+  metadata, truthful clock adapters, and exclusive store ownership.
 - The proof does not cover HTTP, TLS, cryptography, filesystem durability,
-  journald delivery, or the Rust kernel's arithmetic beyond the tested
-  checked-addition bridge. The Verus model carries only wall-clock deadline
-  evidence, so monotonic elapsed-time expiry is outside the modelled scope; the
-  executable kernel and the separate model over generated histories in
-  `repovec_core::github_oauth::lifecycle::trace_model` apply both bounds.
+  journald delivery, or monotonic elapsed-time expiry. The model carries only
+  wall-clock deadline evidence; an absent access deadline is explicitly "no
+  advertised expiry", not a hidden unknown. Production also checks monotonic
+  elapsed time, which can only move a permitted release to recovery. The Rust
+  kernel is compared directly with the independent relation in
+  `repovec_core::github_oauth::lifecycle::model_relation_tests`, and the
+  separate model over generated histories in `trace_model` applies both bounds,
+  generates histories of length 0 to 128 with failed persistence and restart,
+  and records deterministic coverage of every state and action.
 
 Run `make install-verus` once, then `make verus`. Both `make install-verus` and
 `make install-z3` use `uv`; the solver environment is recreated with
@@ -1581,14 +1606,19 @@ cache can be removed with `rm -rf .verus` when a proof run reports an
 inconsistent toolchain.
 
 `crates/repovecd/examples/token-lifecycle-test.rs` is the local demonstrator
-for this lifecycle. It runs the real operation and encrypted store over
-scripted in-memory HTTP and device-flow adapters and never reaches GitHub.
-`--scenario journal` commits a refresh success and a fallback device
-authorization and emits the lifecycle events through `tracing`, so running it
-under `systemd-run --user` lands them in the journal;
-`--scenario corrupt-recovery` preserves a corrupt record and runs one explicit
-recovery login. It is a diagnostics example, not a supported administration
-command, so do not build operational tooling on it.
+for this lifecycle. It never reaches GitHub. `--scenario workflow` drives the
+real lifecycle operation, OAuth and identity HTTP adapters, and encrypted store
+against a scripted loopback server through login, expiry, refresh, restart, and
+reauthentication; the shared driver is also run by
+`cargo test -p repovecd --test github_token_lifecycle_workflow`.
+`--scenario journal` uses scripted in-memory adapters to emit event output for
+a journal smoke test; `--scenario corrupt-recovery` preserves a corrupt record
+and runs one explicit recovery login. `--scenario systemd-workflow` uses the
+production system-scope `systemd-creds` encryptor and succeeds only on a host
+with usable system-scope key material; the real boundary test otherwise accepts
+only explicit unsupported-host diagnostics. The example is a diagnostics
+demonstration, not a supported administration command, so do not build
+operational tooling on it.
 
 The example needs the development build standard (see "Development build
 standard") and the pinned toolchain from `rust-toolchain.toml`; the store it
@@ -1600,6 +1630,12 @@ systemd-run --user --unit=repovec-token-lifecycle-proof --wait \
   --working-directory="$PWD" --property=StandardError=journal \
   cargo run -p repovecd --example token-lifecycle-test -- --scenario journal
 journalctl --user -u repovec-token-lifecycle-proof -o cat
+```
+
+Run the local workflow directly; it needs no daemon or journal:
+
+```sh
+cargo run -p repovecd --example token-lifecycle-test -- --scenario workflow
 ```
 
 Run the corrupt-recovery scenario directly; it does not need the journal:
@@ -1615,10 +1651,15 @@ not add a second read path: future consumers such as discovery and the TUI call
 `run_credential_lifecycle` and quote the returned generation when they report a
 rejection.
 
-- `CredentialSession` is a held exclusive lease. The operation never acquires
-  or releases it, so no write can be in flight after the lease is released. The
-  encrypted store implements it for `CredentialLease`; tests implement it in
-  memory.
+- `CredentialSession` is a crate-private port over a held exclusive lease. The
+  operation never acquires or releases the lease, so no write can be in flight
+  after it is released. Public callers use `run_stored_credential_lifecycle` or
+  `recover_stored_credential`, which wrap the held `CredentialLease` in the
+  private `LeaseSession`; no public store type implements the token-bearing
+  load port. `CredentialLease::record_status` exposes only the non-secret
+  `StoredStatus` for inspection, and tests implement `CredentialSession` in
+  memory. A public lease therefore cannot bypass lifecycle checks by loading or
+  committing a `CredentialSession` directly.
 - `CredentialHttp` performs one refresh or one identity request per call, each
   with the caller's step timeout. A terminal refresh rejection is an outcome; a
   transport or protocol uncertainty is `HttpError::Uncertain` and retires the
@@ -1626,24 +1667,27 @@ rejection.
   succeeds. An identity `401` is classified as a rejection independently of
   draining its body, so a body-read failure cannot discard authenticated
   rejection evidence; a `200` whose body cannot be drained stays uncertain. A
-  missing `REPOVEC_GITHUB_CLIENT_ID` is a configuration failure that leaves a
-  refreshable expired record unchanged, so it can be retried after the operator
-  supplies the client identifier. When live validation has already rejected the
-  access token and the client identifier is also missing, the pure core selects
-  `LifecycleDecision::InvalidateRejected` from the observation's
-  `client_configured` flag; the adapter only performs the selected rotation.
-  The operation commits the preserved pair under a fresh `Ready` generation
-  with its effective access lifetime set to zero before returning the
-  configuration failure: other processes' witnesses for the rejected generation
-  no longer authorize release, and even a later validation reporting acceptance
-  cannot release the known-rejected access token. The refresh credential and
-  its deadline are preserved, so a later invocation with the client identifier
-  refreshes directly. If a fresh generation cannot be allocated, the operation
-  retires the record with its existing generation instead. If the durable
-  commit fails because storage is unavailable, the previous `Ready` record
-  remains and the storage error is returned; persisting the invalidation is
-  impossible until the store can be written again, which is the unavoidable
-  limit of an unavailable store.
+  missing `REPOVEC_GITHUB_CLIENT_ID` is represented by the pure core as
+  `LifecycleDecision::ConfigurationRequired` whenever recovery would need a
+  client (an expired refreshable record or an interactive device recovery); the
+  adapter maps it to `ConfigurationError::ClientNotConfigured`, leaves the
+  stored record intact, and emits no retirement event, so it can be retried
+  after the operator supplies the client identifier. When live validation has
+  already rejected the access token and the client identifier is also missing,
+  the pure core selects `LifecycleDecision::InvalidateRejected` from the
+  observation's `client_configured` flag; the adapter only performs the
+  selected rotation. The operation commits the preserved pair under a fresh
+  `Ready` generation with its effective access lifetime set to zero before
+  returning the configuration failure: other processes' witnesses for the
+  rejected generation no longer authorize release, and even a later validation
+  reporting acceptance cannot release the known-rejected access token. The
+  refresh credential and its deadline are preserved, so a later invocation with
+  the client identifier refreshes directly. If a fresh generation cannot be
+  allocated, the operation retires the record with its existing generation
+  instead. If the durable commit fails because storage is unavailable, the
+  previous `Ready` record remains and the storage error is returned; persisting
+  the invalidation is impossible until the store can be written again, which is
+  the unavoidable limit of an unavailable store.
 - `WallClock`, `GenerationSource`, `MonotonicClock`, `Sleeper`, and
   `Cancellation` are injected. Production adapters live beside the operation;
   tests supply fixed values.
@@ -1653,40 +1697,54 @@ rejection.
   one extra validation; it never authorizes a release. Its operations are
   fallible: a poisoned lock or other registry error returns
   `WitnessRegistryError`, which maps to `ConfigurationError::Witness`. A
-  rejection report clears the witness before taking the lease and fails closed
-  when that clear fails, so an unreadable registry can never leave a stale
-  witness authorizing release.
+  rejection report clears the witness before opening the store and acquiring
+  the lease, and fails closed when that clear fails, so an unreadable registry
+  can never leave a stale witness authorizing release and a store-open failure
+  cannot skip the clear.
 
 The order of checks is fixed: load, recorded clock evidence, known deadlines,
 one validation for an unwitnessed usable candidate, then one refresh or one
 device authorization. No step loops back, so one invocation performs at most
 one refresh and one fallback login. The operation budget is 120 seconds for a
-non-interactive run; an interactive run that reaches device authorization
-extends its deadline once by 15 minutes. Every HTTP request and credential
-command receives the smaller of its fixed limit and the remaining budget; a
-step that cannot start in at least one second returns budget-exceeded without
-starting. The budget is rechecked after the durable `Refreshing` commit before
-a refresh request starts; if the commit left too little budget, the operation
-restores `Ready` without sending the request, and if that restore fails the
-`Refreshing` intent remains so a later invocation requires a fresh login rather
-than replaying the exchange. Cancellation is checked between steps, before
-device-flow retirement and again after device authorization completes before
-publication, and between device-flow polls; a polling wait runs in 250 ms
-slices, re-samples the remaining budget before each slice, and aborts without
-finishing the interval when cancellation or expiry leaves it unfit. A request
-already in flight ends at its own deadline. The lease's longest hold is
-therefore the budget plus the bounded reap allowance of a killed credential
-command. Publication is checked before any new pair becomes durably `Ready`:
-the refresh path runs `decide_publication` on the replacement before committing
-it, and device flow completes into a pending value through
-`complete_device_flow_pending`, rechecks cancellation and budget, and runs
-`decide_publication` before its durable `Ready` commit. The public
-`complete_device_flow` wrapper keeps the earlier pending-then-store contract
-for the standalone device-flow example.
+non-interactive run; an interactive run reaches device authorization through
+`FlowControl::on_authorization(expires_in)` immediately after the device-code
+response, which extends the deadline once by at most the advertised lifetime
+capped at 15 minutes, before prompting or polling. Every HTTP request,
+credential command, and storage load, commit, or corrupt-record preservation
+call receives the smaller of its fixed limit (`STORAGE_TIMEOUT` is 30 seconds
+for storage) and the remaining budget; a step that cannot start in at least one
+second returns budget-exceeded without starting. The budget is rechecked after
+the durable `Refreshing` commit before a refresh request starts; if too little
+budget remains, the operation sends no request and leaves the durable
+`Refreshing` intent in place, so a later invocation requires a fresh login
+rather than replaying the exchange. Cancellation is checked before and after
+load, between steps, after a refresh intent commit and after the refresh HTTP
+response, before and after device-flow retirement and its final commit, after
+validation's HTTP response, and before and after legacy migration, as well as
+between device-flow polls; a polling wait runs in 250 ms slices, re-samples the
+remaining budget before each slice, and aborts without finishing the interval
+when cancellation or expiry leaves it unfit. A request already in flight ends
+at its own deadline. The lease's longest hold is therefore the budget plus the
+bounded reap allowance of a killed credential command.
+
+Publication is checked before and after any new pair becomes durably `Ready`:
+the refresh and device paths run `publication_check` (wall clock and monotonic
+elapsed evidence through `decide_publication`) before committing, commit the
+complete `Ready` record, then recheck cancellation, budget, and publication
+freshness after persistence before marking a witness, emitting success, or
+releasing the pair. A pair that expires or cancels during encryption or write
+is never released or announced as successful, even though the complete new
+record is durable; the record has no witness and the next invocation validates
+it or applies a fresh freshness check. Device flow completes into a pending
+value through `complete_device_flow_pending`; the public `complete_device_flow`
+wrapper keeps the earlier pending-then-store contract for the standalone
+example. A retirement event is emitted only after its durable commit succeeds,
+and corrupt-record preservation renames with no-replace semantics so an
+existing backup is never overwritten.
 
 The numeric budget values — `NON_INTERACTIVE_BUDGET`,
-`DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, the 250 ms polling slice, and
-the 30-second step limits in `StepLimits::defaults()` and
+`DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, `STORAGE_TIMEOUT`, the 250 ms
+polling slice, and the 30-second step limits in `StepLimits::defaults()` and
 `ControlBridge::step_limit()` — are operational configuration of the
 application adapter, not parts of the pure policy kernel. Adjust them in
 `github_token_lifecycle/budget.rs`, the operation support and device-flow

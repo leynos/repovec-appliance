@@ -21,10 +21,10 @@ fn a_missing_client_id_is_configuration_failure_and_keeps_the_refresh_pair() {
         matches!(
             result,
             Err(LifecycleFailure::Configuration(
-                ConfigurationError::Request { .. }
+                ConfigurationError::ClientNotConfigured
             ))
         ),
-        "a missing OAuth client identifier must be a configuration failure, got {result:?}"
+        "a missing OAuth client identifier must be a typed configuration failure, got {result:?}"
     );
     assert!(
         harness.session.commits.borrow().is_empty(),
@@ -33,6 +33,56 @@ fn a_missing_client_id_is_configuration_failure_and_keeps_the_refresh_pair() {
     assert!(
         harness.http.calls.borrow().is_empty(),
         "no refresh request may be sent without a client identifier"
+    );
+}
+
+#[test]
+fn an_expired_unrefreshable_interactive_missing_client_reports_configuration() {
+    let harness = Harness::new(ready(issued("gho_old"), metadata(7, 100, false)), 200);
+    let present = |_prompt: &DeviceLoginPrompt| {};
+
+    let result = harness.run_request(&EnsureMode::Interactive(&present), None);
+
+    assert!(
+        matches!(
+            result,
+            Err(LifecycleFailure::Configuration(
+                ConfigurationError::ClientNotConfigured
+            ))
+        ),
+        "interactive device recovery without a client must report configuration, got {result:?}"
+    );
+    assert!(
+        harness.session.commits.borrow().is_empty(),
+        "configuration-required must leave the stored record intact"
+    );
+    assert_eq!(
+        harness.device.requests.get(),
+        0,
+        "no device authorization may start without a client identifier"
+    );
+}
+
+#[test]
+fn an_expired_unrefreshable_non_interactive_missing_client_retires() {
+    let harness = Harness::new(ready(issued("gho_old"), metadata(7, 100, false)), 200);
+
+    let result = harness.run_request(&EnsureMode::NonInteractive, None);
+
+    assert!(
+        matches!(result, Err(LifecycleFailure::ReauthenticationRequired)),
+        "non-interactive unrefreshable recovery needs no client and must require login, got \
+         {result:?}"
+    );
+    assert_eq!(
+        harness.session.committed_statuses(),
+        [CredentialStatus::NeedsDeviceFlow],
+        "the unreleasable record must be retired"
+    );
+    assert_eq!(
+        harness.device.requests.get(),
+        0,
+        "non-interactive recovery must not start device authorization"
     );
 }
 

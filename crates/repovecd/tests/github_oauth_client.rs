@@ -1,4 +1,6 @@
 //! Integration tests for the GitHub OAuth HTTP adapter.
+//!
+//! They drive real blocking HTTP clients against a loopback OAuth server.
 
 use std::{
     io::{Read, Write},

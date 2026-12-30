@@ -39,7 +39,7 @@ use crate::{
         SystemWallClock,
         WitnessRegistry,
         report_rejection_for_store,
-        run_credential_lifecycle,
+        run_stored_credential_lifecycle,
     },
     github_token_store::{
         CredentialEncryptor,
@@ -219,7 +219,7 @@ where
             client_id: self.client_id.clone(),
             scopes: Vec::new(),
         };
-        run_credential_lifecycle(&runtime, &lease, &request, &EnsureMode::NonInteractive)
+        run_stored_credential_lifecycle(&runtime, &lease, &request, &EnsureMode::NonInteractive)
             .map_err(|failure| user_store(failure.to_string(), failure.category()))
     }
 
@@ -228,9 +228,15 @@ where
         root: &Utf8Path,
         generation: CredentialGeneration,
     ) -> Result<(), LifecycleCategory> {
+        // Clear the rejected generation's witness before any storage call can
+        // fail, so a failed store open cannot leave it releasable without a
+        // fresh live validation later in this process.
+        self.witnesses
+            .clear(generation)
+            .map_err(|_| LifecycleCategory::Configuration)?;
         let store = EncryptedGitHubTokenStore::open(root, self.adapters.encryptor.clone())
             .map_err(|_| LifecycleCategory::Storage)?;
-        report_rejection_for_store(&store, &self.witnesses, generation)
+        report_rejection_for_store(&store, &self.witnesses, generation, &self.adapters.clock)
             .map(|_decision| ())
             .map_err(|failure| failure.category())
     }

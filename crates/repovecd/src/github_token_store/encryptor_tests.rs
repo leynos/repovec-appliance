@@ -1,4 +1,6 @@
 //! Tests for the credential command boundary and its redaction contract.
+//!
+//! They cover bounded I/O, timeouts, overflow, and secret-free diagnostics.
 
 use std::{
     convert::Infallible,
@@ -61,7 +63,7 @@ fn systemd_creds_encryptor_does_not_pass_token_as_an_argument() {
     let encryptor = SystemdCredsEncryptor::new(runner.clone());
 
     let encrypted = encryptor
-        .encrypt(b"gho_secret")
+        .encrypt(b"gho_secret", super::support::TEST_TIMEOUT)
         .expect("token should encrypt");
 
     assert_eq!(
@@ -90,7 +92,7 @@ fn systemd_creds_encryptor_reads_input_from_stdin() {
     let encryptor = SystemdCredsEncryptor::new(runner.clone());
 
     encryptor
-        .encrypt(b"gho_secret")
+        .encrypt(b"gho_secret", super::support::TEST_TIMEOUT)
         .expect("token should encrypt");
 
     assert_eq!(
@@ -111,7 +113,7 @@ fn systemd_creds_decrypt_uses_the_credential_name_binding() {
     let encryptor = SystemdCredsEncryptor::new(runner.clone());
 
     let decrypted = encryptor
-        .decrypt(b"ciphertext")
+        .decrypt(b"ciphertext", super::support::TEST_TIMEOUT)
         .expect("token should decrypt");
 
     assert_eq!(

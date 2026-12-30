@@ -1,4 +1,6 @@
 //! HTTP adapter for GitHub OAuth device-flow and refresh endpoints.
+//!
+//! It sends bounded form requests and maps GitHub responses to domain values.
 
 use std::time::{Duration, Instant};
 

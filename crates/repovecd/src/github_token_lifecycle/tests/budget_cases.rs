@@ -19,17 +19,19 @@ struct SlowLoad<'a> {
 impl CredentialSession for SlowLoad<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> {
-        let loaded = self.inner.load()?;
+    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        let loaded = self.inner.load(timeout)?;
         self.clock.advance(self.advance);
         Ok(loaded)
     }
 
-    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error> {
-        self.inner.commit(record)
+    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
+        self.inner.commit(record, timeout)
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { self.inner.preserve_corrupt() }
+    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(timeout)
+    }
 }
 
 /// Builds the non-interactive test request with a configured client.

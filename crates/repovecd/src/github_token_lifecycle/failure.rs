@@ -36,6 +36,9 @@ pub enum ConfigurationError {
     /// The random source cannot supply a generation.
     #[error("a credential generation could not be generated")]
     Generation(#[source] GenerationError),
+    /// Refresh or device authorization needs an OAuth client identifier.
+    #[error("GitHub OAuth client identifier is not configured")]
+    ClientNotConfigured,
     /// The request configuration was rejected without consuming a credential.
     #[error("the GitHub request configuration was rejected: {reason}")]
     Request {

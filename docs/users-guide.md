@@ -246,7 +246,8 @@ repository observed twice is listed twice.
 
 - Exit 0: success, including an empty listing (empty standard output).
 - Exit 2: usage error.
-- Exit 3: no credential could be acquired; no request was sent.
+- Exit 3: no credential could be acquired; no repository-listing request was
+  sent. Credential validation or refresh may already have contacted GitHub.
 - Exit 4: the listing failed, including a rejected credential, a forbidden
   request, rate limiting, a transport failure, a malformed response or
   continuation, a repeated page, or an exhausted budget.

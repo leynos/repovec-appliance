@@ -1,4 +1,6 @@
 //! Snapshot contracts for redacted lifecycle events and typed failures.
+//!
+//! They keep credential sentinels out of text and JSON event output.
 
 use std::{fmt, time::Duration};
 
@@ -61,6 +63,7 @@ fn typed_failures_render_without_credentials() {
         Failure::Configuration(ConfigurationError::Request {
             reason: "test configuration",
         }),
+        Failure::Configuration(ConfigurationError::ClientNotConfigured),
         Failure::Cancelled,
         Failure::BudgetExceeded,
     ];

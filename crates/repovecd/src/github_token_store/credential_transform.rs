@@ -1,4 +1,6 @@
 //! Execute systemd credential transforms and interpret command failures.
+//!
+//! Arguments keep credentials on standard input and stdout; failures are typed.
 
 use std::time::Duration;
 

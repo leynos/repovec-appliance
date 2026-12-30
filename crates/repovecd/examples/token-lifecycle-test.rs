@@ -1,16 +1,12 @@
 //! Local demonstrator for the GitHub token lifecycle.
 //!
-//! The example runs the real lifecycle operation over the real encrypted store
-//! and scripted in-memory HTTP and device-flow adapters. It never reaches
-//! GitHub. Two scenarios are available:
-//!
-//! - `journal` commits a refresh success and a fallback device authorization, emitting the
-//!   lifecycle events through `tracing`. Run it under `systemd-run` so the events reach the
-//!   journal.
-//! - `corrupt-recovery` preserves a corrupt credential and runs one explicit recovery login.
-//!
-//! This is a diagnostics example and library demonstration, not a supported
-//! production administration command.
+//! The example runs the real lifecycle operation over the encrypted store. It
+//! never reaches GitHub. Scenarios include a local-server workflow with the
+//! real HTTP adapters, event output for journal smoke tests, and explicit
+//! corrupt-record recovery. This is a demonstration, not a production command.
+
+#[path = "token_lifecycle_test/workflow.rs"]
+mod workflow;
 
 use std::{
     error::Error,
@@ -52,11 +48,12 @@ use repovecd::{
         SystemWallClock,
         ValidationOutcome,
         WitnessRegistry,
-        recover_credential,
-        run_credential_lifecycle,
+        recover_stored_credential,
+        run_stored_credential_lifecycle,
     },
-    github_token_store::EncryptedGitHubTokenStore,
+    github_token_store::{EncryptedGitHubTokenStore, SystemCommandRunner, SystemdCredsEncryptor},
 };
+use workflow::ExampleEncryptor;
 
 /// OAuth client identifier used by the local scenarios.
 const CLIENT_ID: &str = "repovec-lifecycle-test";
@@ -68,32 +65,6 @@ const REFRESH_SENTINEL: &str = "ghr_lifecycle_sentinel";
 const DEVICE_SENTINEL: &str = "device-lifecycle-sentinel";
 /// User-code sentinel; no event may contain it.
 const USER_SENTINEL: &str = "USER-LIFECYCLE-SENTINEL";
-
-/// Reversible example transform; provides no cryptographic security.
-#[derive(Clone, Copy, Debug)]
-struct ExampleEncryptor;
-
-impl repovecd::github_token_store::CredentialEncryptor for ExampleEncryptor {
-    type Error = std::io::Error;
-
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        let mut ciphertext = b"example-encrypted:".to_vec();
-        ciphertext.extend(plaintext.iter().rev());
-        Ok(ciphertext)
-    }
-
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        let encrypted = ciphertext
-            .strip_prefix(b"example-encrypted:")
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "missing example encryption prefix",
-                )
-            })?;
-        Ok(encrypted.iter().rev().copied().collect())
-    }
-}
 
 /// A wall clock fixed at one instant.
 struct FixedWallClock(UnixSeconds);
@@ -225,10 +196,13 @@ fn commit_expired_record(
         refresh,
     );
     let lease = store.acquire_lease()?;
-    lease.store(&ReadyCredential {
-        credential,
-        metadata,
-    })?;
+    lease.store(
+        &ReadyCredential {
+            credential,
+            metadata,
+        },
+        Duration::from_secs(30),
+    )?;
     Ok(())
 }
 
@@ -279,7 +253,7 @@ fn journal_scenario() -> Result<(), Box<dyn Error>> {
         witnesses: &witnesses,
         cancellation: &cancellation,
     };
-    let refreshed = run_credential_lifecycle(
+    let refreshed = run_stored_credential_lifecycle(
         &runtime,
         &refresh_lease,
         &request,
@@ -298,7 +272,7 @@ fn journal_scenario() -> Result<(), Box<dyn Error>> {
     let fallback_lease = fallback_store.acquire_lease()?;
     let prompts = std::cell::Cell::new(0_u32);
     let present = |_prompt: &DeviceLoginPrompt| prompts.set(prompts.get().saturating_add(1));
-    let approved = run_credential_lifecycle(
+    let approved = run_stored_credential_lifecycle(
         &runtime,
         &fallback_lease,
         &request,
@@ -346,7 +320,7 @@ fn corrupt_recovery_scenario() -> Result<(), Box<dyn Error>> {
         client_id: Some(ClientId::new(CLIENT_ID)),
         scopes: vec!["repo".to_owned()],
     };
-    let recovered = recover_credential(&runtime, &lease, &request, &|_prompt| {})?;
+    let recovered = recover_stored_credential(&runtime, &lease, &request, &|_prompt| {})?;
     if recovered.token.secret() != "gho_replacement" {
         return Err(std::io::Error::other("recovery did not commit a credential").into());
     }
@@ -372,8 +346,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     match scenario.as_str() {
         "journal" => journal_scenario(),
         "corrupt-recovery" => corrupt_recovery_scenario(),
+        "workflow" => workflow::run_workflow(&ExampleEncryptor),
+        "systemd-workflow" => {
+            workflow::run_workflow(&SystemdCredsEncryptor::new(SystemCommandRunner))
+        }
         other => Err(std::io::Error::other(format!(
-            "unknown scenario {other:?}; expected journal or corrupt-recovery"
+            "unknown scenario {other:?}; expected journal, corrupt-recovery, workflow, or \
+             systemd-workflow"
         ))
         .into()),
     }

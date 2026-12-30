@@ -1,17 +1,27 @@
 //! Durable status commits shared by the recovery paths.
+//!
+//! Every lifecycle commit passes through one invocation helper that checks
+//! cancellation and the remaining operation budget before starting storage,
+//! then applies the recovery rule that retirement events are emitted only
+//! after their durable `NeedsDeviceFlow` commit succeeds.
+
+use std::time::Duration;
 
 use repovec_core::github_oauth::lifecycle::CredentialStatus;
 
 use super::{
     super::{
+        budget::STORAGE_TIMEOUT,
         events,
         failure::{ConfigurationError, LifecycleFailure},
-        session::{CommittedCredential, CredentialSession},
+        session::{CommittedCredential, CredentialHttp, CredentialSession},
     },
+    Invocation,
     Recovery,
     Retirement,
+    check_cancel,
 };
-use crate::github_device_flow::DeviceFlowRunError;
+use crate::github_device_flow::{DeviceFlowApi, DeviceFlowRunError, Sleeper};
 
 /// Maps a device-flow failure onto the lifecycle failure.
 pub(super) fn map_device_flow_failure<StoreError, OAuthError>(
@@ -42,69 +52,139 @@ where
     }
 }
 
-/// Commits `NeedsDeviceFlow` for a retired pair.
-pub(super) fn retire<StoreError, OAuthError>(
-    session: &impl CredentialSession<Error = StoreError>,
-    retirement: Option<&Retirement>,
-    reason: &'static str,
-) -> Result<(), LifecycleFailure<StoreError, OAuthError>>
+impl<H, A, S> Invocation<'_, '_, H, A, S>
 where
-    StoreError: std::error::Error + Send + Sync + 'static,
-    OAuthError: std::error::Error + Send + Sync + 'static,
+    H: CredentialHttp,
+    A: DeviceFlowApi,
+    S: Sleeper,
 {
-    let Some(retired) = retirement else {
-        return Ok(());
-    };
-    events::reauthentication_required(retired.metadata.generation, reason);
-    session
-        .commit(&CommittedCredential {
-            status: CredentialStatus::NeedsDeviceFlow,
-            credential: retired.credential.clone(),
-            metadata: retired.metadata.clone(),
-        })
-        .map_err(LifecycleFailure::Storage)
-}
-
-/// Retires the pair, or announces the requirement when nothing is stored.
-///
-/// A record with no retirement still names a generation when it is durably
-/// unreleasable (for example `NeedsDeviceFlow`); the journal still records
-/// why the run could not release it.
-pub(super) fn require_reauthentication<StoreError, OAuthError>(
-    session: &impl CredentialSession<Error = StoreError>,
-    recovery: &Recovery,
-    reason: &'static str,
-) -> Result<(), LifecycleFailure<StoreError, OAuthError>>
-where
-    StoreError: std::error::Error + Send + Sync + 'static,
-    OAuthError: std::error::Error + Send + Sync + 'static,
-{
-    if recovery.retirement.is_none() {
-        if let Some(generation) = recovery.generation {
-            events::reauthentication_required(generation, reason);
-        }
-        return Ok(());
+    /// Returns the remaining storage step limit or budget-exceeded.
+    pub(super) fn storage_limit<St>(
+        &self,
+    ) -> Result<Duration, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        self.budget
+            .step_limit(STORAGE_TIMEOUT)
+            .ok_or(LifecycleFailure::BudgetExceeded)
     }
-    retire(session, recovery.retirement.as_ref(), reason)
-}
 
-/// Commits a status-only change that keeps the stored pair.
-pub(super) fn commit_status<StoreError, OAuthError>(
-    session: &impl CredentialSession<Error = StoreError>,
-    status: CredentialStatus,
-    retirement: &Retirement,
-) -> Result<(), LifecycleFailure<StoreError, OAuthError>>
-where
-    StoreError: std::error::Error + Send + Sync + 'static,
-    OAuthError: std::error::Error + Send + Sync + 'static,
-{
-    session
-        .commit(&CommittedCredential {
-            status,
-            credential: retirement.credential.clone(),
-            metadata: retirement.metadata.clone(),
-        })
-        .map_err(LifecycleFailure::Storage)
+    /// Checks cancellation and storage budget, then returns the storage timeout.
+    fn storage_step<St>(&self) -> Result<Duration, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        check_cancel(self.runtime.cancellation)?;
+        self.storage_limit::<St>()
+    }
+
+    /// Runs one bounded storage effect after checking cancellation and budget.
+    fn with_storage<St, Out>(
+        &self,
+        session: &St,
+        effect: impl FnOnce(&St, Duration) -> Result<Out, St::Error>,
+    ) -> Result<Out, LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        let timeout = self.storage_step::<St>()?;
+        effect(session, timeout).map_err(LifecycleFailure::Storage)
+    }
+
+    /// Checks cancellation and storage budget, then commits a durable record.
+    pub(super) fn commit_record<St>(
+        &self,
+        session: &St,
+        record: &CommittedCredential,
+    ) -> Result<(), LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        self.with_storage(session, |target, timeout| target.commit(record, timeout))
+    }
+
+    /// Commits `NeedsDeviceFlow` for a retired pair.
+    ///
+    /// The `reauthentication_required` event is emitted only after the durable
+    /// commit succeeds, so a failed or cancelled retirement never claims one.
+    pub(crate) fn retire<St>(
+        &self,
+        session: &St,
+        retirement: Option<&Retirement>,
+        reason: &'static str,
+    ) -> Result<(), LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        let Some(retired) = retirement else {
+            return Ok(());
+        };
+        self.commit_record(
+            session,
+            &CommittedCredential {
+                status: CredentialStatus::NeedsDeviceFlow,
+                credential: retired.credential.clone(),
+                metadata: retired.metadata.clone(),
+            },
+        )?;
+        events::reauthentication_required(retired.metadata.generation, reason);
+        Ok(())
+    }
+
+    /// Retires the pair, or announces the requirement when nothing is stored.
+    ///
+    /// A record with no retirement still names a generation when it is durably
+    /// unreleasable (for example `NeedsDeviceFlow`); the journal still records
+    /// why the run could not release it.
+    pub(crate) fn require_reauthentication<St>(
+        &self,
+        session: &St,
+        recovery: &Recovery,
+        reason: &'static str,
+    ) -> Result<(), LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        if recovery.retirement.is_none() {
+            if let Some(generation) = recovery.generation {
+                events::reauthentication_required(generation, reason);
+            }
+            return Ok(());
+        }
+        self.retire(session, recovery.retirement.as_ref(), reason)
+    }
+
+    /// Commits a status-only change that keeps the stored pair.
+    pub(crate) fn commit_status<St>(
+        &self,
+        session: &St,
+        status: CredentialStatus,
+        retirement: &Retirement,
+    ) -> Result<(), LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        self.commit_record(
+            session,
+            &CommittedCredential {
+                status,
+                credential: retirement.credential.clone(),
+                metadata: retirement.metadata.clone(),
+            },
+        )
+    }
+
+    /// Preserves a corrupt record within the operation budget.
+    pub(crate) fn preserve_corrupt<St>(
+        &self,
+        session: &St,
+    ) -> Result<(), LifecycleFailure<St::Error, A::Error>>
+    where
+        St: CredentialSession,
+    {
+        self.with_storage(session, CredentialSession::preserve_corrupt)
+    }
 }
 
 #[cfg(test)]

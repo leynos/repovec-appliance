@@ -2,8 +2,19 @@
 //!
 //! These thin wrappers construct an invocation with the caller's injected
 //! runtime, session, request, and prompting mode and run it under one span.
+//! The stored-store wrappers accept a held production lease and wrap it in a
+//! crate-private session, so no public store type implements the token-bearing
+//! load port.
 
-use repovec_core::github_oauth::lifecycle::LifecycleDecision;
+use repovec_core::github_oauth::lifecycle::{
+    LifecycleObservation,
+    LifecycleState,
+    Prompting,
+    TimeEvidence,
+    UnixSeconds,
+    ValidationEvidence,
+    decide_lifecycle,
+};
 use tracing::info_span;
 
 use super::{
@@ -18,7 +29,10 @@ use super::{
     LifecycleRuntime,
     Recovery,
 };
-use crate::github_device_flow::{DeviceFlowApi, DeviceLoginPrompt, Sleeper};
+use crate::{
+    github_device_flow::{DeviceFlowApi, DeviceLoginPrompt, Sleeper},
+    github_token_store::{CredentialEncryptor, CredentialLease, LeaseSession, TokenStoreError},
+};
 
 /// Obtains a usable stored user credential, or a typed failure.
 ///
@@ -51,6 +65,31 @@ where
     invocation.ensure(session)
 }
 
+/// Obtains a usable stored user credential from a held production lease.
+///
+/// This is the supported stored-credential entry point: [`CredentialLease`]
+/// itself exposes no token-returning load method, so consumers cannot bypass
+/// the lifecycle policy.
+///
+/// # Errors
+///
+/// Returns the same failures as [`run_credential_lifecycle`].
+pub fn run_stored_credential_lifecycle<E, H, A, S>(
+    runtime: &LifecycleRuntime<'_, H, A, S>,
+    lease: &CredentialLease<'_, E>,
+    request: &LifecycleRequest,
+    mode: &EnsureMode<'_>,
+) -> Result<IssuedUserToken, LifecycleFailure<TokenStoreError<E::Error>, A::Error>>
+where
+    E: CredentialEncryptor,
+    H: CredentialHttp,
+    A: DeviceFlowApi,
+    S: Sleeper,
+{
+    let session = LeaseSession::new(lease);
+    run_credential_lifecycle(runtime, &session, request, mode)
+}
+
 /// Preserves a corrupt record and runs one explicit recovery login.
 ///
 /// The encrypted credential is renamed to an exclusive sibling backup and the
@@ -73,17 +112,49 @@ where
     S: Sleeper,
     St: CredentialSession,
 {
-    session
-        .preserve_corrupt()
-        .map_err(LifecycleFailure::Storage)?;
     let mode = EnsureMode::Interactive(present_prompt);
     let mut invocation = Invocation::new(runtime, request, &mode);
+    invocation.preserve_corrupt(session)?;
+    let decision = decide_lifecycle(
+        &LifecycleState::Empty,
+        &LifecycleObservation {
+            time: TimeEvidence {
+                now: UnixSeconds::new(0),
+                elapsed_since_issue: None,
+            },
+            validation: ValidationEvidence::NotAttempted,
+            prompting: Prompting::Interactive,
+            client_configured: request.client_id.is_some(),
+        },
+    );
     invocation.recover(
         session,
         &Recovery {
             retirement: None,
             generation: None,
         },
-        LifecycleDecision::BeginDeviceFlow,
+        decision,
     )
+}
+
+/// Preserves a corrupt stored record and runs one explicit recovery login from
+/// a held production lease.
+///
+/// # Errors
+///
+/// Returns the same failures as [`recover_credential`].
+pub fn recover_stored_credential<'session, 'store, E, H, A, S>(
+    runtime: &LifecycleRuntime<'_, H, A, S>,
+    lease: &'session CredentialLease<'store, E>,
+    request: &LifecycleRequest,
+    present_prompt: &dyn Fn(&DeviceLoginPrompt),
+) -> Result<IssuedUserToken, LifecycleFailure<TokenStoreError<E::Error>, A::Error>>
+where
+    E: CredentialEncryptor,
+    H: CredentialHttp,
+    A: DeviceFlowApi,
+    S: Sleeper,
+{
+    let session = LeaseSession::new(lease);
+    recover_credential(runtime, &session, request, present_prompt)
 }

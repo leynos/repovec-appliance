@@ -1,4 +1,6 @@
 //! Step definitions for the GitHub token lifecycle feature.
+//!
+//! They translate Gherkin steps into calls on the behavioural-test world.
 
 use std::time::Duration;
 
@@ -12,6 +14,8 @@ use rstest_bdd_macros::{given, then, when};
 
 use super::lifecycle_world::{self, World};
 
+#[path = "github_token_lifecycle_rejection_steps.rs"]
+mod rejection_steps;
 #[path = "github_token_lifecycle_secret_steps.rs"]
 mod secret_steps;
 
@@ -141,7 +145,7 @@ fn listing_runs_non_interactively(world: &mut World) {
 }
 
 /// Asserts the run failed with the expected bounded category.
-fn assert_category(world: &World, expected: &'static str, expectation: &str) {
+pub(super) fn assert_category(world: &World, expected: &'static str, expectation: &str) {
     assert_eq!(
         world
             .result
@@ -288,34 +292,6 @@ fn no_refresh_success(world: &World) {
     );
 }
 
-#[then("the stored credential remains ready at generation 8")]
-fn stays_ready_at_eight(world: &World) {
-    assert_eq!(
-        world.final_status,
-        Some(CredentialStatus::Ready),
-        "a stale rejection must not retire the current credential"
-    );
-    assert_eq!(
-        world.final_generation,
-        Some(8),
-        "the current generation must be unchanged"
-    );
-}
-
-#[then("a stale rejection event is emitted")]
-fn stale_rejection(world: &World) {
-    assert_category(
-        world,
-        "superseded",
-        "the report must be classified as superseded",
-    );
-    assert!(
-        world.event_log.contains("token_rejection_stale"),
-        "stale event missing: {}",
-        world.event_log
-    );
-}
-
 #[then("no validation request is sent")]
 fn no_validation(world: &World) {
     assert!(
@@ -380,21 +356,4 @@ fn pair_refreshed(world: &World) {
 fn no_prompt(world: &World) {
     assert_eq!(world.prompts, 0, "no prompt may be presented");
     assert_eq!(world.device_requests, 0, "no device flow may start");
-}
-
-#[then("the stored credential is retired")]
-fn retired(world: &World) {
-    assert_eq!(
-        world.final_status,
-        Some(CredentialStatus::NeedsDeviceFlow),
-        "a matching rejection must retire the credential"
-    );
-}
-
-#[then("the in-process witness is cleared")]
-fn witness_cleared(world: &World) {
-    assert!(
-        !world.witness_present,
-        "the rejection must clear the in-process witness"
-    );
 }

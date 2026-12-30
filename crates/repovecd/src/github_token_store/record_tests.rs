@@ -1,4 +1,6 @@
 //! Unit tests for the versioned credential record codec.
+//!
+//! They cover round trips, legacy input, malformed magic, and truncation.
 
 use std::convert::Infallible;
 

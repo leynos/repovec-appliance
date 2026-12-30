@@ -18,14 +18,16 @@ struct FailingPreservation {
 impl CredentialSession for FailingPreservation {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> { Err(FakeStoreError) }
+    fn load(&self, _timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        Err(FakeStoreError)
+    }
 
-    fn commit(&self, _record: &CommittedCredential) -> Result<(), Self::Error> {
+    fn commit(&self, _record: &CommittedCredential, _timeout: Duration) -> Result<(), Self::Error> {
         self.commits.set(self.commits.get().saturating_add(1));
         Err(FakeStoreError)
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> {
+    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> {
         self.preserve_attempts
             .set(self.preserve_attempts.get().saturating_add(1));
         Err(FakeStoreError)
@@ -80,11 +82,15 @@ struct RecordingPreservation {
 impl CredentialSession for RecordingPreservation {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> { Ok(LoadedCredential::Missing) }
+    fn load(&self, _timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        Ok(LoadedCredential::Missing)
+    }
 
-    fn commit(&self, _record: &CommittedCredential) -> Result<(), Self::Error> { Ok(()) }
+    fn commit(&self, _record: &CommittedCredential, _timeout: Duration) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> {
+    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> {
         self.preserved.set(true);
         Ok(())
     }
@@ -130,17 +136,21 @@ struct SlowRefreshCommit<'a> {
 impl CredentialSession for SlowRefreshCommit<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self) -> Result<LoadedCredential, Self::Error> { self.inner.load() }
+    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+        self.inner.load(timeout)
+    }
 
-    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error> {
-        let result = self.inner.commit(record);
+    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
+        let result = self.inner.commit(record, timeout);
         if result.is_ok() && record.status == CredentialStatus::Refreshing {
             self.clock.advance(self.advance);
         }
         result
     }
 
-    fn preserve_corrupt(&self) -> Result<(), Self::Error> { self.inner.preserve_corrupt() }
+    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(timeout)
+    }
 }
 
 #[test]
@@ -172,8 +182,8 @@ fn a_refresh_intent_commit_that_exhausts_the_budget_sends_no_request() {
     );
     assert_eq!(
         harness.session.committed_statuses(),
-        [CredentialStatus::Refreshing, CredentialStatus::Ready],
-        "a request never sent must restore the Ready status"
+        [CredentialStatus::Refreshing],
+        "an exhausted budget after intent must leave the durable Refreshing state"
     );
     assert!(
         harness.http.calls.borrow().is_empty(),
@@ -183,10 +193,10 @@ fn a_refresh_intent_commit_that_exhausts_the_budget_sends_no_request() {
         matches!(
             &*harness.session.state.borrow(),
             LoadedCredential::Versioned {
-                status: CredentialStatus::Ready,
+                status: CredentialStatus::Refreshing,
                 ..
             }
         ),
-        "the restored record must remain ready for a later retry"
+        "the durable intent must force a fresh login on the next invocation"
     );
 }

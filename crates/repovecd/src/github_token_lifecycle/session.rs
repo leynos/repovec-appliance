@@ -113,15 +113,27 @@ pub struct CommittedCredential {
 /// impl CredentialSession for EmptySession {
 ///     type Error = Infallible;
 ///
-///     fn load(&self) -> Result<LoadedCredential, Self::Error> { Ok(LoadedCredential::Missing) }
+///     fn load(&self, _timeout: std::time::Duration) -> Result<LoadedCredential, Self::Error> {
+///         Ok(LoadedCredential::Missing)
+///     }
 ///
-///     fn commit(&self, _record: &CommittedCredential) -> Result<(), Self::Error> { Ok(()) }
+///     fn commit(
+///         &self,
+///         _record: &CommittedCredential,
+///         _timeout: std::time::Duration,
+///     ) -> Result<(), Self::Error> {
+///         Ok(())
+///     }
 ///
-///     fn preserve_corrupt(&self) -> Result<(), Self::Error> { Ok(()) }
+///     fn preserve_corrupt(&self, _timeout: std::time::Duration) -> Result<(), Self::Error> {
+///         Ok(())
+///     }
 /// }
 ///
 /// assert_eq!(
-///     EmptySession.load().expect("the empty session always loads"),
+///     EmptySession
+///         .load(std::time::Duration::from_secs(1))
+///         .expect("the empty session always loads"),
 ///     LoadedCredential::Missing,
 ///     "an empty session must load as Missing",
 /// );
@@ -130,26 +142,27 @@ pub trait CredentialSession {
     /// Error returned by the store adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Loads the durable record.
+    /// Loads the durable record within `timeout`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be read.
-    fn load(&self) -> Result<LoadedCredential, Self::Error>;
+    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error>;
 
-    /// Commits a record atomically.
+    /// Commits a record atomically within `timeout`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be written.
-    fn commit(&self, record: &CommittedCredential) -> Result<(), Self::Error>;
+    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error>;
 
-    /// Preserves a corrupt record under an exclusive sibling backup name.
+    /// Preserves a corrupt record under an exclusive sibling backup name
+    /// within `timeout`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be preserved.
-    fn preserve_corrupt(&self) -> Result<(), Self::Error>;
+    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error>;
 }
 
 /// Outcome of a refresh exchange the adapter could complete.

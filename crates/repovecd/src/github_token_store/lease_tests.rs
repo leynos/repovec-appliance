@@ -1,4 +1,6 @@
 //! Rejection reporting and the real `systemd-creds` boundary.
+//!
+//! They cover reported-generation retirement and explicit host limitations.
 
 use std::{error::Error, time::Instant};
 
@@ -20,6 +22,7 @@ use crate::{
     },
     github_token_store::{
         EncryptedGitHubTokenStore,
+        LeaseSession,
         SystemCommandRunner,
         SystemdCredsEncryptor,
         SystemdCredsError,
@@ -29,6 +32,7 @@ use crate::{
             PrefixEncryptor,
             RecordShape,
             StoreFixture,
+            TEST_TIMEOUT,
             open_store,
             read_root_file,
             stored,
@@ -60,6 +64,7 @@ fn a_busy_lease_leaves_a_rejection_unrecorded(
         &fixture.store,
         &witnesses,
         CredentialGeneration::from_u128(1),
+        &monotony::StdMonotonicClock,
     );
 
     assert!(
@@ -88,10 +93,13 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
     let fixture = store_fixture?;
     let generation = CredentialGeneration::from_u128(1);
     let seeding = fixture.store.acquire_lease()?;
-    seeding.commit_record(&stored(
-        CredentialStatus::Ready,
-        RecordShape::plain("gho_secret", 1, 100),
-    ))?;
+    seeding.commit_record(
+        &stored(
+            CredentialStatus::Ready,
+            RecordShape::plain("gho_secret", 1, 100),
+        ),
+        TEST_TIMEOUT,
+    )?;
     drop(seeding);
     let witnesses = WitnessRegistry::new();
     witnesses.mark(generation, Instant::now())?;
@@ -100,7 +108,12 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
         "the test helper must poison the witness lock"
     );
 
-    let result = report_rejection_for_store(&fixture.store, &witnesses, generation);
+    let result = report_rejection_for_store(
+        &fixture.store,
+        &witnesses,
+        generation,
+        &monotony::StdMonotonicClock,
+    );
 
     assert!(
         matches!(
@@ -116,7 +129,7 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
         "a poisoned registry must not expose a rejected generation as witnessed"
     );
     let lease = fixture.store.acquire_lease()?;
-    let loaded = lease.load()?;
+    let loaded = LeaseSession::new(&lease).load(TEST_TIMEOUT)?;
     let status = match loaded {
         LoadedCredential::Versioned { status, .. } => Some(status),
         _ => None,
@@ -129,6 +142,27 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
     Ok(())
 }
 
+/// Classifies only the explicit host-capability failures accepted as an
+/// unsupported-host outcome for the real system scope.
+#[cfg(target_os = "linux")]
+fn is_unsupported_systemd_creds_host(error: &SystemdCredsError<std::io::Error>) -> bool {
+    match error {
+        SystemdCredsError::Run(io_error) => io_error.kind() == std::io::ErrorKind::NotFound,
+        SystemdCredsError::CommandFailed { stderr, .. } => {
+            let diagnostic = format!("{stderr:?}").to_ascii_lowercase();
+            [
+                "interactiveauthenticationrequired",
+                "failed to create new key",
+                "no such file or directory",
+                "not supported",
+            ]
+            .iter()
+            .any(|marker| diagnostic.contains(marker))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_real_systemd_creds_boundary_round_trips_or_fails_closed() {
@@ -139,33 +173,33 @@ fn the_real_systemd_creds_boundary_round_trips_or_fails_closed() {
         EncryptedGitHubTokenStore::open(root, encryptor).expect("the token store should open");
     let lease = store.acquire_lease().expect("the lease should be free");
 
-    match lease.commit_record(&stored(
-        CredentialStatus::Ready,
-        RecordShape::plain("gho_host_secret", 1, 100),
-    )) {
+    match lease.commit_record(
+        &stored(
+            CredentialStatus::Ready,
+            RecordShape::plain("gho_host_secret", 1, 100),
+        ),
+        TEST_TIMEOUT,
+    ) {
         Ok(()) => {
             drop(lease);
             let reloaded = store.acquire_lease().expect("the lease should be free");
-            let loaded = reloaded
-                .load()
+            let loaded = LeaseSession::new(&reloaded)
+                .load(TEST_TIMEOUT)
                 .expect("the real boundary should decrypt the record");
             assert!(
                 matches!(loaded, LoadedCredential::Versioned { .. }),
                 "the real systemd-creds round trip must return the committed record"
             );
         }
-        Err(TokenStoreError::Encrypt(SystemdCredsError::CommandFailed { stderr, .. })) => {
-            let diagnostic = format!("{stderr:?}");
+        Err(TokenStoreError::Encrypt(error)) if is_unsupported_systemd_creds_host(&error) => {
+            // A host without usable system-scope key material cannot exercise
+            // the real boundary; this is an explicit unsupported-host outcome,
+            // not a failure of the adapter.
+            let diagnostic = format!("{error:?}");
             assert!(
                 !diagnostic.contains("gho_host_secret"),
                 "systemd-creds diagnostics must stay redacted: {diagnostic}"
             );
-        }
-        Err(TokenStoreError::Encrypt(SystemdCredsError::Run(error)))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            // A host without `systemd-creds` cannot exercise the real boundary;
-            // this is an explicit unsupported-host outcome, not a failure.
         }
         Err(other) => panic!("unexpected systemd-creds failure: {other:?}"),
     }
@@ -182,10 +216,13 @@ fn the_credential_file_is_owner_only_and_encrypted(
 ) -> Result<(), Box<dyn Error>> {
     let fixture = store_fixture?;
     let lease = fixture.store.acquire_lease()?;
-    lease.commit_record(&stored(
-        CredentialStatus::Ready,
-        RecordShape::plain("gho_secret", 1, 100),
-    ))?;
+    lease.commit_record(
+        &stored(
+            CredentialStatus::Ready,
+            RecordShape::plain("gho_secret", 1, 100),
+        ),
+        TEST_TIMEOUT,
+    )?;
     drop(lease);
 
     let name = EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file();
@@ -218,7 +255,7 @@ fn preserving_a_corrupt_record_renames_it_and_keeps_the_original_name_free(
     let credential_file = EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file();
     write_root_file(&fixture.root, credential_file, b"corrupt")?;
 
-    fixture.store.preserve_corrupt()?;
+    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
 
     assert!(
         read_root_file(&fixture.root, credential_file).is_err(),
@@ -243,9 +280,9 @@ fn a_second_corrupt_record_uses_the_next_free_backup_name(
     let fixture = store_fixture?;
     let credential_file = EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file();
     write_root_file(&fixture.root, credential_file, b"first")?;
-    fixture.store.preserve_corrupt()?;
+    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
     write_root_file(&fixture.root, credential_file, b"second")?;
-    fixture.store.preserve_corrupt()?;
+    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
 
     assert_eq!(
         read_root_file(&fixture.root, &format!("{credential_file}.corrupt"))?,
@@ -256,6 +293,42 @@ fn a_second_corrupt_record_uses_the_next_free_backup_name(
         read_root_file(&fixture.root, &format!("{credential_file}.corrupt.1"))?,
         b"second",
         "the second backup must not overwrite the first"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn a_preexisting_backup_is_never_replaced(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let credential_file = EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file();
+    write_root_file(
+        &fixture.root,
+        &format!("{credential_file}.corrupt"),
+        b"older backup",
+    )?;
+    write_root_file(&fixture.root, credential_file, b"new corrupt record")?;
+
+    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
+
+    assert_eq!(
+        read_root_file(&fixture.root, &format!("{credential_file}.corrupt"))?,
+        b"older backup",
+        "an existing first backup must not be replaced by a no-replace rename"
+    );
+    assert_eq!(
+        read_root_file(&fixture.root, &format!("{credential_file}.corrupt.1"))?,
+        b"new corrupt record",
+        "the new corrupt record must move to the next free backup name"
+    );
+    assert!(
+        read_root_file(&fixture.root, credential_file).is_err(),
+        "the corrupt record must leave the active credential name"
     );
     Ok(())
 }
@@ -283,7 +356,7 @@ fn an_exhausted_backup_namespace_fails_closed(
 
     assert!(
         matches!(
-            fixture.store.preserve_corrupt(),
+            fixture.store.preserve_corrupt(TEST_TIMEOUT),
             Err(TokenStoreError::BackupUnavailable)
         ),
         "every taken backup name must fail closed instead of overwriting"

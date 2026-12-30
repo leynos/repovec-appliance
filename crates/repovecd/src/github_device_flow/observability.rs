@@ -1,4 +1,6 @@
 //! Tracing helpers for GitHub device-flow orchestration.
+//!
+//! Emitted outcomes and durations stay free of credential and device codes.
 
 use std::time::Duration;
 
@@ -152,9 +154,18 @@ mod tests {
         })
         .expect("capturing tracing logs should succeed");
 
-        assert!(logs.contains("github_device_flow.slow_down"));
-        assert!(logs.contains("metric.github_device_flow_slow_down_total"));
-        assert!(logs.contains("next_interval_seconds=10"));
+        assert!(
+            logs.contains("github_device_flow.slow_down"),
+            "the slow_down event must be logged: {logs}"
+        );
+        assert!(
+            logs.contains("metric.github_device_flow_slow_down_total"),
+            "the slow_down metric must be logged: {logs}"
+        );
+        assert!(
+            logs.contains("next_interval_seconds=10"),
+            "the new interval must be logged: {logs}"
+        );
     }
 
     #[test]
@@ -165,8 +176,14 @@ mod tests {
         let ((), logs) = capture_info_logs(|| info_device_flow_result(&result))
             .expect("capturing tracing logs should succeed");
 
-        assert!(logs.contains("metric.github_device_flow_failed_total"));
-        assert!(logs.contains("oauth"));
+        assert!(
+            logs.contains("metric.github_device_flow_failed_total"),
+            "the failure metric must be logged: {logs}"
+        );
+        assert!(
+            logs.contains("oauth"),
+            "the failure reason must name the OAuth category: {logs}"
+        );
     }
 
     #[derive(Debug, Error)]

@@ -2,7 +2,7 @@
 //!
 //! Explicit endpoint values keep production GitHub origins out of callers.
 
-use oauth2::url::Url;
+use oauth2::{DeviceAuthorizationUrl, TokenUrl};
 
 use super::OAuthClientError;
 
@@ -72,18 +72,17 @@ impl DeviceFlowEndpoints {
     pub fn token_url(&self) -> &str { &self.token_url }
 }
 
-/// Checks that the configured token endpoint is a parseable URL.
+/// Builds the validated upstream token endpoint URL.
 /// For example, `https://github.com/login/oauth/access_token` is accepted.
-pub(super) fn validate_token_url(token_url: &str) -> Result<(), OAuthClientError> {
-    Url::parse(token_url)
-        .map(|_| ())
-        .map_err(OAuthClientError::InvalidTokenUrl)
+pub(super) fn token_url(token_url: &str) -> Result<TokenUrl, OAuthClientError> {
+    TokenUrl::new(token_url.to_owned()).map_err(OAuthClientError::InvalidTokenUrl)
 }
 
-/// Checks that the configured device-code endpoint is a parseable URL.
+/// Builds the validated upstream device-authorization endpoint URL.
 /// For example, `https://github.com/login/device/code` is accepted.
-pub(super) fn validate_device_code_url(device_code_url: &str) -> Result<(), OAuthClientError> {
-    Url::parse(device_code_url)
-        .map(|_| ())
+pub(super) fn device_authorization_url(
+    device_code_url: &str,
+) -> Result<DeviceAuthorizationUrl, OAuthClientError> {
+    DeviceAuthorizationUrl::new(device_code_url.to_owned())
         .map_err(OAuthClientError::InvalidDeviceCodeUrl)
 }

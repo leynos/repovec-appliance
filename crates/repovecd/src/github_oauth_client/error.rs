@@ -1,7 +1,7 @@
-//! Errors returned by the OAuth HTTP adapter.
+//! Errors returned by the GitHub OAuth HTTP adapter.
 //!
 //! Variants classify transport, status, decode, and protocol failures without
-//! exposing request credentials.
+//! exposing request credentials or raw server text.
 
 use oauth2::reqwest::StatusCode;
 use thiserror::Error;
@@ -18,18 +18,15 @@ pub enum OAuthClientError {
     /// The token URL is invalid.
     #[error("invalid OAuth token URL")]
     InvalidTokenUrl(#[source] oauth2::url::ParseError),
-    /// The device-code request failed before a response was received.
-    #[error("failed to request GitHub device code")]
-    RequestDeviceCode(#[source] oauth2::reqwest::Error),
-    /// The token poll failed before a response was received.
-    #[error("failed to poll GitHub device-flow token endpoint")]
-    PollToken(#[source] oauth2::reqwest::Error),
-    /// The refresh request failed before a response was received.
-    #[error("failed to refresh the GitHub OAuth credential")]
-    Refresh(#[source] oauth2::reqwest::Error),
+    /// The OAuth HTTP request failed before a response was received.
+    #[error("failed to send the GitHub OAuth HTTP request")]
+    HttpRequest(#[source] oauth2::reqwest::Error),
     /// The response body could not be read.
     #[error("failed to read the GitHub OAuth response body")]
     ReadBody(#[source] std::io::Error),
+    /// The upstream HTTP response could not be assembled from the transport.
+    #[error("failed to assemble the GitHub OAuth HTTP response")]
+    HttpResponse(#[source] oauth2::http::Error),
     /// The response body exceeded the adapter's limit.
     #[error("GitHub OAuth {endpoint} response exceeded its size limit")]
     ResponseTooLarge {
@@ -53,6 +50,12 @@ pub enum OAuthClientError {
         endpoint: &'static str,
         /// HTTP status code returned by the server.
         status: StatusCode,
+    },
+    /// The server answered in a way the upstream protocol contract rejects.
+    #[error("GitHub OAuth {endpoint} response did not satisfy the OAuth protocol contract")]
+    UnacceptableResponse {
+        /// Logical endpoint name.
+        endpoint: &'static str,
     },
     /// The token error response body did not identify an OAuth error.
     #[error("GitHub OAuth token error response did not include an error code")]

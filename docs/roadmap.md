@@ -269,7 +269,7 @@ flow without requiring a browser on the VM.
     journal events with no secret. The repository-listing `--user-store` path
     is the first consumer. Release safety, retirement permanence, and
     stale-rejection non-interference are proved in Verus; the design is
-    recorded in `adrs/adr-0005-github-token-lifecycle.md`.
+    recorded in `adrs/adr-0010-github-token-lifecycle.md`.
 - [ ] 2.1.3. Implement permissions checking
   - After authentication, verify the token's scopes are sufficient for
     repository listing and (optionally) webhook creation.

@@ -22,6 +22,9 @@ this revision:
   experimental crates under `crates/nursery/`.
 - [ADR 0009](adrs/adr-0009-rationalize-secret-persistence.md) separates secret
   protection, durable persistence, systemd delivery, and Podman synchronization.
+- [ADR 0010](adrs/adr-0010-github-token-lifecycle.md) records the stored-user
+  token lifecycle: one serialized credential source, generations, durable
+  retirement, and its proof scope.
 
 Sections that describe migration targets distinguish them from the current
 implementation. The current implementation remains authoritative until its

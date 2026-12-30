@@ -109,7 +109,7 @@ struct Workflow<'a, E> {
 
 impl<E> Workflow<'_, E>
 where
-    E: CredentialEncryptor + Clone,
+    E: CredentialEncryptor + Clone + Send + Sync + 'static,
 {
     /// Runs one invocation with fresh store, lease, adapters, and witnesses.
     fn invoke(
@@ -247,7 +247,7 @@ where
 /// that never includes a credential value.
 pub fn run_workflow<E>(encryptor: &E) -> Result<(), Box<dyn Error>>
 where
-    E: CredentialEncryptor + Clone,
+    E: CredentialEncryptor + Clone + Send + Sync + 'static,
 {
     let directory = tempfile::tempdir()?;
     let root = Utf8Path::from_path(directory.path())

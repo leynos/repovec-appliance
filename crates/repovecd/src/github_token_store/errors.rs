@@ -4,7 +4,7 @@
 
 use thiserror::Error;
 
-use super::LossyStderr;
+use super::{LossyStderr, StorageTimeout};
 
 /// Errors returned by encrypted token persistence.
 #[derive(Debug, Error)]
@@ -51,6 +51,9 @@ where
     /// No exclusive backup name is available for a corrupt record.
     #[error("no credential backup name is available")]
     BackupUnavailable,
+    /// The bounded storage operation did not finish within its deadline.
+    #[error("the GitHub credential storage operation exceeded its deadline")]
+    TimedOut(#[from] StorageTimeout),
 }
 
 /// Errors returned by the `systemd-creds` encryptor.

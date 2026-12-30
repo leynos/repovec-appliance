@@ -13,7 +13,7 @@
 //! the `systemd-creds` encryption boundary.
 
 use std::{
-    io::ErrorKind,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -23,6 +23,7 @@ use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
 mod atomic_write;
 mod backup;
+mod bounded_io;
 mod command_runner;
 mod credential_transform;
 mod errors;
@@ -30,8 +31,10 @@ mod lease;
 mod observability;
 mod record;
 mod redaction;
+mod storage;
 
-use atomic_write::write_atomically;
+pub use bounded_io::StorageTimeout;
+use bounded_io::{LeaseGuard, run_with_timeout};
 pub use command_runner::{
     CommandInvocation,
     CommandOutput,
@@ -46,6 +49,7 @@ pub use lease::{CredentialLease, LOCK_FILE, LeaseError, StoredStatus};
 use observability::{info_token_store_load, info_token_store_write};
 pub(crate) use record::{LoadedRecord, StoredRecord};
 pub use redaction::LossyStderr;
+use storage::{LoadedRecordCodec, WriteRequest, read_record, write_record};
 
 /// Credential identity supplied to both systemd encryption and decryption.
 const TOKEN_CREDENTIAL_NAME: &str = "repovec-github-oauth-token";
@@ -112,17 +116,24 @@ pub trait CredentialEncryptor {
 }
 
 /// Encrypted GitHub token store rooted below `/etc/repovec`.
-#[derive(Debug)]
 pub struct EncryptedGitHubTokenStore<E> {
     /// Directory capability that roots all encrypted credential file access.
     root: Dir,
     /// Adapter responsible for encrypting writes and decrypting reads.
-    encryptor: E,
+    encryptor: Arc<E>,
+}
+
+impl<E> std::fmt::Debug for EncryptedGitHubTokenStore<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EncryptedGitHubTokenStore")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<E> EncryptedGitHubTokenStore<E>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
 {
     /// Opens a token store rooted at the supplied directory.
     ///
@@ -149,7 +160,7 @@ where
         Dir::open_ambient_dir(root, ambient_authority())
             .map(|opened_root| Self {
                 root: opened_root,
-                encryptor,
+                encryptor: Arc::new(encryptor),
             })
             .map_err(TokenStoreError::OpenRoot)
     }
@@ -182,58 +193,90 @@ where
     #[must_use]
     pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }
 
-    /// Renames a corrupt record to an exclusive sibling backup and syncs the
-    /// directory, so explicit recovery never destroys the evidence.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed storage error when the record cannot be preserved.
-    pub(crate) fn preserve_corrupt(
+    /// Runs one bounded storage read, decrypt, and decode on a worker that
+    /// keeps the exclusive lease until it finishes.
+    pub(crate) fn read_record_bounded(
         &self,
+        lock: LeaseGuard,
         timeout: Duration,
-    ) -> Result<(), TokenStoreError<E::Error>> {
-        backup::preserve_corrupt(self, timeout)
-    }
-
-    /// Reads, decrypts, and decodes the durable record within `timeout`.
-    fn read_record(&self, timeout: Duration) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
+    ) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
         let span = tracing::info_span!("github_token_store.load");
         let _entered = span.enter();
         let started_at = Instant::now();
-        let result = match self.root.read(TOKEN_CREDENTIAL_FILE) {
-            Ok(ciphertext) => self
-                .encryptor
-                .decrypt(&ciphertext, timeout)
-                .map_err(TokenStoreError::Decrypt)
-                .and_then(record::decode),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(LoadedRecord::Missing),
-            Err(error) => Err(TokenStoreError::Read(error)),
-        };
+        let root = self.root.try_clone().map_err(TokenStoreError::Read)?;
+        let encryptor = Arc::clone(&self.encryptor);
+        let result = run_storage(timeout, move || {
+            read_record(LoadedRecordCodec {
+                root: &root,
+                encryptor: encryptor.as_ref(),
+                lease: lock,
+                timeout,
+            })
+        });
         if result.is_ok() {
             info_token_store_load(started_at);
         }
         result
     }
 
-    /// Encodes, encrypts, and atomically writes the durable record within
-    /// `timeout`.
-    fn write_record(
+    /// Runs one bounded encode, encrypt, and atomic write on a worker that
+    /// keeps the exclusive lease until it finishes.
+    pub(crate) fn write_record_bounded(
         &self,
-        record: &StoredRecord,
+        lock: LeaseGuard,
+        record: StoredRecord,
         timeout: Duration,
     ) -> Result<(), TokenStoreError<E::Error>> {
         let span = tracing::info_span!("github_token_store.store");
         let _entered = span.enter();
         let started_at = Instant::now();
-        let plaintext = record::encode(record)?;
-        let ciphertext = self
-            .encryptor
-            .encrypt(&plaintext, timeout)
-            .map_err(TokenStoreError::Encrypt)?;
-        write_atomically(&self.root, TOKEN_CREDENTIAL_FILE, &ciphertext)
-            .map_err(TokenStoreError::Write)?;
+        let root = self.root.try_clone().map_err(TokenStoreError::Write)?;
+        let encryptor = Arc::clone(&self.encryptor);
+        run_storage(timeout, move || {
+            write_record(WriteRequest {
+                root: &root,
+                encryptor: encryptor.as_ref(),
+                lease: lock,
+                record: &record,
+                timeout,
+            })
+        })?;
         info_token_store_write(started_at);
         Ok(())
+    }
+}
+
+impl<E> EncryptedGitHubTokenStore<E>
+where
+    E: CredentialEncryptor,
+{
+    /// Renames a corrupt record to an exclusive sibling backup and syncs the
+    /// directory within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed storage error when the record cannot be preserved.
+    pub(crate) fn preserve_corrupt(
+        &self,
+        lock: LeaseGuard,
+        timeout: Duration,
+    ) -> Result<(), TokenStoreError<E::Error>> {
+        let root = self.root.try_clone().map_err(TokenStoreError::Write)?;
+        run_storage(timeout, move || backup::preserve_corrupt(&root, lock))
+    }
+}
+
+/// Runs `operation` on a worker holding `lock` and maps a timeout to a typed
+/// storage error.
+fn run_storage<T, E, F>(timeout: Duration, operation: F) -> Result<T, TokenStoreError<E>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, TokenStoreError<E>> + Send + 'static,
+{
+    match run_with_timeout(timeout, operation) {
+        Ok(result) => result,
+        Err(expired) => Err(TokenStoreError::TimedOut(expired)),
     }
 }
 
@@ -289,7 +332,7 @@ where
 
 impl<R> CredentialEncryptor for SystemdCredsEncryptor<R>
 where
-    R: CommandRunner,
+    R: CommandRunner + Send + Sync + 'static,
 {
     type Error = SystemdCredsError<R::Error>;
 
@@ -302,6 +345,9 @@ where
     }
 }
 
+#[cfg(test)]
+#[path = "bounded_storage_tests.rs"]
+mod bounded_storage_tests;
 #[cfg(test)]
 mod encryptor_tests;
 #[cfg(test)]

@@ -114,7 +114,7 @@ pub fn user_tokens_with_encryptor<E>(
     encryptor: E,
 ) -> Result<EncryptedUserTokens<UserTokenAdapters<E>>, Box<dyn Error>>
 where
-    E: CredentialEncryptor + Clone,
+    E: CredentialEncryptor + Clone + Send + Sync + 'static,
 {
     let endpoints = wiring
         .oauth

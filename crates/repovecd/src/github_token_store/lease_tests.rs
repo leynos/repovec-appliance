@@ -187,9 +187,33 @@ fn the_real_systemd_creds_boundary_round_trips_or_fails_closed() {
             let loaded = LeaseSession::new(&reloaded)
                 .load(TEST_TIMEOUT)
                 .expect("the real boundary should decrypt the record");
-            assert!(
-                matches!(loaded, LoadedCredential::Versioned { .. }),
-                "the real systemd-creds round trip must return the committed record"
+            let expected_access = "gho_host_secret";
+            let LoadedCredential::Versioned {
+                status,
+                credential,
+                metadata,
+            } = loaded
+            else {
+                panic!("the real systemd-creds round trip must return a versioned record");
+            };
+            assert_eq!(
+                status,
+                CredentialStatus::Ready,
+                "the round trip must preserve the durable status"
+            );
+            assert_eq!(
+                credential.access_token.secret(),
+                expected_access,
+                "the round trip must preserve the access secret"
+            );
+            assert_eq!(
+                credential.refresh_token, None,
+                "the round trip must preserve the absent refresh token"
+            );
+            assert_eq!(
+                metadata.generation,
+                CredentialGeneration::from_u128(1),
+                "the round trip must preserve the generation"
             );
         }
         Err(TokenStoreError::Encrypt(error)) if is_unsupported_systemd_creds_host(&error) => {
@@ -256,7 +280,10 @@ fn preserving_a_corrupt_record_renames_it_and_keeps_the_original_name_free(
     let credential_file = EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file();
     write_root_file(&fixture.root, credential_file, b"corrupt")?;
 
-    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
+    fixture
+        .store
+        .acquire_lease()?
+        .preserve_corrupt(TEST_TIMEOUT)?;
 
     assert!(
         read_root_file(&fixture.root, credential_file).is_err(),
@@ -281,9 +308,15 @@ fn a_second_corrupt_record_uses_the_next_free_backup_name(
     let fixture = store_fixture?;
     let credential_file = EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file();
     write_root_file(&fixture.root, credential_file, b"first")?;
-    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
+    fixture
+        .store
+        .acquire_lease()?
+        .preserve_corrupt(TEST_TIMEOUT)?;
     write_root_file(&fixture.root, credential_file, b"second")?;
-    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
+    fixture
+        .store
+        .acquire_lease()?
+        .preserve_corrupt(TEST_TIMEOUT)?;
 
     assert_eq!(
         read_root_file(&fixture.root, &format!("{credential_file}.corrupt"))?,
@@ -315,7 +348,10 @@ fn a_preexisting_backup_is_never_replaced(
     )?;
     write_root_file(&fixture.root, credential_file, b"new corrupt record")?;
 
-    fixture.store.preserve_corrupt(TEST_TIMEOUT)?;
+    fixture
+        .store
+        .acquire_lease()?
+        .preserve_corrupt(TEST_TIMEOUT)?;
 
     assert_eq!(
         read_root_file(&fixture.root, &format!("{credential_file}.corrupt"))?,
@@ -357,7 +393,10 @@ fn an_exhausted_backup_namespace_fails_closed(
 
     assert!(
         matches!(
-            fixture.store.preserve_corrupt(TEST_TIMEOUT),
+            fixture
+                .store
+                .acquire_lease()?
+                .preserve_corrupt(TEST_TIMEOUT),
             Err(TokenStoreError::BackupUnavailable)
         ),
         "every taken backup name must fail closed instead of overwriting"

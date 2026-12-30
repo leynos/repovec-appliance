@@ -93,7 +93,7 @@ pub type ProductionUserTokenAdapters<E = ProductionEncryptor> = UserTokenAdapter
 
 impl<E> UserTokenAdapters<E>
 where
-    E: CredentialEncryptor + Clone,
+    E: CredentialEncryptor + Clone + Send + Sync + 'static,
 {
     /// Builds the production adapter bundle from the supplied endpoints.
     ///
@@ -187,7 +187,7 @@ impl<A> EncryptedUserTokens<A> {
 impl<E, H, A, C, W, G, S, K> UserCredentialSource
     for EncryptedUserTokens<UserTokenAdapters<E, H, A, C, W, G, S, K>>
 where
-    E: CredentialEncryptor + Clone,
+    E: CredentialEncryptor + Clone + Send + Sync + 'static,
     H: CredentialHttp,
     A: DeviceFlowApi,
     C: MonotonicClock,

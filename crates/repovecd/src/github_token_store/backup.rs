@@ -5,12 +5,12 @@
 //! overwritten. If no backup name is free, recovery fails closed rather than
 //! destroy the corrupt record.
 
-use std::{io::ErrorKind, time::Duration};
+use std::io::ErrorKind;
 
 use cap_std::fs_utf8::Dir;
 use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
-use super::{CredentialEncryptor, EncryptedGitHubTokenStore, TokenStoreError};
+use super::TokenStoreError;
 
 /// Numbered backups attempted before recovery gives up.
 const MAX_BACKUPS: u32 = 100;
@@ -24,24 +24,23 @@ const MAX_BACKUPS: u32 = 100;
 /// or synced, and [`TokenStoreError::BackupUnavailable`] when every backup name
 /// is taken.
 pub(super) fn preserve_corrupt<E>(
-    store: &EncryptedGitHubTokenStore<E>,
-    _timeout: Duration,
-) -> Result<(), TokenStoreError<E::Error>>
+    root: &Dir,
+    lease: crate::github_token_store::bounded_io::LeaseGuard,
+) -> Result<(), TokenStoreError<E>>
 where
-    E: CredentialEncryptor,
+    E: std::error::Error + Send + Sync + 'static,
 {
-    match store.root.metadata(GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE) {
+    let _lease = lease;
+    match root.metadata(GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE) {
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(TokenStoreError::Write(error)),
     }
     for index in 0..MAX_BACKUPS {
         let name = backup_name(index);
-        match rename_noreplace(&store.root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name) {
+        match rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name) {
             Ok(()) => {
-                store
-                    .root
-                    .open(".")
+                root.open(".")
                     .map_err(TokenStoreError::Write)?
                     .sync_all()
                     .map_err(TokenStoreError::Write)?;

@@ -22,6 +22,7 @@ use thiserror::Error;
 use super::{
     CredentialEncryptor,
     EncryptedGitHubTokenStore,
+    LeaseGuard,
     LoadedRecord,
     StoredRecord,
     TokenStoreError,
@@ -91,12 +92,20 @@ pub struct CredentialLease<'a, E> {
     /// Store whose record this lease protects.
     store: &'a EncryptedGitHubTokenStore<E>,
     /// Open lock file; dropping it releases the advisory lock.
-    _lock: File,
+    lock: File,
+}
+
+impl<E> std::fmt::Debug for CredentialLease<'_, E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CredentialLease")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, E> CredentialLease<'a, E>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
 {
     /// Opens the stable lock file and takes a non-blocking exclusive lock.
     pub(super) fn acquire(store: &'a EncryptedGitHubTokenStore<E>) -> Result<Self, LeaseError> {
@@ -109,7 +118,13 @@ where
             .open_with(LOCK_FILE, &options)
             .map_err(LeaseError::Open)?;
         take_exclusive_lock(&lock)?;
-        Ok(Self { store, _lock: lock })
+        Ok(Self { store, lock })
+    }
+
+    /// Duplicates the locked descriptor so a storage worker keeps the lease
+    /// held until its operation finishes, even after the caller returns.
+    fn worker_guard(&self) -> Result<LeaseGuard, TokenStoreError<E::Error>> {
+        LeaseGuard::duplicate(&self.lock).map_err(TokenStoreError::Read)
     }
 
     /// Loads the durable record while the lease is held within `timeout`.
@@ -122,7 +137,8 @@ where
         &self,
         timeout: Duration,
     ) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
-        self.store.read_record(timeout)
+        self.store
+            .read_record_bounded(self.worker_guard()?, timeout)
     }
 
     /// Commits a durable record while the lease is held within `timeout`.
@@ -136,7 +152,17 @@ where
         record: &StoredRecord,
         timeout: Duration,
     ) -> Result<(), TokenStoreError<E::Error>> {
-        self.store.write_record(record, timeout)
+        self.store
+            .write_record_bounded(self.worker_guard()?, record.clone(), timeout)
+    }
+
+    /// Preserves a corrupt record within `timeout` while the lease stays held
+    /// until any in-flight preservation worker finishes.
+    pub(crate) fn preserve_corrupt(
+        &self,
+        timeout: Duration,
+    ) -> Result<(), TokenStoreError<E::Error>> {
+        self.store.preserve_corrupt(self.worker_guard()?, timeout)
     }
 
     /// Returns the non-secret lifecycle status of the durable record.
@@ -159,7 +185,7 @@ where
 
 impl<E> TokenStore for CredentialLease<'_, E>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
 {
     type Error = TokenStoreError<E::Error>;
 
@@ -194,7 +220,7 @@ impl<'a, 'store, E> LeaseSession<'a, 'store, E> {
 
 impl<E> CredentialSession for LeaseSession<'_, '_, E>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
 {
     type Error = TokenStoreError<E::Error>;
 
@@ -230,6 +256,6 @@ where
     }
 
     fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
-        self.lease.store.preserve_corrupt(timeout)
+        self.lease.preserve_corrupt(timeout)
     }
 }

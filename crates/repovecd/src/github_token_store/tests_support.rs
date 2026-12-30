@@ -2,7 +2,12 @@
 //!
 //! They provide capability-rooted stores, recording runners, and record builders.
 
-use std::{cell::RefCell, convert::Infallible, ffi::OsStr, rc::Rc, time::Duration};
+use std::{
+    convert::Infallible,
+    ffi::OsStr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 #[cfg(target_os = "linux")]
 use std::{
     error::Error,
@@ -224,25 +229,34 @@ pub(super) fn stored_with_refresh(secret: &str, generation: u128) -> StoredRecor
 #[derive(Clone, Debug)]
 pub(super) struct RecordingRunner {
     /// Arguments of each invocation.
-    pub(super) calls: Rc<RefCell<Vec<Vec<String>>>>,
+    pub(super) calls: Arc<Mutex<Vec<Vec<String>>>>,
     /// Standard input of each invocation.
-    pub(super) stdins: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub(super) stdins: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl RecordingRunner {
     /// Creates an empty recorder.
     pub(super) fn new() -> Self {
         Self {
-            calls: Rc::new(RefCell::new(Vec::new())),
-            stdins: Rc::new(RefCell::new(Vec::new())),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            stdins: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// Returns the recorded argument vectors.
-    pub(super) fn calls(&self) -> Vec<Vec<String>> { self.calls.borrow().clone() }
+    pub(super) fn calls(&self) -> Vec<Vec<String>> {
+        self.calls
+            .lock()
+            .map_or_else(|poison| poison.into_inner().clone(), |calls| calls.clone())
+    }
 
     /// Returns the recorded standard-input payloads.
-    pub(super) fn stdins(&self) -> Vec<Vec<u8>> { self.stdins.borrow().clone() }
+    pub(super) fn stdins(&self) -> Vec<Vec<u8>> {
+        self.stdins.lock().map_or_else(
+            |poison| poison.into_inner().clone(),
+            |stdins| stdins.clone(),
+        )
+    }
 }
 
 impl CommandRunner for RecordingRunner {
@@ -261,8 +275,12 @@ impl CommandRunner for RecordingRunner {
             .into_iter()
             .map(|arg| arg.as_ref().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        self.calls.borrow_mut().push(collected.clone());
-        self.stdins.borrow_mut().push(invocation.stdin.to_vec());
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(collected.clone());
+        }
+        if let Ok(mut stdins) = self.stdins.lock() {
+            stdins.push(invocation.stdin.to_vec());
+        }
         if collected
             .last()
             .is_none_or(|output_path| output_path != "-")

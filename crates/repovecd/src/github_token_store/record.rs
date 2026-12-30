@@ -29,7 +29,7 @@ const RECORD_PREFIX: &[u8] = b"repovec-github-token-v";
 const RECORD_VERSION: u32 = 1;
 
 /// Largest plaintext record accepted, in bytes.
-pub(super) const MAX_RECORD_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RECORD_BYTES: usize = 64 * 1024;
 
 /// A credential record loaded from the encrypted store.
 pub(crate) enum LoadedRecord {
@@ -42,6 +42,7 @@ pub(crate) enum LoadedRecord {
 }
 
 /// A versioned credential record and its durable status.
+#[derive(Clone, Debug)]
 pub(crate) struct StoredRecord {
     /// Durable lifecycle status.
     pub(super) status: CredentialStatus,

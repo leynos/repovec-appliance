@@ -81,7 +81,7 @@ pub fn run_stored_credential_lifecycle<E, H, A, S>(
     mode: &EnsureMode<'_>,
 ) -> Result<IssuedUserToken, LifecycleFailure<TokenStoreError<E::Error>, A::Error>>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
     H: CredentialHttp,
     A: DeviceFlowApi,
     S: Sleeper,
@@ -150,7 +150,7 @@ pub fn recover_stored_credential<'session, 'store, E, H, A, S>(
     present_prompt: &dyn Fn(&DeviceLoginPrompt),
 ) -> Result<IssuedUserToken, LifecycleFailure<TokenStoreError<E::Error>, A::Error>>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
     H: CredentialHttp,
     A: DeviceFlowApi,
     S: Sleeper,

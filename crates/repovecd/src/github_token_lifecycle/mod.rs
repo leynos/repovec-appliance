@@ -70,7 +70,7 @@ pub fn report_rejection_for_store<E>(
     clock: &dyn monotony::MonotonicClock,
 ) -> Result<RejectionDecision, LifecycleFailure<TokenStoreError<E::Error>, std::convert::Infallible>>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
 {
     // The reporting process saw this generation rejected, so any witness it
     // held stops being evidence of acceptance even when the lease cannot be

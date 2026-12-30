@@ -16,7 +16,17 @@ use std::error::Error;
 
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use probe::{Outcome, Report, Status, Step, require_released, run_probe};
+use probe::{
+    Label,
+    Origin,
+    Outcome,
+    ReleaseExpectation,
+    Report,
+    Status,
+    Step,
+    require_released,
+    run_probe,
+};
 use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 use repovec_test_helpers::{
     github_token_workflow::{
@@ -116,7 +126,7 @@ impl Phase {
 }
 
 /// Runs one workflow phase and returns its secret-free report.
-fn run_phase(root: &Utf8Path, origin: &str, phase: Phase) -> Result<Report, Box<dyn Error>> {
+fn run_phase(root: &Utf8Path, origin: Origin<'_>, phase: Phase) -> Result<Report, Box<dyn Error>> {
     run_probe(
         root,
         origin,
@@ -147,7 +157,14 @@ fn require_replacement(
     expectation: &ReplacementExpectation<'_>,
 ) -> Result<String, Box<dyn Error>> {
     let phase = expectation.phase;
-    let generation = require_released(report, Status::Ready, phase.label(), None)?;
+    let generation = require_released(
+        report,
+        &ReleaseExpectation {
+            label: Label::new(phase.label()),
+            status: Status::Ready,
+            expected_generation: None,
+        },
+    )?;
     if let Some(previous) = expectation.previous_generation {
         require(
             generation != previous,
@@ -177,9 +194,11 @@ fn require_validation(
 ) -> Result<(), Box<dyn Error>> {
     require_released(
         report,
-        Status::Ready,
-        phase.label(),
-        Some(expected_generation),
+        &ReleaseExpectation {
+            label: Label::new(phase.label()),
+            status: Status::Ready,
+            expected_generation: Some(expected_generation),
+        },
     )?;
     require(
         report.prompts == 0,
@@ -212,7 +231,7 @@ fn login_expiry_refresh_restart_and_reauthentication_workflow() -> Result<(), Bo
     let server = RecordingServer::start(scripted_responses())?;
     let origin = server.origin();
 
-    let login = run_phase(root, &origin, Phase::Login)?;
+    let login = run_phase(root, Origin::new(&origin), Phase::Login)?;
     let login_generation = require_replacement(
         root,
         &login,
@@ -223,7 +242,7 @@ fn login_expiry_refresh_restart_and_reauthentication_workflow() -> Result<(), Bo
             refresh_secret: "ghr_login_refresh",
         },
     )?;
-    let refresh = run_phase(root, &origin, Phase::Refresh)?;
+    let refresh = run_phase(root, Origin::new(&origin), Phase::Refresh)?;
     let refresh_generation = require_replacement(
         root,
         &refresh,
@@ -234,11 +253,11 @@ fn login_expiry_refresh_restart_and_reauthentication_workflow() -> Result<(), Bo
             refresh_secret: "ghr_refresh_refresh",
         },
     )?;
-    let restart = run_phase(root, &origin, Phase::Restart)?;
+    let restart = run_phase(root, Origin::new(&origin), Phase::Restart)?;
     require_validation(&restart, Phase::Restart, &refresh_generation)?;
-    let rejected = run_phase(root, &origin, Phase::RejectedRefresh)?;
+    let rejected = run_phase(root, Origin::new(&origin), Phase::RejectedRefresh)?;
     require_rejection(&rejected)?;
-    let reauthentication = run_phase(root, &origin, Phase::Reauthentication)?;
+    let reauthentication = run_phase(root, Origin::new(&origin), Phase::Reauthentication)?;
     let reauth_generation = require_replacement(
         root,
         &reauthentication,
@@ -249,7 +268,7 @@ fn login_expiry_refresh_restart_and_reauthentication_workflow() -> Result<(), Bo
             refresh_secret: "ghr_reauth_refresh",
         },
     )?;
-    let validation = run_phase(root, &origin, Phase::FinalValidation)?;
+    let validation = run_phase(root, Origin::new(&origin), Phase::FinalValidation)?;
     require_validation(&validation, Phase::FinalValidation, &reauth_generation)?;
 
     let requests = server.requests();

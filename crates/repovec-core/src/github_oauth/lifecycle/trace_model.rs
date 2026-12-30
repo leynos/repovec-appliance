@@ -249,6 +249,8 @@ proptest! {
     }
 }
 
+#[path = "trace_model_checks.rs"]
+mod checks;
 #[path = "trace_model_coverage.rs"]
 mod coverage;
 #[path = "trace_model_effects.rs"]

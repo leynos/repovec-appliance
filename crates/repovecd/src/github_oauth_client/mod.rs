@@ -35,6 +35,8 @@ mod observability;
 mod response;
 mod support;
 mod token;
+mod token_errors;
+mod token_outcomes;
 mod transport;
 
 pub use endpoints::DeviceFlowEndpoints;
@@ -44,7 +46,8 @@ use exchange::upstream_client;
 use observability::{info_http_request, info_token_poll, info_token_poll_outcome};
 pub use response::RefreshResponse;
 use support::{decode, join_scopes, read_body, scope_count};
-use token::{GitHubTokenResponse, device_poll_outcome};
+use token::GitHubTokenResponse;
+use token_outcomes::device_poll_outcome;
 use transport::{OAuthHttpClient, TransportConfig};
 
 /// OAuth grant identifier sent when polling a device authorization.

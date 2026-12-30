@@ -33,6 +33,7 @@ use super::{
     Op,
     ReportTarget,
     Store,
+    checks::{restart, retire},
 };
 
 /// Inputs that describe the observation offered to the lifecycle kernel.
@@ -365,38 +366,4 @@ impl Model {
     /// Returns the coverage labels recorded so far.
     #[cfg(test)]
     pub(super) fn coverage(&self) -> &BTreeSet<&'static str> { &self.coverage }
-}
-
-/// Maps a store to the retirement state for its current generation.
-fn retire(store: &Store) -> Store {
-    store
-        .generation()
-        .map_or(Store::Empty, Store::NeedsDeviceFlow)
-}
-
-/// Maps a restart onto the durable record's recovery relation.
-///
-/// The witness is process-scoped, so a restarted `Ready` record loses it; an
-/// interrupted refresh still retires its generation.
-fn restart(store: Store) -> Store {
-    match store {
-        Store::Refreshing(generation) => Store::NeedsDeviceFlow(generation),
-        other => other,
-    }
-}
-
-/// Returns the current pair identity implied by the stored metadata, when a
-/// credential is recorded.
-pub(super) fn current_pair(store: &Store) -> Option<GrantPair> {
-    match store {
-        Store::Ready { metadata } => Some(GrantPair {
-            access: metadata.generation.to_u128(),
-            refresh: metadata.has_refresh.then(|| metadata.generation.to_u128()),
-        }),
-        Store::Refreshing(generation) | Store::NeedsDeviceFlow(generation) => Some(GrantPair {
-            access: generation.to_u128(),
-            refresh: Some(generation.to_u128()),
-        }),
-        Store::Empty => None,
-    }
 }

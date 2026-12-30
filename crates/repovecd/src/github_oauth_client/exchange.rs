@@ -31,9 +31,8 @@ use repovec_core::github_oauth::{
 use super::{
     OAuthClientError,
     RefreshResponse,
-    token::{
-        GitHubErrorResponse,
-        GitHubTokenResponse,
+    token::{GitHubErrorResponse, GitHubTokenResponse},
+    token_outcomes::{
         is_classifiable_refresh_status,
         refresh_outcome_from_error,
         refresh_outcome_from_success,
@@ -130,26 +129,18 @@ fn map_device_error(
     match error {
         RequestTokenError::Request(source) => source,
         RequestTokenError::ServerResponse(_) => status_error(transport, "device-code"),
-        RequestTokenError::Parse(source, _body) => match transport.last_status() {
-            Some(status) if !status.is_success() => OAuthClientError::UnexpectedStatus {
-                endpoint: "device-code",
-                status,
-            },
-            _ => OAuthClientError::DecodeResponse {
+        RequestTokenError::Parse(source, _body) => map_parse_error(
+            transport,
+            ParsePosition {
                 endpoint: "device-code",
                 line: source.inner().line(),
                 column: source.inner().column(),
             },
-        },
-        RequestTokenError::Other(_) => match transport.last_status() {
-            Some(status) if !status.is_success() => OAuthClientError::UnexpectedStatus {
-                endpoint: "device-code",
-                status,
-            },
-            _ => OAuthClientError::UnacceptableResponse {
-                endpoint: "device-code",
-            },
-        },
+            |status| !status.is_success(),
+        ),
+        RequestTokenError::Other(_) => {
+            map_other_error(transport, "device-code", |status| !status.is_success())
+        }
     }
 }
 
@@ -161,28 +152,62 @@ fn map_refresh_request_error(
     match error {
         RequestTokenError::Request(source) => source,
         RequestTokenError::ServerResponse(_) => status_error(transport, "token"),
-        RequestTokenError::Parse(source, _body) => match transport.last_status() {
-            Some(status) if !is_classifiable_refresh_status(status) => {
-                OAuthClientError::UnexpectedStatus {
-                    endpoint: "token",
-                    status,
-                }
-            }
-            _ => OAuthClientError::DecodeResponse {
+        RequestTokenError::Parse(source, _body) => map_parse_error(
+            transport,
+            ParsePosition {
                 endpoint: "token",
                 line: source.inner().line(),
                 column: source.inner().column(),
             },
+            |status| !is_classifiable_refresh_status(status),
+        ),
+        RequestTokenError::Other(_) => map_other_error(transport, "token", |status| {
+            !is_classifiable_refresh_status(status)
+        }),
+    }
+}
+
+/// Parsed-body position and endpoint for a decode failure.
+#[derive(Clone, Copy)]
+struct ParsePosition {
+    /// OAuth endpoint name used in diagnostics.
+    endpoint: &'static str,
+    /// Decoder-reported line.
+    line: usize,
+    /// Decoder-reported column.
+    column: usize,
+}
+
+/// Maps a parse failure according to whether the last status is classifiable.
+fn map_parse_error(
+    transport: &OAuthHttpClient<'_>,
+    position: ParsePosition,
+    is_unexpected_status: impl Fn(StatusCode) -> bool,
+) -> OAuthClientError {
+    match transport.last_status() {
+        Some(status) if is_unexpected_status(status) => OAuthClientError::UnexpectedStatus {
+            endpoint: position.endpoint,
+            status,
         },
-        RequestTokenError::Other(_) => match transport.last_status() {
-            Some(status) if !is_classifiable_refresh_status(status) => {
-                OAuthClientError::UnexpectedStatus {
-                    endpoint: "token",
-                    status,
-                }
-            }
-            _ => OAuthClientError::UnacceptableResponse { endpoint: "token" },
+        _ => OAuthClientError::DecodeResponse {
+            endpoint: position.endpoint,
+            line: position.line,
+            column: position.column,
         },
+    }
+}
+
+/// Maps an unclassified error according to whether the last status is unexpected.
+fn map_other_error(
+    transport: &OAuthHttpClient<'_>,
+    endpoint: &'static str,
+    is_unexpected_status: impl Fn(StatusCode) -> bool,
+) -> OAuthClientError {
+    match transport.last_status() {
+        Some(status) if is_unexpected_status(status) => {
+            OAuthClientError::UnexpectedStatus { endpoint, status }
+        }
+        _ => OAuthClientError::UnacceptableResponse { endpoint },
     }
 }
 

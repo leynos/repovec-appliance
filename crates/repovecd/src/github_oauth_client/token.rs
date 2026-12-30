@@ -16,7 +16,6 @@ use oauth2::{
 };
 use repovec_core::github_oauth::{
     AccessToken,
-    DeviceFlowErrorCode,
     IssuedCredential,
     lifecycle::{CredentialLifetime, RefreshToken},
 };
@@ -30,92 +29,7 @@ use super::OAuthClientError;
 /// beyond that range is a typed protocol error rather than a wrapped instant.
 const MAX_LIFETIME_SECONDS: u64 = i64::MAX.unsigned_abs();
 
-/// Classified GitHub OAuth error code without the raw server text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GitHubOAuthError {
-    /// The operator has not approved the device flow yet.
-    AuthorizationPending,
-    /// The server asked the client to poll less frequently.
-    SlowDown,
-    /// The operator denied the authorization request.
-    AccessDenied,
-    /// The device code expired before approval.
-    ExpiredToken,
-    /// GitHub's name for an invalid, expired, or rotated refresh credential.
-    BadRefreshToken,
-    /// RFC 6749 name for a rejected refresh credential.
-    InvalidGrant,
-    /// Any other code, retained only as an unsupported category.
-    Unsupported,
-}
-
-impl GitHubOAuthError {
-    /// Classifies a raw OAuth error code without retaining its text.
-    /// For example, `bad_refresh_token` is terminal for a refresh exchange.
-    pub(super) fn classify(raw: &str) -> Self {
-        match raw {
-            "authorization_pending" => Self::AuthorizationPending,
-            "slow_down" => Self::SlowDown,
-            "access_denied" => Self::AccessDenied,
-            "expired_token" => Self::ExpiredToken,
-            "bad_refresh_token" => Self::BadRefreshToken,
-            "invalid_grant" => Self::InvalidGrant,
-            _ => Self::Unsupported,
-        }
-    }
-
-    /// Reports whether this code terminates a refresh exchange.
-    /// For example, both `bad_refresh_token` and `invalid_grant` do.
-    pub(super) const fn is_terminal_refresh(self) -> bool {
-        matches!(self, Self::BadRefreshToken | Self::InvalidGrant)
-    }
-
-    /// Returns the device-flow category for the poll decision.
-    /// For example, `slow_down` maps to the slowdown category.
-    pub(super) const fn device_flow_code(self) -> DeviceFlowErrorCode {
-        match self {
-            Self::AuthorizationPending => DeviceFlowErrorCode::AuthorizationPending,
-            Self::SlowDown => DeviceFlowErrorCode::SlowDown,
-            Self::AccessDenied => DeviceFlowErrorCode::AccessDenied,
-            Self::ExpiredToken => DeviceFlowErrorCode::ExpiredToken,
-            Self::BadRefreshToken | Self::InvalidGrant | Self::Unsupported => {
-                DeviceFlowErrorCode::Unsupported
-            }
-        }
-    }
-
-    /// Returns the stable wire name used when re-serializing the value.
-    const fn wire_name(self) -> &'static str {
-        match self {
-            Self::AuthorizationPending => "authorization_pending",
-            Self::SlowDown => "slow_down",
-            Self::AccessDenied => "access_denied",
-            Self::ExpiredToken => "expired_token",
-            Self::BadRefreshToken => "bad_refresh_token",
-            Self::InvalidGrant => "invalid_grant",
-            Self::Unsupported => "unsupported",
-        }
-    }
-}
-
-impl Serialize for GitHubOAuthError {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.wire_name())
-    }
-}
-
-impl<'de> Deserialize<'de> for GitHubOAuthError {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Ok(Self::classify(&raw))
-    }
-}
+pub(super) use super::token_errors::GitHubOAuthError;
 
 /// GitHub `token_type` value, compared case-insensitively.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -361,114 +275,6 @@ impl std::fmt::Display for GitHubErrorResponse {
 }
 
 impl oauth2::ErrorResponse for GitHubErrorResponse {}
-
-/// Classifies a single device-token poll response into a polling outcome.
-///
-/// The upstream polling loop is bypassed for single polls, so this helper
-/// applies the same status-independent error classification the adapter has
-/// always used: an error code decides the outcome, otherwise success must
-/// produce a valid credential.
-pub(super) fn device_poll_outcome(
-    response: GitHubTokenResponse,
-    is_success: bool,
-) -> Result<repovec_core::github_oauth::TokenPollOutcome, OAuthClientError> {
-    if response.is_conflicting() {
-        return Err(OAuthClientError::ConflictingTokenResponse);
-    }
-    if let Some(error) = response.error() {
-        return repovec_core::github_oauth::classify_device_flow_error(error.device_flow_code())
-            .ok_or(OAuthClientError::UnsupportedOAuthError);
-    }
-    if is_success {
-        return response
-            .into_issued()
-            .map(repovec_core::github_oauth::TokenPollOutcome::Authorized);
-    }
-    Err(OAuthClientError::ReadTokenErrorWithoutErrorField)
-}
-
-/// Reports whether a refresh response status can carry a terminal outcome.
-pub(super) fn is_classifiable_refresh_status(status: oauth2::reqwest::StatusCode) -> bool {
-    status.is_success()
-        || status == oauth2::reqwest::StatusCode::BAD_REQUEST
-        || status == oauth2::reqwest::StatusCode::UNAUTHORIZED
-}
-
-/// Maps a classified refresh error code to its outcome.
-const fn refresh_error_outcome(
-    code: GitHubOAuthError,
-) -> Result<super::RefreshResponse, OAuthClientError> {
-    if code.is_terminal_refresh() {
-        Ok(super::RefreshResponse::Rejected)
-    } else {
-        Err(OAuthClientError::UnsupportedOAuthError)
-    }
-}
-
-/// Validates that an expiring replacement carries a new refresh token.
-pub(super) fn validate_refresh_replacement(
-    issued: IssuedCredential,
-) -> Result<super::RefreshResponse, OAuthClientError> {
-    let has_refresh = issued
-        .refresh_token
-        .as_ref()
-        .is_some_and(|token| !token.secret().is_empty());
-    // GitHub's rotation contract invalidates the previous refresh token once a
-    // refresh succeeds; an expiring replacement without a new refresh token can
-    // never be refreshed again.
-    if issued.lifetime.access.is_some() && !has_refresh {
-        return Err(OAuthClientError::ExpiringRefreshWithoutToken);
-    }
-    Ok(super::RefreshResponse::Refreshed(issued))
-}
-
-/// Interprets a refresh response that upstream `oauth2` accepted as `200 OK`.
-///
-/// GitHub reports an invalid refresh credential as `200` with an `error`
-/// member; a body carrying both a token and an error is contradictory and is
-/// rejected rather than guessed at.
-pub(super) fn refresh_outcome_from_success(
-    response: GitHubTokenResponse,
-    status: oauth2::reqwest::StatusCode,
-) -> Result<super::RefreshResponse, OAuthClientError> {
-    if !is_classifiable_refresh_status(status) {
-        return Err(OAuthClientError::UnexpectedStatus {
-            endpoint: "token",
-            status,
-        });
-    }
-    if response.is_conflicting() {
-        return Err(OAuthClientError::ConflictingTokenResponse);
-    }
-    if let Some(error) = response.error() {
-        return refresh_error_outcome(error);
-    }
-    if status.is_success() {
-        return validate_refresh_replacement(response.into_issued()?);
-    }
-    Err(OAuthClientError::ReadTokenErrorWithoutErrorField)
-}
-
-/// Interprets a non-`200` refresh response decoded by upstream `oauth2`.
-///
-/// Only `400` and `401` can carry a terminal rejection. Every other status,
-/// including `403`, `429`, and `5xx`, stays uncertain so the lifecycle never
-/// retires a pair whose rotation outcome is unknown.
-pub(super) fn refresh_outcome_from_error(
-    error: &GitHubErrorResponse,
-    status: oauth2::reqwest::StatusCode,
-) -> Result<super::RefreshResponse, OAuthClientError> {
-    if !is_classifiable_refresh_status(status) {
-        return Err(OAuthClientError::UnexpectedStatus {
-            endpoint: "token",
-            status,
-        });
-    }
-    let Some(code) = error.code() else {
-        return Err(OAuthClientError::ReadTokenErrorWithoutErrorField);
-    };
-    refresh_error_outcome(code)
-}
 
 #[cfg(test)]
 mod tests {

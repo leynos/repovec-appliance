@@ -133,7 +133,10 @@ impl CredentialEncryptor for StallEncryptor {
 }
 
 #[fixture]
-fn base_fixture() -> Result<StoreFixture, FixtureError> { open_store() }
+fn base_fixture() -> Result<StoreFixture, FixtureError> {
+    // Arrangement is fallible, so the test body receives the error.
+    open_store()
+}
 
 #[rstest]
 #[case::stalled_load(true)]

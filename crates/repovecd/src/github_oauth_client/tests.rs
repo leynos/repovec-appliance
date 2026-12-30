@@ -12,9 +12,8 @@ use super::{
     OAuthClientError,
     RefreshResponse,
     join_scopes,
-    token::{
-        GitHubErrorResponse,
-        GitHubTokenResponse,
+    token::{GitHubErrorResponse, GitHubTokenResponse},
+    token_outcomes::{
         device_poll_outcome,
         refresh_outcome_from_error,
         refresh_outcome_from_success,

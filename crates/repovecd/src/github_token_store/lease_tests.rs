@@ -155,6 +155,7 @@ fn is_unsupported_systemd_creds_host(error: &SystemdCredsError<std::io::Error>) 
                 "failed to create new key",
                 "no such file or directory",
                 "not supported",
+                "failed to determine local credential host secret",
             ]
             .iter()
             .any(|marker| diagnostic.contains(marker))

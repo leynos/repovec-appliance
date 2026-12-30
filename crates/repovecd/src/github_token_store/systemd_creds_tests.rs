@@ -17,6 +17,7 @@ use std::{
 use camino::{Utf8Path, Utf8PathBuf};
 #[cfg(target_os = "linux")]
 use cap_std::{ambient_authority, fs_utf8::Dir};
+#[cfg(target_os = "linux")]
 use repovec_core::github_oauth::lifecycle::{CredentialGeneration, CredentialStatus};
 
 #[cfg(target_os = "linux")]

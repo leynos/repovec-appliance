@@ -1609,9 +1609,9 @@ inconsistent toolchain.
 for this lifecycle. It never reaches GitHub. `--scenario workflow` drives the
 real lifecycle operation, OAuth and identity HTTP adapters, and encrypted store
 in one process against a scripted loopback server through login, expiry,
-refresh, restart, interactive reauthentication, and final validation; rebuilding
-the adapters and witnesses models each restart.
-The separate process-level integration test
+refresh, restart, interactive reauthentication, and final validation;
+rebuilding the adapters and witnesses models each restart. The separate
+process-level integration test
 `crates/repovecd/tests/github_token_lifecycle_workflow.rs` spawns
 `repovecd-token-lifecycle-probe`
 (`crates/repovecd/src/bin/token_lifecycle_probe.rs`, built with the
@@ -1626,11 +1626,11 @@ production system-scope `systemd-creds` encryptor and succeeds only on a host
 with usable system-scope key material. The token-store tests exercise the real
 `systemd-creds` boundary directly: one accepts only explicit unsupported-host
 diagnostics when the host scope lacks key material, and another binds a private
-credential-secret directory over `/var/lib/systemd` in a rootless user-and-mount
-namespace so the same system-scope encrypt/decrypt round trip runs on a Linux
-host without privileged configuration. The example is a diagnostics
-demonstration, not a supported administration command, so do not build
-operational tooling on it.
+credential-secret directory over `/var/lib/systemd` in a rootless
+user-and-mount namespace so the same system-scope encrypt/decrypt round trip
+runs on a Linux host without privileged configuration. The example is a
+diagnostics demonstration, not a supported administration command, so do not
+build operational tooling on it.
 
 The example needs the development build standard (see "Development build
 standard") and the pinned toolchain from `rust-toolchain.toml`; the store it

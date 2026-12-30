@@ -525,15 +525,14 @@ evidence must distinguish the two.
   OAuth/identity HTTP adapters, and the encrypted store against a scripted
   loopback server for login, expiry, refresh, restart, rejected-refresh
   retirement, interactive reauthentication, and final validation
-  (`cargo test -p repovecd --all-features --test
-  github_token_lifecycle_workflow`); the `token-lifecycle-test --scenario
-  workflow` demonstration covers the same sequence in-process. Real
-  `systemd-creds` evidence now includes a successful system-scope round trip
-  through the production encryptor using a rootless namespace over a private
-  credential-secret directory, while the direct host-scope test accepts only
-  explicit unsupported-host diagnostics. All changed Rust modules now carry at
-  least three module-documentation lines, and runtime documentation examples
-  take the store timeout.
+  (`cargo test -p repovecd --all-features --test github_token_lifecycle_workflow`);
+  the `token-lifecycle-test --scenario workflow` demonstration covers the same
+  sequence in-process. Real `systemd-creds` evidence now includes a successful
+  system-scope round trip through the production encryptor using a rootless
+  namespace over a private credential-secret directory, while the direct
+  host-scope test accepts only explicit unsupported-host diagnostics. All
+  changed Rust modules now carry at least three module-documentation lines, and
+  runtime documentation examples take the store timeout.
 
 ## Outcomes & retrospective
 
@@ -613,19 +612,18 @@ evidence must distinguish the two.
 - `cargo test -p repovecd --lib github_token_lifecycle` passes 77 tests,
   including post-commit freshness, cancellation boundaries, storage budget
   propagation, and retirement-event ordering.
-- `cargo test -p repovecd --all-features --test
-  github_token_lifecycle_workflow` passes the process-level local-server
-  workflow, including interactive reauthentication and post-reauthentication
-  validation.
+- `cargo test -p repovecd --all-features --test github_token_lifecycle_workflow`
+  passes the process-level local-server workflow, including interactive
+  reauthentication and post-reauthentication validation.
 - The real `systemd-creds` boundary tests pass: the host-scope test accepts only
   explicit unsupported-host diagnostics on this non-root host, and the
   system-scope round-trip test succeeds through the production encryptor by
   binding a private credential-secret directory over `/var/lib/systemd` in a
   rootless user-and-mount namespace.
-- `cargo test -p repovecd --all-features --lib
-  github_token_store::systemd_creds_tests` passes both real `systemd-creds`
-  tests, and `cargo run -p repovecd --example token-lifecycle-test -- --scenario
-  workflow` completes the in-process demonstration.
+- `cargo test -p repovecd --all-features --lib github_token_store::systemd_creds_tests`
+  passes both real `systemd-creds` tests, and
+  `cargo run -p repovecd --example token-lifecycle-test -- --scenario workflow`
+  completes the in-process demonstration.
 
 Planning-only note (superseded): no feature or proof had been implemented at
 approval time, no implementation gate had been claimed, and the roadmap task is

@@ -131,6 +131,11 @@ impl CredentialHttp for CountingHttp {
     }
 }
 
+/// Builds the error for a device-flow call that a budget case must not reach.
+fn unused_device_call(operation: &str) -> io::Error {
+    io::Error::other(format!("device flow must not {operation} in a budget case"))
+}
+
 /// A device-flow boundary that must not be reached before a grant.
 struct UnusedDeviceApi;
 
@@ -143,9 +148,7 @@ impl DeviceFlowApi for UnusedDeviceApi {
         _scopes: &[String],
         _timeout: Duration,
     ) -> Result<DeviceAuthorization, Self::Error> {
-        Err(io::Error::other(
-            "device flow must not start in a budget case",
-        ))
+        Err(unused_device_call("start"))
     }
 
     fn poll_token(
@@ -154,9 +157,7 @@ impl DeviceFlowApi for UnusedDeviceApi {
         _authorization: &DeviceAuthorization,
         _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
-        Err(io::Error::other(
-            "device flow must not poll in a budget case",
-        ))
+        Err(unused_device_call("poll"))
     }
 }
 
@@ -221,56 +222,54 @@ fn source(now: Instant, http: CountingHttp, witnesses: WitnessRegistry) -> TestS
     )
 }
 
+/// Runs the production source against `target` and asserts the bounded
+/// failure category without any validation or refresh request.
+fn assert_rejected_without_http(
+    target: &camino::Utf8Path,
+    http: &CountingHttp,
+    expected: LifecycleCategory,
+    context: &str,
+) {
+    let Err(failure) = source(Instant::now(), http.clone(), WitnessRegistry::new())
+        .run_credential_lifecycle(target)
+    else {
+        panic!("{context}: the source returned a credential");
+    };
+
+    assert_eq!(category(&failure), expected, "{context}, got {failure:?}");
+    assert_eq!(
+        http.validations.load(Ordering::SeqCst) + http.refreshes.load(Ordering::SeqCst),
+        0,
+        "no HTTP request may start before a rejected storage precondition"
+    );
+}
+
 #[test]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "assertions are the failure report for a test that propagates fixture setup errors"
-)]
 fn a_missing_store_reports_storage_without_validation() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, root) = temp_root()?;
     let http = CountingHttp::default();
 
-    let failure = source(Instant::now(), http.clone(), WitnessRegistry::new())
-        .run_credential_lifecycle(&root.join("missing"))
-        .expect_err("opening a missing store root must fail before any lifecycle step");
-
-    assert_eq!(
-        category(&failure),
+    assert_rejected_without_http(
+        &root.join("missing"),
+        &http,
         LifecycleCategory::Storage,
-        "the bounded store open must report storage, got {failure:?}"
-    );
-    assert_eq!(
-        http.validations.load(Ordering::SeqCst) + http.refreshes.load(Ordering::SeqCst),
-        0,
-        "no HTTP request may start when the store cannot be opened"
+        "opening a missing store root must fail before any lifecycle step",
     );
     Ok(())
 }
 
 #[test]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "assertions are the failure report for a test that propagates fixture setup errors"
-)]
 fn a_busy_lease_rejects_before_validation() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, root) = temp_root()?;
     let store = EncryptedGitHubTokenStore::open(&root, ReversibleEncryptor)?;
     let held = store.acquire_lease()?;
     let http = CountingHttp::default();
 
-    let failure = source(Instant::now(), http.clone(), WitnessRegistry::new())
-        .run_credential_lifecycle(&root)
-        .expect_err("a held lease must stop the production source before loading");
-
-    assert_eq!(
-        category(&failure),
+    assert_rejected_without_http(
+        &root,
+        &http,
         LifecycleCategory::Busy,
-        "a held lease must report busy, got {failure:?}"
-    );
-    assert_eq!(
-        http.validations.load(Ordering::SeqCst) + http.refreshes.load(Ordering::SeqCst),
-        0,
-        "no HTTP request may start while the lease is held"
+        "a held lease must stop the production source before loading",
     );
     drop(held);
     Ok(())

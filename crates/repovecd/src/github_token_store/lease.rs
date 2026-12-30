@@ -9,9 +9,15 @@
 //!
 //! Acquisition never waits: an operation that finds the lease held returns a
 //! typed busy result so the caller can retry after the active operation
-//! finishes. There is no queue, lease expiry, or stealing.
+//! finishes. There is no queue, lease expiry, or stealing. A lease permits only
+//! one storage operation at a time: a second call while a worker is still in
+//! flight returns [`TokenStoreError::InFlight`], so a timed-out caller cannot
+//! start a later write that an earlier worker might then overwrite.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt;
@@ -20,12 +26,14 @@ use repovec_core::github_oauth::lifecycle::{CredentialStatus, ReadyCredential};
 use thiserror::Error;
 
 use super::{
+    ClaimedGuard,
     CredentialEncryptor,
     EncryptedGitHubTokenStore,
-    LeaseGuard,
     LoadedRecord,
+    StorageGuard,
     StoredRecord,
     TokenStoreError,
+    bounded_io::OperationClaim,
 };
 use crate::{
     github_device_flow::TokenStore,
@@ -93,6 +101,8 @@ pub struct CredentialLease<'a, E> {
     store: &'a EncryptedGitHubTokenStore<E>,
     /// Open lock file; dropping it releases the advisory lock.
     lock: File,
+    /// Whether a storage worker is still running through this lease.
+    in_flight: Arc<AtomicBool>,
 }
 
 impl<E> std::fmt::Debug for CredentialLease<'_, E> {
@@ -118,13 +128,22 @@ where
             .open_with(LOCK_FILE, &options)
             .map_err(LeaseError::Open)?;
         take_exclusive_lock(&lock)?;
-        Ok(Self { store, lock })
+        Ok(Self {
+            store,
+            lock,
+            in_flight: Arc::new(AtomicBool::new(false)),
+        })
     }
 
-    /// Duplicates the locked descriptor so a storage worker keeps the lease
-    /// held until its operation finishes, even after the caller returns.
-    fn worker_guard(&self) -> Result<LeaseGuard, TokenStoreError<E::Error>> {
-        LeaseGuard::duplicate(&self.lock).map_err(TokenStoreError::Read)
+    /// Takes the lease's in-flight slot and duplicates its locked descriptor
+    /// so a storage worker keeps the lease held until its operation finishes,
+    /// even after the caller returns.
+    fn worker_guard(&self) -> Result<ClaimedGuard, TokenStoreError<E::Error>> {
+        let claim = OperationClaim::try_acquire(Arc::clone(&self.in_flight))
+            .ok_or(TokenStoreError::InFlight)?;
+        let slot = claim.slot();
+        let guard = StorageGuard::duplicate(&self.lock, slot).map_err(TokenStoreError::Read)?;
+        Ok(guard.claim(claim))
     }
 
     /// Loads the durable record while the lease is held within `timeout`.

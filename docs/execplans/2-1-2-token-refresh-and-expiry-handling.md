@@ -260,6 +260,35 @@ come from the source and the verifier.
       only explicit unsupported-host diagnostics when host key material is
       unavailable.
 
+- [x] 2026-12-30 (review round 8): Addressed the round-7 assessment findings.
+      Storage workers now share a per-lease in-flight claim
+      (`TokenStoreError::InFlight`) and a phase-controlled lease duplicate
+      (`OperationControl`, `StorageGuard`, `ClaimedGuard`): a timeout before
+      the atomic rename aborts the worker, closes the duplicate, and releases
+      the advisory lock, while a timeout during the rename syscall retains the
+      duplicate so no write can be in flight after release. The duplicate is
+      released as soon as rename returns, before the independent directory
+      sync; `write_atomically_checked` cleans up the unpublished temporary file
+      and refuses to rename after an abort. The stalled-load/commit test now
+      proves same-lease reuse returns `InFlight`, that a competing acquisition
+      succeeds after the original lease is dropped, and that an aborted commit
+      does not publish its replacement record. The namespace probe reports
+      `NamespaceProbe::Usable` or an explicit `Unsupported` diagnostic with a
+      narrowed capability marker list and fails the test on unexpected errors.
+      The Verus trace model separates validation acceptance
+      (`Action::AcceptValidation`: only an `Accepted` result records a witness;
+      a passive `Validate` request records none), binds replacement publication
+      to the most recent observed grant (`granted_current`), and models a
+      post-commit refusal (`Obs::post_commit_refused`) that leaves a durable
+      `Ready` record without output or witness; `make verus` reports
+      `50 verified, 0 errors`. The Rust trace model mirrors the validation
+      acceptance, current-grant, and post-commit refusal cases, with deterministic
+      coverage labels and regenerated histories. The lease contract deviates
+      only for an uninterruptible rename syscall: the lock cannot be released
+      while that kernel call is in flight without allowing an overlapping write
+      after release; every pre-rename stall, including encryption, temporary
+      write, and temporary sync, releases the lock at the deadline.
+
 ## Surprises & discoveries
 
 The baseline token type carries only bearer text and scopes. The wire adapter
@@ -533,6 +562,42 @@ evidence must distinguish the two.
   host-scope test accepts only explicit unsupported-host diagnostics. All
   changed Rust modules now carry at least three module-documentation lines, and
   runtime documentation examples take the store timeout.
+- 2026-12-30 (review round 8): Chose a per-lease in-flight claim and
+  phase-controlled duplicate over releasing the advisory lock unconditionally
+  at the deadline. Unconditional release would let a later write start while an
+  earlier worker was still inside an uninterruptible filesystem call, so the
+  earlier write could overwrite the later one. Preparatory work (encode,
+  encrypt, temporary write, temporary flush and sync) stays outside the lock's
+  mutation phase so a stalled transform releases the lease at its deadline;
+  only the atomic rename retains it, and `finish_mutation` releases it before
+  the directory sync. This preserves exclusion while narrowing the unbounded
+  hold to the single rename syscall, which filesystem APIs cannot cancel. This
+  narrower contract is recorded in the decision log and submitted for
+  assessment approval. The proof model was strengthened rather than weakened:
+  validation requests record no witness until an `Accepted` result is observed,
+  replacement pairs must match the most recent grant, and a post-commit refusal
+  transition preserves the durable `Ready` record with no witness or output.
+  The existing `post_commit_refusal_leaves_ready_without_output` lemma is
+  described as a corollary of the transition relation, not independent
+  persistence evidence.
+
+- 2026-12-30 (review round 8, proposed narrower lease contract):
+  `A-BOUNDED` says every lease hold is bounded by the operation budget. The
+  implementation now aborts any storage worker that times out while reading,
+  decrypting, encoding, encrypting, writing its temporary file, syncing that
+  temporary file, inspecting metadata, or renaming a corrupt backup, and it
+  closes the duplicated lease descriptor so the advisory lock is released at
+  the deadline. The only exception is a worker already inside the single atomic
+  `rename(2)` syscall that publishes the credential: that syscall cannot be
+  cancelled through Rust or `cap_std` APIs. Releasing the lock while it is in
+  flight would allow a later writer to commit first and the older rename to
+  overwrite it, violating the plan's "no write may be in flight after the lease
+  is released" rule. The duplicate is therefore retained across `rename(2)` and
+  closed immediately when the syscall returns, before the independent directory
+  sync. This is a proposed narrowing of the approved lease-bound contract, not
+  a claim that an uninterruptible kernel rename can be aborted; approval is
+  requested through the round-8 assessment. The alternative of abandoning
+  exclusion was rejected.
 
 ## Outcomes & retrospective
 
@@ -1083,7 +1148,11 @@ limit is the smaller of its fixed limit and the remaining budget; a step that
 cannot start within the remaining budget returns budget-exceeded without
 starting. The longest possible lease hold is therefore 17 minutes (120 seconds
 plus at most 15 minutes of device authorization), plus at most one 2-second
-reap allowance for a subprocess killed at the deadline.
+reap allowance for a subprocess killed at the deadline. A storage worker that
+times out before its credential rename closes its duplicated lease descriptor
+and aborts; during the single uninterruptible `rename(2)` syscall the duplicate
+is retained to preserve exclusion and released immediately after the syscall
+returns, before the directory sync.
 
 HTTP requests reuse the adapters' existing 10-second connect and 30-second
 request timeouts, with redirects disabled. The request timeout includes the

@@ -232,3 +232,47 @@ fn atomic_writes_use_unique_temporary_files_under_concurrency() {
         "the final file must contain one complete ciphertext: {text}"
     );
 }
+
+/// Phase that always declines the mutation, simulating a deadline abort.
+struct DeclinedPhase;
+
+impl super::atomic_write::WritePhase for DeclinedPhase {
+    fn begin_write(&mut self) -> bool { false }
+
+    fn finish_mutation(&mut self) {}
+}
+
+#[test]
+fn an_aborted_atomic_write_leaves_no_temporary_or_credential_file() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let root_path = camino::Utf8PathBuf::from_path_buf(tempdir.path().to_path_buf())
+        .expect("temporary path should be UTF-8");
+    let root =
+        Dir::open_ambient_dir(&root_path, ambient_authority()).expect("temporary root should open");
+    let committed = super::atomic_write::write_atomically_checked(
+        &root,
+        "github-oauth-token.cred",
+        b"prepared-ciphertext",
+        &mut DeclinedPhase,
+    )
+    .expect("an aborted atomic write should not fail");
+    assert!(
+        !committed,
+        "a declined phase must report that nothing was committed"
+    );
+    let mut names: Vec<String> = root
+        .entries()
+        .expect("the temporary directory should be readable")
+        .map(|entry| {
+            entry
+                .expect("directory entry should be readable")
+                .file_name()
+                .expect("entry name should be UTF-8")
+        })
+        .collect();
+    names.sort();
+    assert!(
+        names.is_empty(),
+        "an aborted atomic write must remove its temporary file, found {names:?}"
+    );
+}

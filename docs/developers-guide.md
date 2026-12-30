@@ -1564,10 +1564,13 @@ The proof inventory is:
   `rejection_preserves_invariant`); applied-token invalidation safety
   (`invalidation_blocks_release`); the output-history contract
   (`step_preserves_invariant`, `step_outputs_safe`, `trace_safety`,
-  `failed_replacement_emits_nothing`, and `publication_is_one_complete_pair`);
-  and checked deadline arithmetic (`checked_deadline_refines_math`,
+  `failed_replacement_emits_nothing`, `publication_is_one_complete_pair`, and
+  `post_commit_refusal_leaves_ready_without_output`); validation witness
+  recording only after acceptance (`step_accept_validation`); current-grant
+  provenance (`granted_current_contains` and `replacement_pair_matches`); and
+  checked deadline arithmetic (`checked_deadline_refines_math`,
   `checked_deadline_rejects_oversized_duration`). `make verus` reports
-  `41 verified, 0 errors`.
+  `50 verified, 0 errors`.
 - The generation invariant tracks both issued (`used`) and `retired` labels.
   A replacement or invalidation requires a non-zero label absent from both
   histories, and invalidation records the previous label as retired as well as
@@ -1581,12 +1584,17 @@ The proof inventory is:
   journald delivery, or monotonic elapsed-time expiry. The model carries only
   wall-clock deadline evidence; an absent access deadline is explicitly "no
   advertised expiry", not a hidden unknown. Production also checks monotonic
-  elapsed time, which can only move a permitted release to recovery. The Rust
-  kernel is compared directly with the independent relation in
+  elapsed time, which can only move a permitted release to recovery. The model
+  records a validation witness only on `AcceptValidation` with an `Accepted`
+  result, requires a replacement pair to match the most recent observed grant,
+  and models a post-commit refusal that leaves a durable `Ready` record without
+  a witness or output. The Rust kernel is compared directly with the
+  independent relation in
   `repovec_core::github_oauth::lifecycle::model_relation_tests`, and the
   separate model over generated histories in `trace_model` applies both bounds,
-  generates histories of length 0 to 128 with failed persistence and restart,
-  and records deterministic coverage of every state and action.
+  generates histories of length 0 to 128 with failed persistence, validation
+  acceptance or rejection, post-commit refusal, and restart, and records
+  deterministic coverage of every state and action.
 
 Run `make install-verus` once, then `make verus`. Both `make install-verus` and
 `make install-z3` use `uv`; the solver environment is recreated with
@@ -1737,7 +1745,11 @@ between device-flow polls; a polling wait runs in 250 ms slices, re-samples the
 remaining budget before each slice, and aborts without finishing the interval
 when cancellation or expiry leaves it unfit. A request already in flight ends
 at its own deadline. The lease's longest hold is therefore the budget plus the
-bounded reap allowance of a killed credential command.
+bounded reap allowance of a killed credential command, except that a worker
+aborted at its deadline retains its duplicated lease descriptor during the
+single uninterruptible `rename(2)` syscall and releases it immediately after
+that syscall returns; every other preparatory storage step releases the
+duplicate at the deadline.
 
 Publication is checked before and after any new pair becomes durably `Ready`:
 the refresh and device paths run `publication_check` (wall clock and monotonic
@@ -1767,7 +1779,17 @@ The encrypted record is versioned, and a successful live validation migrates a
 legacy bare bearer atomically. The writer lease is a stable sibling file taken
 with a non-blocking advisory lock; it is created once and never deleted, and
 the kernel releases it when its holder exits. Every writer — login, refresh,
-recovery, and rejection reports — takes that same lease.
+recovery, and rejection reports — takes that same lease. Each storage operation
+runs on a bounded worker with a duplicated lease descriptor and a lease-wide
+in-flight claim: the claim refuses an overlapping call on the same lease with
+`TokenStoreError::InFlight`, and a timeout while the worker is still preparing
+(reading, decoding, encoding, encrypting, or syncing its temporary file) aborts
+it and closes the duplicate so the advisory lock is released. During the single
+atomic rename syscall the duplicate is retained to prevent an in-flight write
+after release; as soon as rename returns the duplicate is released, before the
+independent directory sync. A timed-out caller whose original lease descriptor
+remains open stays busy for other acquisitions until it drops that lease, and
+the same lease cannot start another operation while the worker claim is held.
 
 Lifecycle events are emitted after the corresponding durable commit:
 `token_loaded`, `token_expired`, `token_rejected`, `refresh_started`,

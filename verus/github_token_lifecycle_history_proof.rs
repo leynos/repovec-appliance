@@ -351,6 +351,17 @@ pub proof fn seq_pair_push_contains_added(values: Seq<Pair>, added: Pair)
     assert(values.push(added)[index].refresh == added.refresh);
 }
 
+/// The current grant is present in the grant history.
+pub proof fn granted_current_contains(granted: Seq<Pair>, pair: Pair)
+    requires granted_current(granted, pair),
+    ensures granted_contains(granted, pair),
+{
+    let index = granted.len() - 1;
+    assert(0 <= index < granted.len());
+    assert(granted[index].access == pair.access);
+    assert(granted[index].refresh == pair.refresh);
+}
+
 /// A record whose status is not Empty implies an empty pair identity only at
 /// the initial world: the empty record has no grant provenance requirement,
 /// while every other record's pair is preserved by transitions.

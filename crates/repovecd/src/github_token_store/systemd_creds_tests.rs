@@ -9,7 +9,7 @@
 #[cfg(target_os = "linux")]
 use std::{
     ffi::{OsStr, OsString},
-    io,
+    io::{self, ErrorKind, Write},
     time::Duration,
 };
 
@@ -32,6 +32,7 @@ use crate::{
         LeaseSession,
         SystemCommandRunner,
         SystemdCredsEncryptor,
+        SystemdCredsError,
         support::{RecordShape, TEST_TIMEOUT, read_root_file, stored},
     },
 };
@@ -115,19 +116,68 @@ impl CommandRunner for NamespacedSystemdCredsRunner {
     }
 }
 
-/// Returns whether this host can bind the private host-secret directory and
+/// Outcome of probing the rootless namespace capability.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum NamespaceProbe {
+    /// The namespace can bind the key directory and run `systemd-creds`.
+    Usable,
+    /// This host lacks the namespace or mount capability, with its diagnostic.
+    Unsupported(String),
+}
+
+/// Probes whether this host can bind the private host-secret directory and
 /// invoke `systemd-creds` at system scope inside a rootless namespace.
 ///
-/// A host that forbids unprivileged user namespaces or lacks the
-/// `/var/lib/systemd` mount point cannot produce the bound key directory; the
-/// test then records that capability outcome by returning early, while the
-/// direct host-key test remains the explicit unsupported-host check.
+/// # Errors
+///
+/// Returns an error for any probe failure that is not an explicit missing
+/// unprivileged-user-namespace or bind-mount capability, so an unexpected
+/// encryption defect fails the test instead of skipping it.
 #[cfg(target_os = "linux")]
-fn namespace_is_usable(key_directory: &Utf8Path) -> bool {
+fn namespace_probe(key_directory: &Utf8Path) -> Result<NamespaceProbe, Box<dyn std::error::Error>> {
     let encryptor = SystemdCredsEncryptor::new(NamespacedSystemdCredsRunner {
         key_directory: key_directory.to_path_buf(),
     });
-    encryptor.encrypt(b"probe", Duration::from_secs(10)).is_ok()
+    match encryptor.encrypt(b"probe", Duration::from_secs(10)) {
+        Ok(_) => Ok(NamespaceProbe::Usable),
+        Err(SystemdCredsError::Run(error)) if error.kind() == ErrorKind::NotFound => {
+            Ok(NamespaceProbe::Unsupported(format!(
+                "the namespace probe could not execute its command: {error}"
+            )))
+        }
+        Err(error) => {
+            let diagnostic = format!("{error:?}");
+            if is_unsupported_namespace_failure(&diagnostic) {
+                Ok(NamespaceProbe::Unsupported(diagnostic))
+            } else {
+                Err(format!("unexpected namespace probe failure: {diagnostic}").into())
+            }
+        }
+    }
+}
+
+/// Classifies only explicit rootless-namespace and bind-mount capability
+/// failures as unsupported-host outcomes for the namespace probe. Missing
+/// commands are classified separately at the probe; unrelated transform errors
+/// are not classified here and therefore fail the probe.
+#[cfg(target_os = "linux")]
+fn is_unsupported_namespace_failure(diagnostic: &str) -> bool {
+    let lowered = diagnostic.to_ascii_lowercase();
+    [
+        "unshare: unshare failed: operation not permitted",
+        "unshare: unshare failed: permission denied",
+        "unshare: operation not permitted",
+        "unshare: permission denied",
+        "unshare: mount: ",
+        "unshare: cannot open /proc",
+        "unshare: failed to execute sh",
+        "mount: permission denied",
+        "mount: operation not permitted",
+        "setting up uid map: permission denied",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
 }
 
 #[cfg(target_os = "linux")]
@@ -205,8 +255,18 @@ fn real_systemd_creds_system_scope_round_trips_in_rootless_namespace() {
         .create_dir("systemd-keys")
         .expect("the namespace key directory should be created");
     let key_directory = root.join("systemd-keys");
-    if !namespace_is_usable(&key_directory) {
-        return;
+    match namespace_probe(&key_directory)
+        .expect("the namespace probe must not hit an unexpected error")
+    {
+        NamespaceProbe::Usable => {}
+        NamespaceProbe::Unsupported(diagnostic) => {
+            writeln!(
+                io::stderr().lock(),
+                "systemd-creds namespace round trip skipped on unsupported host: {diagnostic}"
+            )
+            .expect("the skip diagnostic should be writable");
+            return;
+        }
     }
     let encryptor = SystemdCredsEncryptor::new(NamespacedSystemdCredsRunner {
         key_directory: key_directory.clone(),

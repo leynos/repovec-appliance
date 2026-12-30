@@ -128,6 +128,16 @@ pub open spec fn granted_contains(granted: Seq<Pair>, pair: Pair) -> bool {
         && granted[index].refresh == pair.refresh
 }
 
+/// Returns whether a pair identity is the most recent observed grant.
+///
+/// A replacement may commit or publish only the current grant, not an older
+/// pair from the grant history.
+pub open spec fn granted_current(granted: Seq<Pair>, pair: Pair) -> bool {
+    granted.len() > 0
+        && granted[granted.len() - 1].access == pair.access
+        && granted[granted.len() - 1].refresh == pair.refresh
+}
+
 /// Returns the process witness after recording `generation` as witnessed.
 pub open spec fn record_witness(witness: nat, generation: nat) -> nat {
     if generation == 0 {

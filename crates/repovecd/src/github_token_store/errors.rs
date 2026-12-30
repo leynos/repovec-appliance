@@ -54,6 +54,12 @@ where
     /// The bounded storage operation did not finish within its deadline.
     #[error("the GitHub credential storage operation exceeded its deadline")]
     TimedOut(#[from] StorageTimeout),
+    /// Another storage operation is still in flight through this lease.
+    #[error("another storage operation is in flight through this lease")]
+    InFlight,
+    /// A timed-out worker was aborted before its filesystem mutation began.
+    #[error("the GitHub credential storage operation was aborted at its deadline")]
+    OperationAborted,
 }
 
 /// Errors returned by the `systemd-creds` encryptor.

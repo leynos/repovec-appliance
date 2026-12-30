@@ -248,6 +248,7 @@ impl Model {
             persistence,
             failure_stage,
             storage_advance,
+            post_commit_refused,
         } = plan;
         if !grant {
             self.mark("grant:rejected");
@@ -302,13 +303,25 @@ impl Model {
         };
         self.witness_current = false;
         self.commit_transition(change)?;
-        if post_ok {
+        self.finish_publication(generation, post_commit_refused, post_ok);
+        Ok(())
+    }
+
+    /// Applies the publication outcome after a durable `Ready` commit.
+    fn finish_publication(
+        &mut self,
+        generation: CredentialGeneration,
+        post_commit_refused: bool,
+        post_ok: bool,
+    ) {
+        if post_commit_refused {
+            self.mark("publication:post-commit-refused");
+        } else if post_ok {
             self.witness_current = true;
             self.mark("witness:recorded");
             self.emitted = Emitted::Publication(generation);
         } else {
             self.mark("publication:post-check-failed");
         }
-        Ok(())
     }
 }

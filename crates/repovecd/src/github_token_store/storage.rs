@@ -2,24 +2,34 @@
 //!
 //! The store hands these operations to a worker thread through the bounded
 //! runner. Each request owns a duplicate of the exclusive lease descriptor so
-//! the lock stays held until an in-flight read, write, or backup finishes.
+//! the lock stays held until an in-flight read, write, or backup finishes, or
+//! is released after a timeout that occurs before any mutation begins.
 
 use std::time::Duration;
 
 use cap_std::fs_utf8::Dir;
 
 use super::{
+    ClaimedGuard,
     CredentialEncryptor,
-    LeaseGuard,
     LoadedRecord,
     TOKEN_CREDENTIAL_FILE,
     TokenStoreError,
-    atomic_write::write_atomically,
+    atomic_write::{WritePhase, write_atomically_checked},
     record::{self, MAX_RECORD_BYTES},
 };
 
 /// Overhead allowance added to the plaintext record limit for ciphertext.
 const CIPHERTEXT_OVERHEAD: usize = 1024;
+
+/// Adapts a claimed worker guard to the atomic-write phase boundary.
+struct LeasePhase<'a>(&'a ClaimedGuard);
+
+impl WritePhase for LeasePhase<'_> {
+    fn begin_write(&mut self) -> bool { self.0.begin_write() }
+
+    fn finish_mutation(&mut self) { self.0.finish_mutation(); }
+}
 
 /// Inputs for one bounded durable-record read.
 pub(crate) struct LoadedRecordCodec<'a, E> {
@@ -28,7 +38,7 @@ pub(crate) struct LoadedRecordCodec<'a, E> {
     /// Encryptor applied to the ciphertext.
     pub(super) encryptor: &'a E,
     /// Duplicated lease descriptor held until the read finishes.
-    pub(super) lease: LeaseGuard,
+    pub(super) lease: ClaimedGuard,
     /// Remaining read deadline passed to the decryptor.
     pub(super) timeout: Duration,
 }
@@ -40,7 +50,7 @@ pub(crate) struct WriteRequest<'a, E> {
     /// Encryptor applied to the encoded record.
     pub(super) encryptor: &'a E,
     /// Duplicated lease descriptor held until the write finishes.
-    pub(super) lease: LeaseGuard,
+    pub(super) lease: ClaimedGuard,
     /// Record to encode and persist.
     pub(super) record: &'a record::StoredRecord,
     /// Remaining write deadline passed to the encryptor.
@@ -89,10 +99,17 @@ where
         record,
         timeout,
     } = request;
-    let _lease = lease;
+    let guard = lease;
     let plaintext = record::encode(record)?;
     let ciphertext = encryptor
         .encrypt(&plaintext, timeout)
         .map_err(TokenStoreError::Encrypt)?;
-    write_atomically(root, TOKEN_CREDENTIAL_FILE, &ciphertext).map_err(TokenStoreError::Write)
+    let mut phase = LeasePhase(&guard);
+    let committed = write_atomically_checked(root, TOKEN_CREDENTIAL_FILE, &ciphertext, &mut phase)
+        .map_err(TokenStoreError::Write)?;
+    if committed {
+        Ok(())
+    } else {
+        Err(TokenStoreError::OperationAborted)
+    }
 }

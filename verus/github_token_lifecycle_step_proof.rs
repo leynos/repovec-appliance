@@ -57,26 +57,28 @@ pub proof fn step_preserves_invariant(
         Action::DirectUse => {
             assert(step_direct_use(obs, pre, post, output));
             direct_use_preserves_invariant(pre, post);
-        },        Action::Passive => {
-            if allowed_decision(pre.store.view, obs, Decision::Validate) {
-                assert(same_store(pre.store, post.store));
-                assert(same_pair(pre.pair, post.pair));
-                assert(post.granted == pre.granted);
-                assert(post.witness == record_witness(
-                    pre.witness,
-                    pre.store.generation,
-                ));
-                if post.witness != 0 {
-                    assert(is_ready(pre.store.view.status));
-                    assert(pre.store.generation != 0);
-                    assert(post.store.generation == post.witness);
-                }
-                assert(post.store.view.status != Status::Empty
-                    ==> granted_contains(post.granted, post.pair));
-                assert(world_invariant(post));
-            } else {
-                assert(same_world(pre, post));
+        },
+        Action::Passive => {
+            assert(same_world(pre, post));
+            assert(world_invariant(post));
+        },
+        Action::AcceptValidation => {
+            assert(obs.validation == Validation::Accepted);
+            assert(is_ready(pre.store.view.status));
+            assert(same_store(pre.store, post.store));
+            assert(same_pair(pre.pair, post.pair));
+            assert(post.granted == pre.granted);
+            assert(post.witness == record_witness(
+                pre.witness,
+                pre.store.generation,
+            ));
+            if post.witness != 0 {
+                assert(pre.store.generation != 0);
+                assert(post.store.generation == post.witness);
             }
+            assert(post.store.view.status != Status::Empty
+                ==> granted_contains(post.granted, post.pair));
+            assert(world_invariant(post));
         },
         Action::Invalidate(generation, commit) => {
             assert(allowed_decision(
@@ -239,7 +241,8 @@ pub proof fn step_preserves_invariant(
                 assert(replacement_pair_matches(pair, post));
                 assert(post.store.generation == generation);
                 if commit_is(commit, Intent::Ready(generation), true) {
-                    if obs.clock_consistent
+                    if !obs.post_commit_refused
+                        && obs.clock_consistent
                         && publication_allowed(post.store.view, obs.now)
                     {
                         assert(post.witness == record_witness(
@@ -253,6 +256,8 @@ pub proof fn step_preserves_invariant(
                     assert(post.witness == 0nat);
                 }
                 if post.witness != 0 {
+                    assert(granted_current(post.granted, post.pair));
+                    granted_current_contains(post.granted, post.pair);
                     assert(granted_contains(post.granted, post.pair));
                     assert(post.store.generation == post.witness);
                 }
@@ -350,6 +355,9 @@ pub proof fn step_outputs_safe(
         Action::Passive => {
             assert(output == Output::None);
         },
+        Action::AcceptValidation => {
+            assert(output == Output::None);
+        },
         Action::Invalidate(_, _) => {
             assert(output == Output::None);
         },
@@ -363,7 +371,8 @@ pub proof fn step_outputs_safe(
             if commit_is(commit, Intent::Ready(generation), true) {
                 assert(applies(pre.store, Intent::Ready(generation), post.store));
                 assert(replacement_pair_matches(pair, post));
-                if obs.clock_consistent
+                if !obs.post_commit_refused
+                    && obs.clock_consistent
                     && publication_allowed(post.store.view, obs.now)
                 {
                     assert(output == Output::Publication(
@@ -406,6 +415,10 @@ pub proof fn step_outputs_safe(
 }
 
 /// Failed replacement persistence emits no output.
+///
+/// This follows directly from the replacement transition relation's requirement
+/// that a failed commit returns `Output::None`; it is not an independent proof
+/// of production filesystem behaviour.
 pub proof fn failed_replacement_emits_nothing(
     obs: Obs,
     pair: Pair,
@@ -466,6 +479,14 @@ pub proof fn publication_is_one_complete_pair(
             assert(pair.access == access);
             assert(pair.refresh == refresh);
             assert(replacement_pair_matches(pair, post));
+            assert(granted_current(post.granted, Pair {
+                access,
+                refresh,
+            }));
+            granted_current_contains(post.granted, Pair {
+                access,
+                refresh,
+            });
             assert(granted_contains(post.granted, Pair {
                 access,
                 refresh,
@@ -481,6 +502,10 @@ pub proof fn publication_is_one_complete_pair(
 /// A post-commit refusal, such as cancellation or an exhausted budget after a
 /// durable `Ready` commit, leaves the committed replacement ready with no
 /// recorded witness and emits nothing.
+///
+/// This is a consequence of the replacement transition relation, which already
+/// requires `Output::None` and a zero witness when the post-commit refusal flag
+/// is set, rather than an independent proof of production persistence.
 pub proof fn post_commit_refusal_leaves_ready_without_output(
     obs: Obs,
     pair: Pair,
@@ -501,7 +526,9 @@ pub proof fn post_commit_refusal_leaves_ready_without_output(
             post,
             output,
         ),
-        !(obs.clock_consistent && publication_allowed(post.store.view, obs.now)),
+        obs.post_commit_refused
+            || !obs.clock_consistent
+            || !publication_allowed(post.store.view, obs.now),
     ensures
         output == Output::None,
         is_ready(post.store.view.status),
@@ -518,6 +545,10 @@ pub proof fn post_commit_refusal_leaves_ready_without_output(
             post,
             output,
         ));
+        assert(replacement_pair_matches(pair, post));
+        assert(post.granted == pre.granted);
+        assert(post.pair.access == pair.access);
+        assert(post.pair.refresh == pair.refresh);
     }
 
 /// A restart discards the process witness while keeping grant provenance.
@@ -564,6 +595,7 @@ pub proof fn non_grant_preserves_provenance(
     match action {
         Action::DirectUse => {},
         Action::Passive => {},
+        Action::AcceptValidation => {},
         Action::Invalidate(_, _) => {},
         Action::RefreshIntent(_) => {},
         Action::DeviceRetire(_) => {},

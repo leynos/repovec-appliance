@@ -20,7 +20,11 @@
 //!   distinguishes the interactive and non-interactive invocation modes,
 //!   `client_configured` is whether refresh or device authorization has the
 //!   OAuth client identifier it needs, and `witnessed` is whether this process
-//!   committed or validated the generation.
+//!   committed or validated the generation. `post_commit_refused` is a
+//!   model-only input recording that cancellation or an exhausted budget
+//!   refused publication after a durable `Ready` commit; it has no field in the
+//!   production observation because production checks those conditions
+//!   separately after persistence.
 //! - `Store` adds the current generation, the retired generations, and every
 //!   generation ever issued. A replacement or invalidation requires a fresh,
 //!   non-zero label absent from both histories, and invalidation and retirement
@@ -54,8 +58,13 @@
 //! - `github_token_lifecycle_trace` defines abstract events and their emitted
 //!   outputs. A direct use names a generation and access identity; a
 //!   publication names a generation and one complete access/refresh pair. A
-//!   failed replacement commit emits nothing, and a publication after
-//!   persistence is allowed only when the post-commit freshness check passes.
+//!   passive `Validate` decision records no witness; a separate
+//!   `AcceptValidation` event records the process witness only after an
+//!   `Accepted` validation result. A replacement must match the most recent
+//!   observed grant (`granted_current`), not merely an older history entry. A
+//!   failed replacement commit emits nothing, and an applied replacement
+//!   publishes only when the post-commit freshness check passes and the
+//!   observation does not record a post-commit cancellation or budget refusal.
 //! - `github_token_lifecycle_proof`, `github_token_lifecycle_history_proof`,
 //!   `github_token_lifecycle_step_proof`, and
 //!   `github_token_lifecycle_trace_proof` establish the theorems.
@@ -65,12 +74,17 @@
 //! invariants. `step_preserves_invariant` and `step_outputs_safe` establish the
 //! single-event obligations; `trace_safety` proves by induction that every
 //! event in a valid finite history preserves the invariant and satisfies the
-//! output-safety relation. `failed_replacement_emits_nothing` proves failed
-//! persistence suppresses publication, and `publication_is_one_complete_pair`
-//! proves a publication never mixes identities. `use_is_safe` proves a `Use`
-//! decision under the invariant satisfies the release guard and releases only
-//! the current unretired generation. `retirement_is_permanent` and
-//! `stale_rejection_preserves_store` establish retirement permanence and
+//! output-safety relation. `failed_replacement_emits_nothing` and
+//! `post_commit_refusal_leaves_ready_without_output` are immediate corollaries
+//! of the replacement transition relation: it already requires `Output::None`
+//! for a failed commit and for an applied commit with a refusal, bad clock, or
+//! stale post-commit deadline. They are not independent proofs of production
+//! persistence behaviour. `publication_is_one_complete_pair` proves a
+//! publication never mixes identities, and `granted_current_contains` relates
+//! the most-recent-grant condition to membership in grant history. `use_is_safe`
+//! proves a `Use` decision under the invariant satisfies the release guard and
+//! releases only the current unretired generation. `retirement_is_permanent`
+//! and `stale_rejection_preserves_store` establish retirement permanence and
 //! stale-rejection non-interference. `invalidation_blocks_release` proves an
 //! applied invalidation leaves no permitted release.
 //!
@@ -78,9 +92,13 @@
 //! or journald. Its external assumptions are GitHub's token and rotation
 //! semantics, truthful clock adapters, exclusive-lock semantics, fresh random
 //! generations as described above, and atomic old-or-new persistence of the
-//! complete record. The production bridge is exercised by the Rust tests in
-//! `repovec_core::github_oauth::lifecycle` and
-//! `repovecd::github_token_lifecycle`.
+//! complete record. The grant-provenance condition binds a replacement pair to
+//! the most recent grant observed in the model; it does not authenticate that
+//! grant or prove production's HTTP exchange. The production bridge is
+//! exercised by the Rust tests in `repovec_core::github_oauth::lifecycle` and
+//! `repovecd::github_token_lifecycle`, while `model_relation_tests` is only
+//! sampled consistency against a separate transcription, not formal
+//! equivalence.
 
 mod github_token_lifecycle_model;
 mod github_token_lifecycle_history;

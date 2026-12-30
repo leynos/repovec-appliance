@@ -96,6 +96,9 @@ pub struct Obs {
     pub client_configured: bool,
     /// Whether this process holds a witness for the generation.
     pub witnessed: bool,
+    /// Whether a post-commit cancellation or exhausted budget refused
+    /// publication after a durable `Ready` commit.
+    pub post_commit_refused: bool,
 }
 
 /// Returns whether the status admits hosting a releasable credential.

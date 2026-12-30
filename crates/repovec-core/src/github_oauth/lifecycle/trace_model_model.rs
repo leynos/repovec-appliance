@@ -216,6 +216,8 @@ impl Model {
             persistence,
             failure_stage,
             storage_advance,
+            validation_accepted,
+            post_commit_refused,
         } = op
         else {
             return Err(TestCaseError::fail("an Ensure operation was expected"));
@@ -235,6 +237,7 @@ impl Model {
             persistence: *persistence,
             failure_stage: *failure_stage,
             storage_advance: *storage_advance,
+            post_commit_refused: *post_commit_refused,
         };
         match decision {
             LifecycleDecision::Use => {
@@ -243,10 +246,7 @@ impl Model {
                 Ok(())
             }
             LifecycleDecision::Validate => {
-                // The invocation's own validation accepts this credential; a
-                // rejection is offered directly as evidence by another op.
-                self.witness_current = matches!(self.store, Store::Ready { .. });
-                self.mark("witness:recorded");
+                self.record_validation_outcome(*validation_accepted);
                 Ok(())
             }
             LifecycleDecision::InvalidateRejected => self.invalidate_rejected(*persistence),
@@ -256,6 +256,21 @@ impl Model {
             LifecycleDecision::ConfigurationRequired
             | LifecycleDecision::Retryable
             | LifecycleDecision::FailClosed(_) => Ok(()),
+        }
+    }
+
+    /// Records a validation request's witness only when the result is accepted.
+    ///
+    /// A rejection or transient result leaves the process unwitnessed; a
+    /// non-ready store cannot carry a witness.
+    fn record_validation_outcome(&mut self, accepted: bool) {
+        if !accepted {
+            self.mark("witness:not-recorded");
+            return;
+        }
+        self.witness_current = matches!(self.store, Store::Ready { .. });
+        if self.witness_current {
+            self.mark("witness:recorded");
         }
     }
 

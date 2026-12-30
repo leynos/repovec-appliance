@@ -18,12 +18,34 @@ use super::{
     ReportTarget,
 };
 
+/// Whether a live validation result is accepted.
+#[derive(Clone, Copy)]
+enum ValidationAcceptance {
+    /// The live validation accepted the credential.
+    Accepted,
+    /// The live validation rejected it or returned a transient failure.
+    NotAccepted,
+}
+
+/// Whether cancellation or budget refused publication after commit.
+#[derive(Clone, Copy)]
+enum PostCommit {
+    /// Publication is not refused by cancellation or budget.
+    Allowed,
+    /// Publication is refused after the durable `Ready` commit.
+    Refused,
+}
+
 /// Defaults for one generated-like Ensure operation.
 struct Case {
     /// Wall time offset from the stored credential's issuance time.
     offset: i64,
     /// Validation selector.
     validation: u8,
+    /// Outcome of a validation request.
+    validation_acceptance: ValidationAcceptance,
+    /// Whether a post-commit refusal prevents publication.
+    post_commit: PostCommit,
     /// Prompting permission.
     interactive: bool,
     /// Client configuration.
@@ -45,6 +67,8 @@ impl Default for Case {
         Self {
             offset: 0,
             validation: 0,
+            validation_acceptance: ValidationAcceptance::Accepted,
+            post_commit: PostCommit::Allowed,
             interactive: true,
             client_configured: true,
             grant: false,
@@ -62,6 +86,11 @@ impl Case {
         Op::Ensure {
             offset: self.offset,
             validation: self.validation,
+            validation_accepted: matches!(
+                self.validation_acceptance,
+                ValidationAcceptance::Accepted
+            ),
+            post_commit_refused: matches!(self.post_commit, PostCommit::Refused),
             interactive: self.interactive,
             client_configured: self.client_configured,
             grant: self.grant,
@@ -184,6 +213,22 @@ fn report_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
     ])
 }
 
+/// Returns coverage labels for post-commit refusal and unaccepted validation.
+fn round8_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
+    let mut covered = single_refreshable_coverage(Case {
+        offset: 100,
+        grant: true,
+        fresh_lifetime: Some(3_600),
+        post_commit: PostCommit::Refused,
+        ..Case::default()
+    })?;
+    covered.extend(single_refreshable_coverage(Case {
+        validation_acceptance: ValidationAcceptance::NotAccepted,
+        ..Case::default()
+    })?);
+    Ok(covered)
+}
+
 #[test]
 fn deterministic_histories_cover_every_state_and_action() -> Result<(), TestCaseError> {
     let mut covered = empty_coverage()?;
@@ -206,6 +251,7 @@ fn deterministic_histories_cover_every_state_and_action() -> Result<(), TestCase
         storage_advance: 60,
         ..Case::default()
     })?);
+    covered.extend(round8_coverage()?);
     covered.extend(single_refreshable_coverage(Case {
         offset: 100,
         grant: true,
@@ -235,6 +281,8 @@ fn deterministic_histories_cover_every_state_and_action() -> Result<(), TestCase
         "grant:rejected",
         "publication:pre-check-failed",
         "publication:post-check-failed",
+        "publication:post-commit-refused",
+        "witness:not-recorded",
         "report:retire",
         "report:already-retired",
         "report:superseded",

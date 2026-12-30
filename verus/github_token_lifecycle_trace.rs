@@ -26,8 +26,10 @@ pub enum Output {
 pub enum Action {
     /// Release the current stored access token without writing.
     DirectUse,
-    /// Observe, validate, report, or fail closed without writing.
+    /// Observe, request validation, report, or fail closed without writing.
     Passive,
+    /// Record an accepted live validation result as the process witness.
+    AcceptValidation,
     /// Rotate a rejected generation.
     Invalidate(nat, Commit),
     /// Persist the refresh intent for the current generation.
@@ -98,10 +100,11 @@ pub open spec fn step_direct_use(
         && output == Output::Use(pre.store.generation, pre.pair.access)
 }
 
-/// Contract for a passive observation or validation event.
+/// Contract for a passive observation or validation-request event.
 ///
-/// A successful validation records the current generation as the process
-/// witness; other passive decisions keep the world unchanged.
+/// A `Validate` decision only requests live validation; it does not establish
+/// an accepted result and therefore records no witness. Other passive
+/// decisions also leave the world unchanged.
 pub open spec fn step_passive(
     obs: Obs,
     pre: World,
@@ -110,10 +113,7 @@ pub open spec fn step_passive(
 ) -> bool {
     output == Output::None && (
         (allowed_decision(pre.store.view, obs, Decision::Validate)
-            && same_store(pre.store, post.store)
-            && same_pair(pre.pair, post.pair)
-            && post.granted == pre.granted
-            && post.witness == record_witness(pre.witness, pre.store.generation))
+            && same_world(pre, post))
         || (allowed_decision(pre.store.view, obs, Decision::Retryable)
             && same_world(pre, post))
         || (allowed_decision(pre.store.view, obs, Decision::FailClosed)
@@ -123,6 +123,26 @@ pub open spec fn step_passive(
         || (allowed_decision(pre.store.view, obs, Decision::ReauthenticationRequired)
             && same_world(pre, post))
     )
+}
+
+/// Contract for recording an accepted live validation result.
+///
+/// Only an `Accepted` validation result records the current generation as the
+/// process witness; a rejected or transient result never does. The event
+/// emits nothing and changes no durable state or grant provenance.
+pub open spec fn step_accept_validation(
+    obs: Obs,
+    pre: World,
+    post: World,
+    output: Output,
+) -> bool {
+    obs.validation == Validation::Accepted
+        && is_ready(pre.store.view.status)
+        && same_store(pre.store, post.store)
+        && same_pair(pre.pair, post.pair)
+        && post.granted == pre.granted
+        && post.witness == record_witness(pre.witness, pre.store.generation)
+        && output == Output::None
 }
 
 /// Contract for a rejected-generation invalidation event.
@@ -201,7 +221,7 @@ pub open spec fn replacement_pair_matches(pair: Pair, world: World) -> bool {
     pair.access != 0
         && same_pair(world.pair, pair)
         && (world.store.view.has_refresh <==> pair.refresh != 0)
-        && granted_contains(world.granted, pair)
+        && granted_current(world.granted, pair)
 }
 
 /// Contract for committing a replacement credential pair as Ready.
@@ -225,7 +245,8 @@ pub open spec fn step_replacement(
             applies(pre.store, Intent::Ready(generation), post.store)
                 && replacement_pair_matches(pair, post)
                 && post.granted == pre.granted
-                && (if obs.clock_consistent
+                && (if !obs.post_commit_refused
+                    && obs.clock_consistent
                     && publication_allowed(post.store.view, obs.now)
                 {
                     output == Output::Publication(
@@ -314,6 +335,9 @@ pub open spec fn step_valid(
     match action {
         Action::DirectUse => step_direct_use(obs, pre, post, output),
         Action::Passive => step_passive(obs, pre, post, output),
+        Action::AcceptValidation => {
+            step_accept_validation(obs, pre, post, output)
+        },
         Action::Invalidate(generation, commit) => {
             step_invalidate(obs, generation, commit, pre, post, output)
         },

@@ -34,13 +34,7 @@ impl Model {
                 "every retired generation must have been issued",
             );
         }
-        if let Some(pair) = current_pair(&self.store) {
-            prop_assert!(
-                self.granted.iter().any(|grant| grant.access == pair.access),
-                "a stored access identity must come from an observed grant; store={:?}",
-                self.store,
-            );
-        }
+        self.check_grant_provenance()?;
         if self.witness_current {
             let Store::Ready { metadata } = &self.store else {
                 return Err(TestCaseError::fail(
@@ -51,6 +45,33 @@ impl Model {
                 metadata.generation.to_u128(),
                 0,
                 "a witnessed credential must have a non-zero generation",
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks that the stored pair agrees with the observed grant history.
+    ///
+    /// A ready record must match the most recent grant; a retired or refreshing
+    /// record may still carry any previously observed generation.
+    fn check_grant_provenance(&self) -> Result<(), TestCaseError> {
+        let Some(pair) = current_pair(&self.store) else {
+            return Ok(());
+        };
+        let current_grant = self.granted.last().copied();
+        if matches!(self.store, Store::Ready { .. }) {
+            prop_assert!(
+                current_grant.is_some_and(
+                    |grant| grant.access == pair.access && grant.refresh == pair.refresh
+                ),
+                "a ready stored pair must match the current grant; store={:?}",
+                self.store,
+            );
+        } else {
+            prop_assert!(
+                self.granted.iter().any(|grant| grant.access == pair.access),
+                "a stored access identity must come from an observed grant; store={:?}",
+                self.store,
             );
         }
         Ok(())

@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use cap_std::fs_utf8::Dir;
 use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
-use super::TokenStoreError;
+use super::{ClaimedGuard, TokenStoreError};
 
 /// Numbered backups attempted before recovery gives up.
 const MAX_BACKUPS: u32 = 100;
@@ -23,34 +23,46 @@ const MAX_BACKUPS: u32 = 100;
 /// Returns a typed storage error when the file cannot be inspected, renamed,
 /// or synced, and [`TokenStoreError::BackupUnavailable`] when every backup name
 /// is taken.
-pub(super) fn preserve_corrupt<E>(
-    root: &Dir,
-    lease: crate::github_token_store::bounded_io::LeaseGuard,
-) -> Result<(), TokenStoreError<E>>
+pub(super) fn preserve_corrupt<E>(root: &Dir, lease: ClaimedGuard) -> Result<(), TokenStoreError<E>>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
-    let _lease = lease;
+    let guard = lease;
     match root.metadata(GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE) {
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(TokenStoreError::Write(error)),
     }
+    if !guard.begin_write() {
+        return Err(TokenStoreError::OperationAborted);
+    }
     for index in 0..MAX_BACKUPS {
         let name = backup_name(index);
         match rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name) {
             Ok(()) => {
-                root.open(".")
-                    .map_err(TokenStoreError::Write)?
-                    .sync_all()
-                    .map_err(TokenStoreError::Write)?;
-                return Ok(());
+                guard.finish_mutation();
+                return sync_directory(root);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(TokenStoreError::Write(error)),
+            Err(error) => {
+                guard.finish_mutation();
+                return Err(TokenStoreError::Write(error));
+            }
         }
     }
+    guard.finish_mutation();
     Err(TokenStoreError::BackupUnavailable)
+}
+
+/// Syncs the store directory after a committed rename.
+fn sync_directory<E>(root: &Dir) -> Result<(), TokenStoreError<E>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    root.open(".")
+        .map_err(TokenStoreError::Write)?
+        .sync_all()
+        .map_err(TokenStoreError::Write)
 }
 
 /// Renames `from` to `to`, failing with `AlreadyExists` rather than replacing

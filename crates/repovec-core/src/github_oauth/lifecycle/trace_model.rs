@@ -61,6 +61,12 @@ enum Op {
         offset: i64,
         /// Selector for the validation evidence offered to the decision.
         validation: u8,
+        /// Whether a live validation performed for a `Validate` decision is
+        /// accepted; a non-accepted result records no witness.
+        validation_accepted: bool,
+        /// Whether cancellation or an exhausted budget refused publication
+        /// after a successful `Ready` commit.
+        post_commit_refused: bool,
         /// Whether the invocation may prompt.
         interactive: bool,
         /// Whether an OAuth client identifier is configured.
@@ -150,6 +156,9 @@ struct GrantPlan {
     failure_stage: CommitStage,
     /// Seconds advanced between pre- and post-commit publication checks.
     storage_advance: i64,
+    /// Whether a post-commit cancellation or budget refusal prevented
+    /// publication after the durable `Ready` commit.
+    post_commit_refused: bool,
 }
 
 impl Store {
@@ -180,6 +189,8 @@ fn arb_op() -> impl Strategy<Value = Op> {
             any::<bool>(),
             any::<bool>(),
             any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
             arb_lifetime(),
             prop_oneof![
                 Just(Persistence::Succeeded),
@@ -193,6 +204,8 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 |(
                     offset,
                     validation,
+                    validation_accepted,
+                    post_commit_refused,
                     interactive,
                     client_configured,
                     grant,
@@ -204,6 +217,8 @@ fn arb_op() -> impl Strategy<Value = Op> {
                     Op::Ensure {
                         offset,
                         validation,
+                        validation_accepted,
+                        post_commit_refused,
                         interactive,
                         client_configured,
                         grant,

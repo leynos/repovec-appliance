@@ -1,9 +1,9 @@
 //! Deadline-bounded storage boundary tests.
 //!
 //! A stalled decrypt or encrypt runs on a detached worker that keeps a
-//! duplicate of the exclusive lease descriptor, so the caller returns within
-//! its timeout while no competing writer can acquire the lease until the
-//! worker actually finishes.
+//! duplicate of the exclusive lease descriptor. A timeout before any mutation
+//! aborts the worker and releases the lock, while the same lease refuses
+//! overlapping operations until that worker actually finishes.
 
 use std::{
     error::Error,
@@ -19,8 +19,18 @@ use super::{
     EncryptedGitHubTokenStore,
     LeaseError,
     TokenStoreError,
-    support::{FixtureError, RecordShape, StoreFixture, TEST_TIMEOUT, open_store, stored},
+    support::{
+        FixtureError,
+        RecordShape,
+        StoreFixture,
+        TEST_TIMEOUT,
+        open_store,
+        read_root_file,
+        ready,
+        stored,
+    },
 };
+use crate::github_device_flow::TokenStore;
 
 /// Gate that blocks the next armed transform call until released.
 #[derive(Default)]
@@ -175,21 +185,8 @@ fn stall_case(
 
     let lease = acquire_eventually(&store)?;
     let started = Instant::now();
-    let outcome = if stalled_load {
-        lease
-            .load_record(Duration::from_millis(50))
-            .map(|_loaded| ())
-    } else {
-        lease.commit_record(
-            &stored(
-                CredentialStatus::Ready,
-                RecordShape::plain("gho_replacement", 2, 200),
-            ),
-            Duration::from_millis(50),
-        )
-    };
+    let outcome = run_operation(&lease, stalled_load, "gho_replacement");
     let elapsed = started.elapsed();
-    drop(lease);
 
     assert!(
         matches!(outcome, Err(TokenStoreError::TimedOut(_))),
@@ -199,11 +196,30 @@ fn stall_case(
         elapsed < Duration::from_secs(2),
         "the caller must return at its deadline, took {elapsed:?}"
     );
-    gate.wait_entered();
+    let reused = run_operation(&lease, stalled_load, "gho_second");
     assert!(
-        matches!(store.acquire_lease(), Err(LeaseError::Busy)),
-        "dropping the caller lease must not release the lease while its worker still runs"
+        matches!(reused, Err(TokenStoreError::InFlight)),
+        "the same lease must refuse a second operation while its timed-out worker still runs, got \
+         {reused:?}"
     );
+    drop(lease);
+    gate.wait_entered();
+    if !stalled_load {
+        let record = read_root_file(
+            &base.root,
+            EncryptedGitHubTokenStore::<StallEncryptor>::credential_file(),
+        )?;
+        assert!(
+            !String::from_utf8_lossy(&record).contains("gho_replacement"),
+            "an aborted commit must not publish its replacement record"
+        );
+    }
+    let reacquired_during = store.acquire_lease();
+    assert!(
+        reacquired_during.is_ok(),
+        "a timeout before any mutation must release the lease duplicate, got {reacquired_during:?}"
+    );
+    drop(reacquired_during);
 
     gate.release();
     let _reacquired = acquire_eventually(&store)?;
@@ -225,5 +241,19 @@ fn acquire_eventually(
                 return Err(format!("the lease never became free: {error}").into());
             }
         }
+    }
+}
+
+/// Runs one load or commit with a short timeout against an armed stall.
+fn run_operation(
+    lease: &super::CredentialLease<'_, StallEncryptor>,
+    stalled_load: bool,
+    secret: &str,
+) -> Result<(), TokenStoreError<std::convert::Infallible>> {
+    let timeout = Duration::from_millis(50);
+    if stalled_load {
+        lease.load_record(timeout).map(|_loaded| ())
+    } else {
+        lease.store(&ready(secret, 2, 200), timeout)
     }
 }

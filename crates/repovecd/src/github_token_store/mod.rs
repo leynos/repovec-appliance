@@ -12,10 +12,7 @@
 //! reader. The store exposes only the record codec, the exclusive lease, and
 //! the `systemd-creds` encryption boundary.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
@@ -24,6 +21,7 @@ use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 mod atomic_write;
 mod backup;
 mod bounded_io;
+mod bounded_store;
 mod command_runner;
 mod credential_transform;
 mod errors;
@@ -34,7 +32,7 @@ mod redaction;
 mod storage;
 
 pub use bounded_io::StorageTimeout;
-use bounded_io::{LeaseGuard, run_with_timeout};
+use bounded_io::{ClaimedGuard, StorageGuard, TimeoutAction, run_with_timeout};
 pub use command_runner::{
     CommandInvocation,
     CommandOutput,
@@ -49,7 +47,6 @@ pub use lease::{CredentialLease, LOCK_FILE, LeaseError, StoredStatus};
 use observability::{info_token_store_load, info_token_store_write};
 pub(crate) use record::{LoadedRecord, StoredRecord};
 pub use redaction::LossyStderr;
-use storage::{LoadedRecordCodec, WriteRequest, read_record, write_record};
 
 /// Credential identity supplied to both systemd encryption and decryption.
 const TOKEN_CREDENTIAL_NAME: &str = "repovec-github-oauth-token";
@@ -123,14 +120,6 @@ pub struct EncryptedGitHubTokenStore<E> {
     encryptor: Arc<E>,
 }
 
-impl<E> std::fmt::Debug for EncryptedGitHubTokenStore<E> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("EncryptedGitHubTokenStore")
-            .finish_non_exhaustive()
-    }
-}
-
 impl<E> EncryptedGitHubTokenStore<E>
 where
     E: CredentialEncryptor + Send + Sync + 'static,
@@ -192,108 +181,13 @@ where
     /// Returns the relative credential filename.
     #[must_use]
     pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }
-
-    /// Runs one storage operation on a worker holding a cloned root, encryptor,
-    /// and exclusive lease descriptor for the bounded operation.
-    fn run_bounded<F, T>(
-        &self,
-        map_error: fn(std::io::Error) -> TokenStoreError<E::Error>,
-        timeout: Duration,
-        operation: F,
-    ) -> Result<T, TokenStoreError<E::Error>>
-    where
-        T: Send + 'static,
-        F: FnOnce(Dir, Arc<E>, Duration) -> Result<T, TokenStoreError<E::Error>> + Send + 'static,
-    {
-        let root = self.root.try_clone().map_err(map_error)?;
-        let encryptor = Arc::clone(&self.encryptor);
-        run_storage(timeout, move || operation(root, encryptor, timeout))
-    }
-
-    /// Runs one bounded storage read, decrypt, and decode on a worker that
-    /// keeps the exclusive lease until it finishes.
-    pub(crate) fn read_record_bounded(
-        &self,
-        lock: LeaseGuard,
-        timeout: Duration,
-    ) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
-        let span = tracing::info_span!("github_token_store.load");
-        let _entered = span.enter();
-        let started_at = Instant::now();
-        let result = self.run_bounded(TokenStoreError::Read, timeout, move |root, encryptor, t| {
-            read_record(LoadedRecordCodec {
-                root: &root,
-                encryptor: encryptor.as_ref(),
-                lease: lock,
-                timeout: t,
-            })
-        });
-        if result.is_ok() {
-            info_token_store_load(started_at);
-        }
-        result
-    }
-
-    /// Runs one bounded encode, encrypt, and atomic write on a worker that
-    /// keeps the exclusive lease until it finishes.
-    pub(crate) fn write_record_bounded(
-        &self,
-        lock: LeaseGuard,
-        record: StoredRecord,
-        timeout: Duration,
-    ) -> Result<(), TokenStoreError<E::Error>> {
-        let span = tracing::info_span!("github_token_store.store");
-        let _entered = span.enter();
-        let started_at = Instant::now();
-        self.run_bounded(
-            TokenStoreError::Write,
-            timeout,
-            move |root, encryptor, t| {
-                write_record(WriteRequest {
-                    root: &root,
-                    encryptor: encryptor.as_ref(),
-                    lease: lock,
-                    record: &record,
-                    timeout: t,
-                })
-            },
-        )?;
-        info_token_store_write(started_at);
-        Ok(())
-    }
 }
 
-impl<E> EncryptedGitHubTokenStore<E>
-where
-    E: CredentialEncryptor,
-{
-    /// Renames a corrupt record to an exclusive sibling backup and syncs the
-    /// directory within `timeout`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed storage error when the record cannot be preserved.
-    pub(crate) fn preserve_corrupt(
-        &self,
-        lock: LeaseGuard,
-        timeout: Duration,
-    ) -> Result<(), TokenStoreError<E::Error>> {
-        let root = self.root.try_clone().map_err(TokenStoreError::Write)?;
-        run_storage(timeout, move || backup::preserve_corrupt(&root, lock))
-    }
-}
-
-/// Runs `operation` on a worker holding `lock` and maps a timeout to a typed
-/// storage error.
-fn run_storage<T, E, F>(timeout: Duration, operation: F) -> Result<T, TokenStoreError<E>>
-where
-    E: std::error::Error + Send + Sync + 'static,
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, TokenStoreError<E>> + Send + 'static,
-{
-    match run_with_timeout(timeout, operation) {
-        Ok(result) => result,
-        Err(expired) => Err(TokenStoreError::TimedOut(expired)),
+impl<E> std::fmt::Debug for EncryptedGitHubTokenStore<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EncryptedGitHubTokenStore")
+            .finish_non_exhaustive()
     }
 }
 
@@ -362,6 +256,9 @@ where
     }
 }
 
+#[cfg(test)]
+#[path = "bounded_io_tests.rs"]
+mod bounded_io_tests;
 #[cfg(test)]
 #[path = "bounded_storage_tests.rs"]
 mod bounded_storage_tests;

@@ -15,12 +15,12 @@ const CREATE_RETRIES: u8 = 8;
 /// Allocates process-local suffixes without requiring cross-thread ordering.
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Phase boundary the caller controls around the atomic rename.
+/// Phase boundary the caller controls around the atomic write mutation.
 pub(super) trait WritePhase {
-    /// Runs the atomic rename when the caller has not aborted the worker.
-    /// Returns `None` without renaming once the worker is aborted.
+    /// Runs the complete filesystem mutation when the caller has not aborted
+    /// the worker. Returns `None` without touching files once aborted.
     fn run_mutation<T>(&mut self, mutation: impl FnOnce() -> T) -> Option<T>;
-    /// Releases the writer lease after the rename returns.
+    /// Releases the writer lease after the mutation returns.
     fn finish_mutation(&mut self);
 }
 
@@ -42,23 +42,37 @@ pub(super) fn write_atomically(root: &Dir, filename: &str, contents: &[u8]) -> s
     write_atomically_checked(root, filename, contents, &mut AlwaysCommit).map(|_committed| ())
 }
 
-/// Writes and syncs a temporary credential before asking `phase` to run the
-/// atomic rename into place.
+/// Writes, syncs, renames, and syncs the directory for one credential under
+/// a single claimed `phase` mutation.
 ///
-/// Returns `Ok(false)` without touching the credential when `phase` refuses
-/// the mutation because the worker was aborted. For example, a storage worker
-/// aborted at its deadline prepares its temporary file while the lock can
-/// still be released, and only asks the phase to run the rename once it is
-/// ready. `finish_mutation` is called as soon as the rename syscall returns,
-/// before the directory sync, so the writer lease is not held across an
-/// uninterruptible sync. The temporary file is removed when the rename is
-/// refused or fails.
+/// The whole filesystem sequence runs inside `phase.run_mutation`, so a
+/// timeout either observes no mutation claim and refuses before creating any
+/// temporary file, or retains the writer lease until the complete sequence
+/// returns. Every create, write, flush, sync, rename, cleanup, and directory
+/// sync therefore happens while the lease is held, and no mutation is in
+/// flight after `phase.finish_mutation`. Returns `Ok(false)` when the phase
+/// declines the mutation because the worker was aborted before touching
+/// files.
 pub(super) fn write_atomically_checked(
     root: &Dir,
     filename: &str,
     contents: &[u8],
     phase: &mut impl WritePhase,
 ) -> std::io::Result<bool> {
+    let Some(prepared) = phase.run_mutation(|| write_and_sync(root, filename, contents)) else {
+        return Ok(false);
+    };
+    phase.finish_mutation();
+    prepared
+}
+
+/// Performs the complete temporary-write, rename, and directory-sync sequence.
+///
+/// Any failed temporary write or rename removes the unpublished temporary
+/// file before this closure returns; the caller then releases the lease
+/// descriptor. A failed directory sync leaves the completely renamed record in
+/// place and returns the sync error after cleanup is no longer applicable.
+fn write_and_sync(root: &Dir, filename: &str, contents: &[u8]) -> std::io::Result<bool> {
     let (temp_name, mut temp_file) = create_temp_file(root, filename)?;
     let prepared = temp_file
         .write_all(contents)
@@ -69,12 +83,7 @@ pub(super) fn write_atomically_checked(
         remove_temp(root, &temp_name);
         return Err(error);
     }
-    let Some(renamed) = phase.run_mutation(|| root.rename(&temp_name, root, filename)) else {
-        remove_temp(root, &temp_name);
-        return Ok(false);
-    };
-    phase.finish_mutation();
-    if let Err(error) = renamed {
+    if let Err(error) = root.rename(&temp_name, root, filename) {
         remove_temp(root, &temp_name);
         return Err(error);
     }

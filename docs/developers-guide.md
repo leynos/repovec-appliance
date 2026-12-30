@@ -1565,17 +1565,18 @@ The proof inventory is:
   (`invalidation_blocks_release`); the output-history contract
   (`step_preserves_invariant`, `step_outputs_safe`, `trace_safety`,
   `failed_replacement_emits_nothing`, `publication_is_one_complete_pair`, and
-  `post_commit_refusal_leaves_ready_without_output`); initial login from an
-  empty store publishing a refresh-bearing grant with matching new-record
-  metadata (`initial_login_publishes_granted_refresh_presence`); validation
-  witness recording only after acceptance (`step_accept_validation`);
-  current-grant provenance with consumed-grant tracking
-  (`granted_current_contains`, `replacement_pair_matches`,
+  `post_commit_refusal_leaves_ready_without_output`); conditional initial login
+  metadata binding (`initial_login_publishes_granted_refresh_presence`), with a
+  concrete empty-store refresh-grant publication witness
+  (`initial_login_refresh_grant_publishes`) that names the published generation
+  and pair; validation witness recording only after acceptance
+  (`step_accept_validation`); current-grant provenance with consumed-grant
+  tracking (`granted_current_contains`, `replacement_pair_matches`,
   `consumed_push_contains_current`, `replacement_requires_unconsumed_grant`, and
   `retired_pair_requires_new_grant`); and checked deadline arithmetic
   (`checked_deadline_refines_math`,
   `checked_deadline_rejects_oversized_duration`). `make verus` reports
-  `54 verified, 0 errors`.
+  `55 verified, 0 errors`.
 - The generation invariant tracks both issued (`used`) and `retired` labels.
   A replacement or invalidation requires a non-zero label absent from both
   histories, and invalidation records the previous label as retired as well as
@@ -1759,21 +1760,26 @@ between device-flow polls; a polling wait runs in 250 ms slices, re-samples the
 remaining budget before each slice, and aborts without finishing the interval
 when cancellation or expiry leaves it unfit. A request already in flight ends
 at its own deadline. The composition root creates the budget before opening the
-store, then bounds opening the store root, opening the stable lock file, and
-taking the advisory lock each on the storage worker within `STORAGE_TIMEOUT`
-capped by the remaining budget. A timed store open is reported as storage; a
-timed lease acquisition is reported as budget-exceeded, while an in-flight
-claim from a timed-out worker is reported as busy. No lease is held after a
-lease timeout because the worker is aborted before it can lock. The lease's
-longest hold is therefore the budget plus the bounded reap allowance of a
-killed credential command, except that a worker aborted at its deadline retains
-its duplicated lease descriptor while it is inside an uninterruptible
-filesystem mutation such as `rename(2)` and releases it immediately after that
-call returns; every other preparatory storage step releases the duplicate at
-the deadline. An aborted worker removes its unpublished temporary file only
-after that stalled call returns, and a process-wide pool caps how many detached
-storage workers can be outstanding so repeated deadlines against a stalled
-filesystem cannot accumulate unbounded threads.
+store, then bounds opening the store root and opening the stable lock file on
+the storage worker within `STORAGE_TIMEOUT` capped by the remaining budget. The
+non-blocking advisory `flock(2)` runs in the caller after that open, so a
+timed-out lock-file open never leaves a worker that can later acquire or hold
+the lock: an abandoned worker closes its descriptor without locking. A timed
+store open is reported as storage; a timed lease acquisition is reported as
+budget-exceeded, while an in-flight claim from another worker is reported as
+busy. No lease is held after a lease timeout. The lease's longest hold is
+therefore the budget plus the bounded reap allowance of a killed credential
+command, except that a worker aborted at its deadline retains its duplicated
+lease descriptor while it is inside an uninterruptible filesystem mutation
+closure such as the complete atomic write (temporary create, write, flush,
+sync, rename, cleanup, and directory sync) or a backup rename attempt and its
+directory sync, and releases it immediately after that closure returns; every
+preparatory storage step before a mutation closure releases the duplicate at
+the deadline. An aborted worker therefore never removes its unpublished
+temporary file after release because the temporary file is created inside the
+retained closure, and a process-wide pool caps how many detached storage
+workers can be outstanding so repeated deadlines against a stalled filesystem
+cannot accumulate unbounded threads.
 
 Publication is checked before and after any new pair becomes durably `Ready`:
 the refresh and device paths run `publication_check` (wall clock and monotonic
@@ -1788,14 +1794,15 @@ value through `complete_device_flow_pending`; the public `complete_device_flow`
 wrapper keeps the earlier pending-then-store contract for the standalone
 example. A retirement event is emitted only after its durable commit succeeds,
 and corrupt-record preservation renames with no-replace semantics so an
-existing backup is never overwritten. Each backup rename attempt runs through
-the guard's mutation closure: the worker claims an in-flight slot before calling
-`rename`, and the timeout handler records the abort before checking that slot.
-A timeout before the next attempt releases the lease and the closure refuses to
-rename; a timeout inside a rename retains the lease until that rename returns,
-and repeated timeout checks during the same closure also retain. No gap exists
-between the abort check and a rename syscall, and every storage mutation
-(atomic publication rename and each backup attempt) uses the same protocol.
+existing backup is never overwritten. Each backup rename attempt and its
+directory sync run through the guard's mutation closure: the worker claims an
+in-flight slot before calling `rename`, and the timeout handler records the
+abort before checking that slot. A timeout before the next attempt releases the
+lease and the closure refuses to rename; a timeout inside a rename retains the
+lease until that rename and directory sync return, and repeated timeout checks
+during the same closure also retain. No gap exists between the abort check and
+a rename syscall, and every storage mutation (the complete atomic publication
+sequence and each backup attempt) uses the same protocol.
 
 The numeric budget values — `NON_INTERACTIVE_BUDGET`,
 `DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, `STORAGE_TIMEOUT`, the 250 ms
@@ -1814,13 +1821,14 @@ recovery, and rejection reports — takes that same lease. Each storage operatio
 runs on a bounded worker with a duplicated lease descriptor and a lease-wide
 in-flight claim: the claim refuses an overlapping call on the same lease with
 `TokenStoreError::InFlight`, and a timeout while the worker is still preparing
-(reading, decoding, encoding, encrypting, or syncing its temporary file) aborts
-it and closes the duplicate so the advisory lock is released. During the single
-atomic rename syscall the duplicate is retained to prevent an in-flight write
-after release; as soon as rename returns the duplicate is released, before the
-independent directory sync. A timed-out caller whose original lease descriptor
-remains open stays busy for other acquisitions until it drops that lease, and
-the same lease cannot start another operation while the worker claim is held.
+(reading, decoding, encoding, or encrypting) aborts it and closes the duplicate
+so the advisory lock is released. A complete atomic write (temporary create,
+write, flush, sync, rename, cleanup, and directory sync) and each backup rename
+attempt with its directory sync run inside one claimed mutation closure; a
+timeout during that closure retains the duplicate so no mutation is in flight
+after release. A timed-out caller whose original lease descriptor remains open
+stays busy for other acquisitions until it drops that lease, and the same lease
+cannot start another operation while the worker claim is held.
 
 Lifecycle events are emitted after the corresponding durable commit:
 `token_loaded`, `token_expired`, `token_rejected`, `refresh_started`,

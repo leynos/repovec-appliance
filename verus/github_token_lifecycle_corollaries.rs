@@ -314,9 +314,133 @@ pub proof fn publication_is_one_complete_pair(
     }
 }
 
-/// An initial login from an empty store publishes a refresh-bearing grant
-/// with matching new-record metadata, even though the empty record advertised
-/// no refresh credential.
+/// Observation for an empty-store initial login with a consistent clock and
+/// no post-commit refusal.
+pub open spec fn initial_refresh_obs() -> Obs {
+    Obs {
+        now: 0nat,
+        clock_consistent: true,
+        validation: Validation::NotAttempted,
+        prompting: Prompting::NonInteractive,
+        client_configured: true,
+        witnessed: false,
+        post_commit_refused: false,
+    }
+}
+
+/// Empty-store world after observing one refresh-bearing grant.
+pub open spec fn initial_refresh_pre(pair: Pair) -> World {
+    World {
+        store: Store {
+            view: CredentialView {
+                status: Status::Empty,
+                access_deadline: None,
+                refresh_deadline: None,
+                has_refresh: false,
+            },
+            generation: 0,
+            retired: Seq::empty(),
+            used: Seq::empty(),
+        },
+        pair: Pair { access: 0, refresh: 0 },
+        witness: 0,
+        granted: Seq::empty().push(pair),
+        consumed: Seq::empty(),
+    }
+}
+
+/// Ready world after committing an empty-store grant as a fresh generation.
+pub open spec fn initial_refresh_post(pair: Pair, generation: nat) -> World {
+    World {
+        store: Store {
+            view: CredentialView {
+                status: Status::Ready,
+                access_deadline: None,
+                refresh_deadline: None,
+                has_refresh: true,
+            },
+            generation,
+            retired: Seq::empty(),
+            used: Seq::empty().push(generation),
+        },
+        pair: Pair { access: pair.access, refresh: pair.refresh },
+        witness: generation,
+        granted: Seq::empty().push(pair),
+        consumed: Seq::empty().push(0nat),
+    }
+}
+
+/// A concrete witness for an empty-store initial login with a refresh-bearing
+/// grant that publishes the granted pair as a `Ready` record whose metadata
+/// advertises the granted refresh presence.
+///
+/// The transition is not merely conditional on an assumed applied step: the
+/// concrete observation and worlds satisfy `step_valid`, `publication_allowed`
+/// permits publication, and the output is `Output::Publication` naming the
+/// newly committed generation and the granted pair.
+pub proof fn initial_login_refresh_grant_publishes(pair: Pair, generation: nat)
+    requires
+        pair.access != 0,
+        pair.refresh != 0,
+        generation != 0,
+    ensures
+        step_valid(
+            initial_refresh_obs(),
+            Action::Replacement(
+                pair,
+                generation,
+                Commit::Applied(Intent::Ready(generation)),
+            ),
+            initial_refresh_pre(pair),
+            initial_refresh_post(pair, generation),
+            Output::Publication(generation, pair.access, pair.refresh),
+        ),
+        initial_refresh_pre(pair).store.view.status == Status::Empty,
+        initial_refresh_post(pair, generation).store.view.status == Status::Ready,
+        initial_refresh_post(pair, generation).store.view.has_refresh,
+{
+    let pre = initial_refresh_pre(pair);
+    let post = initial_refresh_post(pair, generation);
+    let obs = initial_refresh_obs();
+    assert(replacement_allowed(pre, pair));
+    assert(grant_unconsumed(pre));
+    assert(granted_current(pre.granted, pair));
+    assert(!is_ready(pre.store.view.status));
+    assert(fresh_generation(pre.store, generation));
+    assert(applies(pre.store, Intent::Ready(generation), post.store));
+    assert(replacement_pair_matches(pair, post));
+    assert(post.granted == pre.granted);
+    assert(post.consumed == pre.consumed.push(last_grant_index(pre.granted)));
+    assert(publication_allowed(post.store.view, obs.now));
+    assert(!obs.post_commit_refused && obs.clock_consistent);
+    assert(post.witness == record_witness(pre.witness, generation));
+    assert(step_replacement(
+        obs,
+        pair,
+        generation,
+        Commit::Applied(Intent::Ready(generation)),
+        pre,
+        post,
+        Output::Publication(generation, pair.access, pair.refresh),
+    ));
+    assert(step_valid(
+        obs,
+        Action::Replacement(
+            pair,
+            generation,
+            Commit::Applied(Intent::Ready(generation)),
+        ),
+        pre,
+        post,
+        Output::Publication(generation, pair.access, pair.refresh),
+    ));
+}
+
+/// Conditional initial-login property: any valid applied empty-store
+/// replacement binds the new `Ready` record's refresh presence to the granted
+/// pair, even though the empty record advertised no refresh credential. The
+/// concrete witness `initial_login_refresh_grant_publishes` establishes that
+/// such a publishing transition exists for a refresh-bearing grant.
 pub proof fn initial_login_publishes_granted_refresh_presence(
     obs: Obs,
     pair: Pair,

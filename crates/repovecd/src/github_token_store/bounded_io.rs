@@ -5,17 +5,17 @@
 //! each storage operation on its own thread lets the caller stop waiting at the
 //! deadline, but the finished worker releases its phase when the call returns.
 //! The worker owns a duplicated descriptor for the exclusive writer lease and
-//! shares mutation state with the caller. Every filesystem mutation runs as a
-//! small closure that claims an in-flight slot; a timeout aborts the worker
-//! before deciding whether to release the lock. If the worker has not claimed
-//! the slot, its duplicate is closed and the lease is released. If it is in
-//! the closure, the duplicate is retained until that closure returns, so no
-//! write can be in flight after release. The same protocol governs every
-//! rename, including each colliding backup-preservation attempt, so no gap
-//! exists between an abort check and a rename. Cleanup of an unpublished
-//! temporary file is deferred until a stalled syscall returns, and a
-//! process-wide pool admits a bounded number of outstanding workers until each
-//! detached thread actually returns.
+//! shares mutation state with the caller. Each filesystem mutation closure
+//! claims an in-flight slot before touching files; a timeout aborts the worker
+//! and then either closes its duplicate when no mutation has started, or
+//! retains the duplicate until the closure returns. The complete atomic-write
+//! sequence (temporary create, write, flush, sync, rename, cleanup, and
+//! directory sync) is one such closure, and each numbered backup-preservation
+//! attempt including its directory sync is another. A timeout therefore never
+//! releases the lease with a filesystem write in flight, and a closure that
+//! starts claims its slot before any side effect, so no gap exists between an
+//! abort check and a write. A process-wide pool admits a bounded number of
+//! outstanding workers until each detached thread actually returns.
 
 use std::{
     sync::{
@@ -48,13 +48,13 @@ pub(crate) enum TimeoutAction {
 
 /// Shared mutation state between one caller and its storage worker.
 ///
-/// Each mutation is a small closure that the worker runs only while no
-/// timeout has aborted it. The worker claims the in-flight slot before running
-/// the closure, and the timeout handler records the abort before deciding
-/// whether to release the lease. Both sides use sequentially consistent
-/// atomic operations, so either the worker saw the abort and never starts the
+/// Each mutation is a closure that the worker runs only while no timeout has
+/// aborted it. The worker claims the in-flight slot before running the
+/// closure, and the timeout handler records the abort before deciding whether
+/// to release the lease. Both sides use sequentially consistent atomic
+/// operations, so either the worker saw the abort and never starts the
 /// mutation, or the handler sees the in-flight slot held and retains the
-/// duplicate. There is no gap between an abort check and the filesystem call
+/// duplicate. There is no gap between an abort check and a filesystem write
 /// in which the caller could release the lease beneath a mutation that is
 /// about to start.
 pub(crate) struct OperationControl {
@@ -62,6 +62,16 @@ pub(crate) struct OperationControl {
     aborted: AtomicBool,
     /// Set while the worker is inside a filesystem mutation closure.
     in_flight: AtomicBool,
+}
+
+/// One claimed mutation that releases its in-flight slot on drop.
+///
+/// The drop guard clears the slot on every exit path, including a panic, so
+/// a failed closure never leaves a stale in-flight claim behind.
+struct MutationClaim<'a>(&'a AtomicBool);
+
+impl Drop for MutationClaim<'_> {
+    fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
 }
 
 impl OperationControl {
@@ -73,27 +83,33 @@ impl OperationControl {
         }
     }
 
-    /// Runs `mutation` only when the caller has not aborted this worker.
+    /// Claims the in-flight slot unless the caller has already aborted.
     ///
-    /// The claim is taken before `mutation` starts and released as soon as it
-    /// returns, so a timeout observed during the closure retains the lease for
-    /// exactly the duration of one filesystem call. Returns `None` without
-    /// invoking `mutation` when the worker has been aborted.
-    pub(crate) fn run_mutation<T>(&self, mutation: impl FnOnce() -> T) -> Option<T> {
+    /// The caller abort and this claim each perform one sequentially
+    /// consistent write, so they are totally ordered: either this check
+    /// observes the abort and refuses the claim, or the timeout handler
+    /// observes the held slot and retains the lease.
+    fn claim(&self) -> Option<MutationClaim<'_>> {
         if self.aborted.load(Ordering::SeqCst) {
             return None;
         }
         self.in_flight.store(true, Ordering::SeqCst);
-        // Recheck after publishing the in-flight marker. If the caller abort
-        // raced the claim, the abort is already visible here; clearing the
-        // marker before returning keeps that case from reporting Retain.
         if self.aborted.load(Ordering::SeqCst) {
             self.in_flight.store(false, Ordering::SeqCst);
             return None;
         }
-        let outcome = mutation();
-        self.in_flight.store(false, Ordering::SeqCst);
-        Some(outcome)
+        Some(MutationClaim(&self.in_flight))
+    }
+
+    /// Runs `mutation` only when the caller has not aborted this worker.
+    ///
+    /// The claim is taken before `mutation` starts and released by the drop
+    /// guard when it returns, so a timeout observed during the closure retains
+    /// the lease until the complete filesystem operation finishes. Returns
+    /// `None` without invoking `mutation` when the worker has been aborted.
+    pub(crate) fn run_mutation<T>(&self, mutation: impl FnOnce() -> T) -> Option<T> {
+        let _claim = self.claim()?;
+        Some(mutation())
     }
 
     /// Decides whether a timed-out worker may release its lease duplicate,
@@ -101,8 +117,11 @@ impl OperationControl {
     ///
     /// The abort is recorded before checking the in-flight slot, and every
     /// call checks that slot afresh. A repeated timeout while a closure is
-    /// still running therefore keeps returning [`TimeoutAction::Retain`];
-    /// once no mutation is in flight, it returns [`TimeoutAction::Release`].
+    /// still running therefore keeps returning [`TimeoutAction::Retain`]; once
+    /// no mutation is in flight, a later call returns
+    /// [`TimeoutAction::Release`]. Release is a safe no-op when the worker
+    /// already called [`StorageGuard::finish_mutation`], and no caller can
+    /// close the duplicate while a closure holds the in-flight slot.
     pub(crate) fn abort_or_retain(&self) -> TimeoutAction {
         self.aborted.store(true, Ordering::SeqCst);
         if self.in_flight.load(Ordering::SeqCst) {

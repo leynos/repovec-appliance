@@ -186,10 +186,11 @@ The migration is one-way.
   TLS, cryptography, filesystem durability, or journald delivery.
 - A single lease can stay busy during device authorization; that is deliberate,
   so no write is in flight after the lease is released. A worker aborted at its
-  deadline while an uninterruptible `rename(2)` syscall is in flight keeps the
-  duplicated lock descriptor until that syscall returns; the approved
-  `A-BOUNDED` lease-hold bound therefore awaits plan-owner approval of this
-  bounded exception.
+  deadline while an uninterruptible filesystem mutation closure (the complete
+  atomic write, including its `rename(2)` and directory sync, or a backup
+  rename attempt and its directory sync) is in flight keeps the duplicated lock
+  descriptor until that closure returns; the approved `A-BOUNDED` lease-hold
+  bound therefore awaits plan-owner approval of this bounded exception.
 
 ## Architectural rationale
 

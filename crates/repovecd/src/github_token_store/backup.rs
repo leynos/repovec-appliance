@@ -35,15 +35,15 @@ where
     }
     let outcome = prepare_rename_attempts(&guard, |index| {
         let name = backup_name(index);
-        rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name)
+        rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name)?;
+        sync_directory(root)
     });
     guard.finish_mutation();
     outcome.map_err(|failure| match failure {
         RenameAttempts::Exhausted => TokenStoreError::BackupUnavailable,
         RenameAttempts::Aborted => TokenStoreError::OperationAborted,
         RenameAttempts::Io(io_error) => TokenStoreError::Write(io_error),
-    })?;
-    sync_directory(root)
+    })
 }
 
 /// Failure while attempting numbered backup renames.
@@ -57,8 +57,9 @@ enum RenameAttempts {
     Io(std::io::Error),
 }
 
-/// Attempts numbered backup renames until one succeeds, the namespace is
-/// exhausted, or a timeout aborts the worker.
+/// Attempts numbered backup renames until one succeeds (including its
+/// directory sync), the namespace is exhausted, or a timeout aborts the
+/// worker.
 fn prepare_rename_attempts(
     guard: &StorageGuard,
     mut rename: impl FnMut(u32) -> std::io::Result<()>,
@@ -90,16 +91,8 @@ fn rename_once(
     }
 }
 
-/// Syncs the store directory after a committed rename.
-fn sync_directory<E>(root: &Dir) -> Result<(), TokenStoreError<E>>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    root.open(".")
-        .map_err(TokenStoreError::Write)?
-        .sync_all()
-        .map_err(TokenStoreError::Write)
-}
+/// Syncs the store directory inside the mutation that committed the rename.
+fn sync_directory(root: &Dir) -> std::io::Result<()> { root.open(".")?.sync_all() }
 
 /// Renames `from` to `to`, failing with `AlreadyExists` rather than replacing
 /// an existing destination.

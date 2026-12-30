@@ -29,6 +29,7 @@ mod command_runner;
 mod credential_transform;
 mod errors;
 mod lease;
+mod lease_acquisition;
 mod observability;
 mod record;
 mod redaction;
@@ -221,14 +222,16 @@ where
         CredentialLease::acquire(self)
     }
 
-    /// Acquires the exclusive writer lease within `timeout`.
+    /// Acquires the exclusive writer lease, bounding the lock-file open by
+    /// `timeout`.
     ///
-    /// The bound covers both opening the stable lock file, which a stalled
-    /// directory or filesystem can block, and taking the advisory lock. On
-    /// timeout the worker is aborted before it can lock and the error is
-    /// [`LeaseError::TimedOut`], so no lease is held after the call returns.
-    /// Contention from a timed-out worker that still holds the store's
-    /// in-flight claim is mapped to [`LeaseError::Busy`].
+    /// Only the potentially blocking `open(2)` of the stable lock file runs on
+    /// the storage worker. The advisory `flock(2)` call is non-blocking and
+    /// runs in the caller after the open completes, so a timeout cannot leave
+    /// a worker that later acquires or holds the lock: an abandoned worker
+    /// that resumes drops its descriptor without locking. An in-flight claim
+    /// from another worker returns [`LeaseError::Busy`], and an open that does
+    /// not finish within `timeout` returns [`LeaseError::TimedOut`].
     pub(crate) fn acquire_lease_bounded(
         &self,
         timeout: Duration,

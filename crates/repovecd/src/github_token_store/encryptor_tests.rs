@@ -233,7 +233,8 @@ fn atomic_writes_use_unique_temporary_files_under_concurrency() {
     );
 }
 
-/// Phase that always declines the mutation, simulating a deadline abort.
+/// Phase that declines before its mutation begins, simulating a deadline
+/// abort with no filesystem side effects.
 struct DeclinedPhase;
 
 impl super::atomic_write::WritePhase for DeclinedPhase {

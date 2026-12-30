@@ -93,8 +93,11 @@
 //! second replacement after intervening retirement is refused without a new
 //! grant, and `retired_pair_requires_new_grant` shows a rejected pair cannot be
 //! re-used without one.
-//! `initial_login_publishes_granted_refresh_presence` covers an empty-store
-//! login with a refresh-bearing grant. `use_is_safe`
+//! `initial_login_publishes_granted_refresh_presence` gives the conditional
+//! metadata binding for any valid applied empty-store replacement, and the
+//! concrete witness `initial_login_refresh_grant_publishes` establishes a
+//! refresh-bearing grant transition that emits `Output::Publication`.
+//! `use_is_safe`
 //! proves a `Use` decision under the invariant satisfies the release guard and
 //! releases only the current unretired generation. `retirement_is_permanent`
 //! and `stale_rejection_preserves_store` establish retirement permanence and

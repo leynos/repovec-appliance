@@ -179,7 +179,7 @@ fn an_in_flight_mutation_retains_the_lease_until_it_returns() {
 }
 
 #[test]
-fn a_completed_mutation_may_release_the_lease_before_sync() {
+fn a_completed_mutation_reports_release_after_its_worker_returns() {
     let control = OperationControl::new();
     assert_eq!(
         control.run_mutation(|| 5),
@@ -189,7 +189,7 @@ fn a_completed_mutation_may_release_the_lease_before_sync() {
     assert_eq!(
         control.abort_or_retain(),
         TimeoutAction::Release,
-        "once the mutation returns the lease can be released before an independent sync"
+        "a completed mutation must not be reported as retaining on a later timeout"
     );
 }
 

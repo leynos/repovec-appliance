@@ -4,10 +4,11 @@
 
 Status: BLOCKED — implementation and the round-10 sequential local gates are
 complete, but `A-BOUNDED` requires explicit plan-owner approval of the bounded
-uninterruptible `rename(2)` exception or an approved persistence change. The
-2026-12-14 milestone note recorded that the original host's compiler-admission
-queue prevented a full local gate run; hosted CI results and refreshed local
-evidence are recorded in the pull request.
+uninterruptible mutation-closure exception (complete atomic write and backup
+rename with directory sync) or an approved persistence change. The 2026-12-14
+milestone note recorded that the original host's compiler-admission queue
+prevented a full local gate run; hosted CI results and refreshed local evidence
+are recorded in the pull request.
 
 This plan extends GitHub authentication so an expired credential is refreshed
 when possible and otherwise starts one new device authorization flow. Token
@@ -588,15 +589,19 @@ evidence must distinguish the two.
   decrypting, encoding, encrypting, writing its temporary file, syncing that
   temporary file, inspecting metadata, or renaming a corrupt backup, and it
   closes the duplicated lease descriptor so the advisory lock is released at
-  the deadline. The only exception is a worker already inside the single atomic
-  `rename(2)` syscall that publishes the credential: that syscall cannot be
-  cancelled through Rust or `cap_std` APIs. Releasing the lock while it is in
-  flight would allow a later writer to commit first and the older rename to
-  overwrite it, violating the plan's "no write may be in flight after the lease
-  is released" rule. The duplicate is therefore retained across `rename(2)` and
-  closed immediately when the syscall returns, before the independent directory
-  sync. This is a proposed narrowing of the approved lease-bound contract, not
-  a claim that an uninterruptible kernel rename can be aborted; approval is
+  the deadline. In the round-10 repair the complete temporary-write, rename,
+  and directory-sync sequence is one mutation closure, so the temporary write
+  and sync are no longer outside the retained window. The only exception is a
+  worker already inside an uninterruptible mutation closure: the complete
+  atomic write (temporary create, write, flush, sync, rename, cleanup, and
+  directory sync) or a backup rename attempt and its directory sync. That
+  syscall sequence cannot be cancelled through Rust or `cap_std` APIs.
+  Releasing the lock while it is in flight would allow a later writer to commit
+  first and the older rename to overwrite it, violating the plan's "no write
+  may be in flight after the lease is released" rule. The duplicate is
+  therefore retained across the closure and closed immediately when it returns.
+  This is a proposed narrowing of the approved lease-bound contract, not a
+  claim that an uninterruptible kernel rename can be aborted; approval is
   requested through the round-8 assessment. The alternative of abandoning
   exclusion was rejected.
 
@@ -613,8 +618,9 @@ evidence must distinguish the two.
   record, proving the aborted commit leaves the original credential rather than
   checking before the worker unwinds. The only remaining hold past a deadline
   is the single atomic `rename(2)` syscall; temporary-file cleanup also waits
-  for a stalled syscall to return, and the ExecPlan and developer guide state
-  that deferral explicitly. The proof model now tracks consumed grants: a
+  for a stalled syscall to return, and the round-10 repair brings temporary
+  writes and backup directory syncs into the same retained mutation closure so
+  no write runs after release. The proof model now tracks consumed grants: a
   replacement consumes the latest observed grant, a retired pair cannot be
   re-committed under a fresh generation without a new grant, and
   `replacement_requires_unconsumed_grant` plus
@@ -638,14 +644,29 @@ evidence must distinguish the two.
     with a concurrent timeout (including a repeated timeout), timeout inside a
     colliding backup rename, and timeout after a colliding rename returns but
     before the next attempt.
+  - Lease-acquisition timeout race and temporary writes reconciled. The
+    bounded acquisition worker now only opens the stable lock file; `flock`
+    and its in-flight checks run in the caller after the bounded open
+    returns, so no worker can acquire or retain the advisory lock after a
+    timeout. A deterministic delayed-open test proves the resumed worker closes
+    its descriptor without locking. The complete atomic-write sequence
+    (temporary create, write, flush, sync, rename, cleanup, and directory sync)
+    is now one claimed `run_mutation` closure, and each backup rename attempt
+    claims its directory sync inside the same closure, so no temporary-file
+    write or sync runs after lease release; the `WritePhase` trait no longer
+    exposes a pre-rename abort gap. The old claim that every filesystem
+    mutation uses `run_mutation` is corrected and the developer guide records
+    the complete closure.
   - Lease acquisition and store opening are inside the operation budget. The
     production composition root creates one `OperationBudget` before opening
     the store and uses bounded store open and bounded lease acquisition
-    (`STORAGE_TIMEOUT` capped by the remaining budget, each on the storage
-    worker). A timed store open returns storage; a timed lease acquisition
-    returns budget-exceeded without leaving a held lease, because the worker is
-    aborted before it can lock, while an in-flight claim from a timed-out
-    worker maps to busy. `LifecycleInvocation` passes the same budget into
+    (`STORAGE_TIMEOUT` capped by the remaining budget, each bounded on the
+    storage worker; the non-blocking `flock` runs in the caller after the
+    bounded lock-file open). A timed store open returns storage; a timed lease
+    acquisition returns budget-exceeded without leaving a held lease because
+    only the open runs on the worker and a delayed worker closes its descriptor
+    without locking, while an in-flight claim from another worker maps to
+    busy. `LifecycleInvocation` passes the same budget into
     `run_credential_lifecycle_with_budget` and
     `run_stored_credential_lifecycle_with_budget`, and
     `report_rejection_for_store_with_budget` continues with it; the rejection
@@ -659,16 +680,21 @@ evidence must distinguish the two.
     `replacement_pair_matches` binds the new `Ready` record's refresh presence
     to the newly granted pair, so an initial login from an empty store can
     publish a refresh-bearing grant.
-    `initial_login_publishes_granted_refresh_presence` proves this, and the
-    Rust trace model now models grants with and without a refresh credential,
-    including an initial login with refresh and a deterministic coverage label.
+    `initial_login_publishes_granted_refresh_presence` proves the conditional
+    metadata binding for any such valid applied replacement, and the concrete
+    witness `initial_login_refresh_grant_publishes` establishes an empty-store
+    refresh-bearing grant transition that emits `Output::Publication` for the
+    new generation and granted pair; the Rust trace model also models grants
+    with and without a refresh credential, including an initial login with
+    refresh and a deterministic coverage label.
   - Negative control strengthened. `replacement_requires_unconsumed_grant`
     now applies a retirement between the first and second replacement, so the
     second attempt sees `!is_ready` and still has the `granted_current` and
     non-zero access conditions; only the consumed-grant guard refuses it.
     Temporarily removing `grant_unconsumed` from `replacement_allowed` made
     both this lemma and `retired_pair_requires_new_grant` fail
-    (`52 verified, 2 errors`); restoring it returns `54 verified, 0 errors`.
+    (`52 verified, 2 errors`); restoring it, then adding the concrete
+    initial-login witness, returns `55 verified, 0 errors`.
   - Grant-identity assumption made explicit. `step_grant` is documented as
     recording whatever pair the external issuer supplies; the model proves an
     observed grant is consumed at most once and cannot be reused without a
@@ -682,15 +708,20 @@ evidence must distinguish the two.
     unchanged.
   - `A-BOUNDED` remains unresolved without plan-owner approval: the approved
     plan bounds every lease hold by the operation budget, while the plan also
-    forbids any write in flight after the lease is released. An uninterruptible
-    `rename(2)` syscall cannot be cancelled, and neither releasing the lock
-    during it nor changing the approved persistence
-    representation/mechanism is permitted without explicit approval. The
-    implementation keeps exclusion during that single syscall and releases
-    immediately after it. The proposed narrower contract recorded in rounds 8
-    and 9 still awaits explicit plan-owner approval; no human approval is
-    recorded in the pull request. `Bounded I/O` therefore cannot meet the
-    original `A-BOUNDED` bound without a decision from the plan owner.
+    forbids any write in flight after the lease is released. Uninterruptible
+    filesystem mutations (the complete atomic write including its rename and
+    directory sync, and backup preservation rename with directory sync) cannot
+    be cancelled, and neither releasing the lock during them nor changing the
+    approved persistence representation/mechanism is permitted without explicit
+    approval. The implementation keeps exclusion during those closures and
+    releases immediately after them. The proposed narrower contract recorded
+    in rounds 8 and 9 still awaits explicit plan-owner approval; no human
+    approval is recorded in the pull request. `Bounded I/O` therefore cannot
+    meet the original `A-BOUNDED` bound without a decision from the plan
+    owner.
+  - Hosted CodeScene dedup: the `tests_budget.rs` duplication reported on
+    `467d9a7` was removed with shared assertion and device-flow helpers in
+    commit `0478f04`; hosted CI on that commit is green.
 
 ## Outcomes & retrospective
 
@@ -1242,10 +1273,11 @@ cannot start within the remaining budget returns budget-exceeded without
 starting. The longest possible lease hold is therefore 17 minutes (120 seconds
 plus at most 15 minutes of device authorization), plus at most one 2-second
 reap allowance for a subprocess killed at the deadline. A storage worker that
-times out before its credential rename closes its duplicated lease descriptor
-and aborts; during the single uninterruptible `rename(2)` syscall the duplicate
-is retained to preserve exclusion and released immediately after the syscall
-returns, before the directory sync.
+times out before its credential mutation closure starts closes its duplicated
+lease descriptor and aborts; during the uninterruptible atomic-write closure
+(including `rename(2)` and directory sync) or a backup rename closure the
+duplicate is retained to preserve exclusion and released immediately after the
+closure returns.
 
 HTTP requests reuse the adapters' existing 10-second connect and 30-second
 request timeouts, with redirects disabled. The request timeout includes the

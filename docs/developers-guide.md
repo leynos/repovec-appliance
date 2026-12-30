@@ -1608,15 +1608,27 @@ inconsistent toolchain.
 `crates/repovecd/examples/token-lifecycle-test.rs` is the local demonstrator
 for this lifecycle. It never reaches GitHub. `--scenario workflow` drives the
 real lifecycle operation, OAuth and identity HTTP adapters, and encrypted store
-against a scripted loopback server through login, expiry, refresh, restart, and
-reauthentication; the shared driver is also run by
-`cargo test -p repovecd --test github_token_lifecycle_workflow`.
+in one process against a scripted loopback server through login, expiry,
+refresh, restart, interactive reauthentication, and final validation; rebuilding
+the adapters and witnesses models each restart.
+The separate process-level integration test
+`crates/repovecd/tests/github_token_lifecycle_workflow.rs` spawns
+`repovecd-token-lifecycle-probe`
+(`crates/repovecd/src/bin/token_lifecycle_probe.rs`, built with the
+`test-support` feature) once per step, so every step opens the store, takes the
+lease, and runs the lifecycle operation in a fresh operating-system process
+against the same loopback server and shared store. Run it with
+`cargo test -p repovecd --all-features --test github_token_lifecycle_workflow`.
 `--scenario journal` uses scripted in-memory adapters to emit event output for
 a journal smoke test; `--scenario corrupt-recovery` preserves a corrupt record
 and runs one explicit recovery login. `--scenario systemd-workflow` uses the
 production system-scope `systemd-creds` encryptor and succeeds only on a host
-with usable system-scope key material; the real boundary test otherwise accepts
-only explicit unsupported-host diagnostics. The example is a diagnostics
+with usable system-scope key material. The token-store tests exercise the real
+`systemd-creds` boundary directly: one accepts only explicit unsupported-host
+diagnostics when the host scope lacks key material, and another binds a private
+credential-secret directory over `/var/lib/systemd` in a rootless user-and-mount
+namespace so the same system-scope encrypt/decrypt round trip runs on a Linux
+host without privileged configuration. The example is a diagnostics
 demonstration, not a supported administration command, so do not build
 operational tooling on it.
 

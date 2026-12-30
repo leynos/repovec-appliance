@@ -1,6 +1,6 @@
-//! Rejection reporting and the real `systemd-creds` boundary.
+//! Rejection reporting for the lifecycle store adapter.
 //!
-//! They cover reported-generation retirement and explicit host limitations.
+//! They cover reported-generation retirement and busy or poisoned witnesses.
 
 use std::{error::Error, time::Instant};
 
@@ -23,9 +23,6 @@ use crate::{
     github_token_store::{
         EncryptedGitHubTokenStore,
         LeaseSession,
-        SystemCommandRunner,
-        SystemdCredsEncryptor,
-        SystemdCredsError,
         TokenStoreError,
         support::{
             FixtureError,
@@ -140,94 +137,6 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
         "failing before the lease must leave the rejected record unretired"
     );
     Ok(())
-}
-
-/// Classifies only the explicit host-capability failures accepted as an
-/// unsupported-host outcome for the real system scope.
-#[cfg(target_os = "linux")]
-fn is_unsupported_systemd_creds_host(error: &SystemdCredsError<std::io::Error>) -> bool {
-    match error {
-        SystemdCredsError::Run(io_error) => io_error.kind() == std::io::ErrorKind::NotFound,
-        SystemdCredsError::CommandFailed { stderr, .. } => {
-            let diagnostic = format!("{stderr:?}").to_ascii_lowercase();
-            [
-                "interactiveauthenticationrequired",
-                "failed to create new key",
-                "no such file or directory",
-                "not supported",
-                "failed to determine local credential host secret",
-            ]
-            .iter()
-            .any(|marker| diagnostic.contains(marker))
-        }
-        _ => false,
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn the_real_systemd_creds_boundary_round_trips_or_fails_closed() {
-    let directory = tempfile::tempdir().expect("a temporary directory should be created");
-    let root = camino::Utf8Path::from_path(directory.path()).expect("the temporary path is UTF-8");
-    let encryptor = SystemdCredsEncryptor::new(SystemCommandRunner);
-    let store =
-        EncryptedGitHubTokenStore::open(root, encryptor).expect("the token store should open");
-    let lease = store.acquire_lease().expect("the lease should be free");
-
-    match lease.commit_record(
-        &stored(
-            CredentialStatus::Ready,
-            RecordShape::plain("gho_host_secret", 1, 100),
-        ),
-        TEST_TIMEOUT,
-    ) {
-        Ok(()) => {
-            drop(lease);
-            let reloaded = store.acquire_lease().expect("the lease should be free");
-            let loaded = LeaseSession::new(&reloaded)
-                .load(TEST_TIMEOUT)
-                .expect("the real boundary should decrypt the record");
-            let expected_access = "gho_host_secret";
-            let LoadedCredential::Versioned {
-                status,
-                credential,
-                metadata,
-            } = loaded
-            else {
-                panic!("the real systemd-creds round trip must return a versioned record");
-            };
-            assert_eq!(
-                status,
-                CredentialStatus::Ready,
-                "the round trip must preserve the durable status"
-            );
-            assert_eq!(
-                credential.access_token.secret(),
-                expected_access,
-                "the round trip must preserve the access secret"
-            );
-            assert_eq!(
-                credential.refresh_token, None,
-                "the round trip must preserve the absent refresh token"
-            );
-            assert_eq!(
-                metadata.generation,
-                CredentialGeneration::from_u128(1),
-                "the round trip must preserve the generation"
-            );
-        }
-        Err(TokenStoreError::Encrypt(error)) if is_unsupported_systemd_creds_host(&error) => {
-            // A host without usable system-scope key material cannot exercise
-            // the real boundary; this is an explicit unsupported-host outcome,
-            // not a failure of the adapter.
-            let diagnostic = format!("{error:?}");
-            assert!(
-                !diagnostic.contains("gho_host_secret"),
-                "systemd-creds diagnostics must stay redacted: {diagnostic}"
-            );
-        }
-        Err(other) => panic!("unexpected systemd-creds failure: {other:?}"),
-    }
 }
 
 #[cfg(unix)]

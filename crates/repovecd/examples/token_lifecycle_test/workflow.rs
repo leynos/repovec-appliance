@@ -1,11 +1,13 @@
-//! Process-level local-server workflow for the GitHub token lifecycle.
+//! In-process local-server workflow for the GitHub token lifecycle.
 //!
-//! Each step models a fresh process: it opens the real encrypted store,
-//! acquires the lease, builds the real OAuth and identity HTTP adapters, and
-//! calls the real lifecycle operation against one scripted loopback server.
-//! The sequence covers interactive login, access expiry with refresh, restart
-//! with live identity validation, and reauthentication after a rejected
-//! refresh. The example and an integration test share this driver.
+//! Each step opens the real encrypted store, acquires the lease, builds the
+//! real OAuth and identity HTTP adapters, and calls the real lifecycle
+//! operation against one scripted loopback server, modelling a restart by
+//! rebuilding those adapters in the same process. The sequence covers
+//! interactive login, access expiry with refresh, restart with live identity
+//! validation, and interactive reauthentication after a rejected refresh. The
+//! separate process-level integration test drives the same steps through the
+//! `repovecd-token-lifecycle-probe` binary.
 
 use std::{cell::Cell, error::Error, time::Duration};
 
@@ -64,10 +66,19 @@ enum StepExpectation {
         /// Generation before the refresh.
         previous: CredentialGeneration,
     },
-    /// Restart validates and keeps the same generation.
+    /// Interactive reauthentication replaces the retired pair.
+    Reauthenticate {
+        /// Generation before reauthentication.
+        previous: CredentialGeneration,
+    },
+    /// A fresh process validates and keeps the same generation.
     Restart {
         /// Generation before the restart.
         expected: CredentialGeneration,
+        /// Token the validation must release.
+        secret: &'static str,
+        /// Label used in assertions and status checks.
+        label: &'static str,
     },
 }
 
@@ -76,7 +87,8 @@ impl StepExpectation {
     const fn label(&self) -> &'static str {
         match self {
             Self::Refresh { .. } => "refresh",
-            Self::Restart { .. } => "restart",
+            Self::Reauthenticate { .. } => "reauthentication",
+            Self::Restart { label, .. } => label,
         }
     }
 
@@ -86,7 +98,14 @@ impl StepExpectation {
         let generation = issued.generation;
         match self {
             Self::Refresh { previous } => secret == "gho_refresh_access" && generation != *previous,
-            Self::Restart { expected } => secret == "gho_refresh_access" && generation == *expected,
+            Self::Reauthenticate { previous } => {
+                secret == "gho_reauth_access" && generation != *previous
+            }
+            Self::Restart {
+                expected,
+                secret: expected_secret,
+                ..
+            } => *expected_secret == issued.token.secret() && generation == *expected,
         }
     }
 }
@@ -214,13 +233,15 @@ where
         self.require_step(
             StepExpectation::Restart {
                 expected: refreshed.generation,
+                secret: "gho_refresh_access",
+                label: "restart",
             },
             &restarted,
         )
     }
 
     /// Expires access again and checks a rejected refresh retires for reauth.
-    fn reauthenticate(&self) -> Result<(), Box<dyn Error>> {
+    fn rejected_refresh(&self) -> Result<(), Box<dyn Error>> {
         advance(self.clock, self.wall, Duration::from_secs(3_670))?;
         let rejected = self.invoke(None);
         let error = rejected
@@ -236,6 +257,51 @@ where
             StoredStatus::Versioned(CredentialStatus::NeedsDeviceFlow),
             "reauthentication",
         )
+    }
+
+    /// Runs one interactive reauthentication and checks the new pair commits.
+    fn complete_reauthentication(
+        &self,
+        refreshed: &IssuedUserToken,
+    ) -> Result<IssuedUserToken, Box<dyn Error>> {
+        let prompts = Cell::new(0_u32);
+        let present = |_prompt: &DeviceLoginPrompt| {
+            prompts.set(prompts.get().saturating_add(1));
+        };
+        let reauthenticated = self.invoke(Some(&present))?;
+        require(
+            prompts.get() == 1,
+            "reauthentication must present one device-login prompt",
+        )?;
+        self.require_step(
+            StepExpectation::Reauthenticate {
+                previous: refreshed.generation,
+            },
+            &reauthenticated,
+        )?;
+        self.verify_ciphertext(&["gho_reauth_access", "ghr_reauth_refresh"])?;
+        Ok(reauthenticated)
+    }
+
+    /// Validates the reauthenticated credential from a fresh process.
+    fn verify_reauthentication(
+        &self,
+        reauthenticated: &IssuedUserToken,
+    ) -> Result<(), Box<dyn Error>> {
+        let validated = self.step(10)?;
+        self.require_step(
+            StepExpectation::Restart {
+                expected: reauthenticated.generation,
+                secret: "gho_reauth_access",
+                label: "post-reauthentication validation",
+            },
+            &validated,
+        )
+    }
+
+    /// Checks the stored ciphertext stays opaque for the listed secrets.
+    fn verify_ciphertext(&self, secrets: &[&str]) -> Result<(), Box<dyn Error>> {
+        require_ciphertext_opaque(self.root, secrets)
     }
 }
 
@@ -270,7 +336,9 @@ where
     let login = workflow.login()?;
     let refreshed = workflow.refresh(&login)?;
     workflow.restart(&refreshed)?;
-    workflow.reauthenticate()?;
+    workflow.rejected_refresh()?;
+    let reauthenticated = workflow.complete_reauthentication(&refreshed)?;
+    workflow.verify_reauthentication(&reauthenticated)?;
     let requests = server.requests();
     require_requests(&requests)?;
     Ok(())

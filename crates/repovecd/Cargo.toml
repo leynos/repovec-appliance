@@ -4,6 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# Declare both binaries: the probe needs a feature requirement, and an explicit
+# `[[bin]]` list beside auto-discovery would duplicate the probe target.
+autobins = false
+
+[[bin]]
+name = "repovecd"
+path = "src/main.rs"
+
+[[bin]]
+name = "repovecd-token-lifecycle-probe"
+path = "src/bin/token_lifecycle_probe.rs"
+required-features = ["test-support"]
 
 [features]
 # Exposes crate-private traversal seams to integration tests. It adds no
@@ -31,7 +43,8 @@ tracing-subscriber.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-# Enable the crate's own test seam for its test targets only.
+# Enable the crate's own test seam and the process-level lifecycle probe for
+# its test targets only.
 repovecd = { path = ".", features = ["test-support"] }
 googletest.workspace = true
 insta.workspace = true

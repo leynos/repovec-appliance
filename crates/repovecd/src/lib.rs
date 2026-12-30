@@ -24,6 +24,8 @@ mod github_rest;
 pub mod github_token_lifecycle;
 pub mod github_token_store;
 pub mod repository_listing_command;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 #[cfg(test)]
 mod tracing_test;

@@ -359,4 +359,7 @@ mod record_tests;
 #[path = "tests_support.rs"]
 mod support;
 #[cfg(test)]
+#[path = "systemd_creds_tests.rs"]
+mod systemd_creds_tests;
+#[cfg(test)]
 mod tests;

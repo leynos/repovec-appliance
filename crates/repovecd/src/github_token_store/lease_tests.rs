@@ -2,7 +2,10 @@
 //!
 //! They cover reported-generation retirement and busy or poisoned witnesses.
 
-use std::{error::Error, time::Instant};
+use std::{
+    error::Error,
+    time::{Duration, Instant},
+};
 
 #[cfg(unix)]
 use cap_std::fs_utf8::PermissionsExt;
@@ -22,6 +25,7 @@ use crate::{
     },
     github_token_store::{
         EncryptedGitHubTokenStore,
+        LeaseError,
         LeaseSession,
         TokenStoreError,
         support::{
@@ -314,6 +318,34 @@ fn an_exhausted_backup_namespace_fails_closed(
         read_root_file(&fixture.root, credential_file)?,
         b"corrupt",
         "a failed preservation must leave the corrupt record in place"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "fallible fixture setup reports through assertion diagnostics"
+)]
+fn bounded_acquisition_returns_busy_when_another_lease_is_held(
+    store_fixture: Result<StoreFixture, FixtureError>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = store_fixture?;
+    let held = fixture.store.acquire_lease()?;
+
+    let contender = fixture.store.acquire_lease_bounded(Duration::from_secs(5));
+
+    assert!(
+        matches!(contender, Err(LeaseError::Busy)),
+        "a bounded acquisition must report contention rather than waiting, got {:?}",
+        contender.map(|_| ())
+    );
+    drop(held);
+    let reacquired = fixture.store.acquire_lease_bounded(Duration::from_secs(5));
+    assert!(
+        reacquired.is_ok(),
+        "releasing the held lease must let the bounded acquisition succeed, got {:?}",
+        reacquired.map(|_| ())
     );
     Ok(())
 }

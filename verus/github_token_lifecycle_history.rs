@@ -163,7 +163,6 @@ pub open spec fn grant_unconsumed(world: World) -> bool {
 pub open spec fn replacement_allowed(world: World, pair: Pair) -> bool {
     !is_ready(world.store.view.status) && grant_unconsumed(world)
         && granted_current(world.granted, pair) && pair.access != 0
-        && (world.store.view.has_refresh <==> pair.refresh != 0)
 }
 
 /// Returns the process witness after recording `generation` as witnessed.

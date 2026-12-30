@@ -19,8 +19,9 @@ pub const NON_INTERACTIVE_BUDGET: Duration = Duration::from_secs(120);
 /// authorization.
 pub const DEVICE_FLOW_EXTENSION_LIMIT: Duration = Duration::from_mins(15);
 
-/// Fixed limit for one storage load or commit, capped by the budget.
-pub(crate) const STORAGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Fixed limit for one storage step, including opening the store and
+/// acquiring its lease, capped by the budget.
+pub const STORAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Smallest remaining budget a step may start with.
 const MINIMUM_STEP: Duration = Duration::from_secs(1);

@@ -72,6 +72,12 @@ impl Model {
                 "a ready stored pair must match the current grant; store={:?}",
                 self.store,
             );
+            let refresh_matches = record_has_refresh(&self.store) == pair.refresh.is_some();
+            prop_assert!(
+                refresh_matches,
+                "a stored refresh presence must match its pair identity; store={:?}",
+                self.store,
+            );
             let consumed = latest_index.is_some_and(|index| self.consumed.contains(&index));
             prop_assert!(
                 consumed,
@@ -133,6 +139,13 @@ impl Model {
             }
         }
     }
+}
+
+/// Returns whether a stored record advertises a refresh credential.
+fn record_has_refresh(store: &Store) -> bool {
+    store
+        .stored_record()
+        .is_some_and(|record| record.metadata.has_refresh)
 }
 
 /// Maps a store to the retirement state for its current record.

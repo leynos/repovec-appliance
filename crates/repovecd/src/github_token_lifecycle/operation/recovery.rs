@@ -35,8 +35,7 @@ use super::{
     Recovery,
     Retirement,
     check_cancel,
-    released,
-    support::publication_check,
+    support::{publication_check, released},
     wall_now,
 };
 use crate::github_device_flow::{DeviceFlowApi, Sleeper};

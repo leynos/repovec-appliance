@@ -12,7 +12,7 @@
 //! generation source are the same adapters the lifecycle operation documents;
 //! nothing here makes a policy decision.
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use monotony::MonotonicClock;
 use repovec_core::github_oauth::{
     ClientId,
@@ -32,17 +32,22 @@ use crate::{
         GitHubIdentityClient,
         IssuedUserToken,
         LifecycleCategory,
+        LifecycleInvocation,
         LifecycleRequest,
         LifecycleRuntime,
+        NON_INTERACTIVE_BUDGET,
         NeverCancelled,
+        OperationBudget,
         OsGenerationSource,
+        STORAGE_TIMEOUT,
         SystemWallClock,
         WitnessRegistry,
-        report_rejection_for_store,
-        run_stored_credential_lifecycle,
+        report_rejection_for_store_with_budget,
+        run_stored_credential_lifecycle_with_budget,
     },
     github_token_store::{
         CredentialEncryptor,
+        CredentialLease,
         EncryptedGitHubTokenStore,
         LeaseError,
         SystemCommandRunner,
@@ -200,11 +205,17 @@ where
         &self,
         root: &Utf8Path,
     ) -> Result<IssuedUserToken, CredentialError> {
-        let store = EncryptedGitHubTokenStore::open(root, self.adapters.encryptor.clone())
-            .map_err(|error| user_store(error.to_string(), LifecycleCategory::Storage))?;
-        let lease = store
-            .acquire_lease()
-            .map_err(|error| user_store(error.to_string(), lease_category(&error)))?;
+        let budget = OperationBudget::new(&self.adapters.clock, NON_INTERACTIVE_BUDGET);
+        let open_timeout = budget
+            .step_limit(STORAGE_TIMEOUT)
+            .ok_or_else(budget_exceeded_store)?;
+        let store = EncryptedGitHubTokenStore::open_bounded(
+            Utf8PathBuf::from(root),
+            self.adapters.encryptor.clone(),
+            open_timeout,
+        )
+        .map_err(store_open_category)?;
+        let lease = acquire_lease(&store, &budget)?;
         let runtime = LifecycleRuntime {
             http: &self.adapters.http,
             device_api: &self.adapters.device_api,
@@ -219,8 +230,17 @@ where
             client_id: self.client_id.clone(),
             scopes: Vec::new(),
         };
-        run_stored_credential_lifecycle(&runtime, &lease, &request, &EnsureMode::NonInteractive)
-            .map_err(|failure| user_store(failure.to_string(), failure.category()))
+        let mode = EnsureMode::NonInteractive;
+        run_stored_credential_lifecycle_with_budget(
+            LifecycleInvocation {
+                runtime: &runtime,
+                request: &request,
+                mode: &mode,
+                budget,
+            },
+            &lease,
+        )
+        .map_err(|failure| user_store(failure.to_string(), failure.category()))
     }
 
     fn report_rejection(
@@ -234,12 +254,56 @@ where
         self.witnesses
             .clear(generation)
             .map_err(|_| LifecycleCategory::Configuration)?;
-        let store = EncryptedGitHubTokenStore::open(root, self.adapters.encryptor.clone())
-            .map_err(|_| LifecycleCategory::Storage)?;
-        report_rejection_for_store(&store, &self.witnesses, generation, &self.adapters.clock)
+        let budget = OperationBudget::new(&self.adapters.clock, NON_INTERACTIVE_BUDGET);
+        let open_timeout = budget
+            .step_limit(STORAGE_TIMEOUT)
+            .ok_or(LifecycleCategory::BudgetExceeded)?;
+        let store = EncryptedGitHubTokenStore::open_bounded(
+            Utf8PathBuf::from(root),
+            self.adapters.encryptor.clone(),
+            open_timeout,
+        )
+        .map_err(|error| match store_open_category(error) {
+            CredentialError::UserStore { category, .. } => category,
+            CredentialError::StandardInput { .. } => LifecycleCategory::Storage,
+        })?;
+        report_rejection_for_store_with_budget(&store, &self.witnesses, generation, &budget)
             .map(|_decision| ())
             .map_err(|failure| failure.category())
     }
+}
+
+/// Acquires the exclusive lease within the remaining operation budget.
+///
+/// Opening the lock file and taking the advisory lock share the caller's
+/// deadline; a lease timeout is reported as budget-exceeded rather than as a
+/// storage failure, so every budgeted step uses one category.
+fn acquire_lease<'a, E>(
+    store: &'a EncryptedGitHubTokenStore<E>,
+    budget: &OperationBudget<'_>,
+) -> Result<CredentialLease<'a, E>, CredentialError>
+where
+    E: CredentialEncryptor + Send + Sync + 'static,
+{
+    let timeout = budget
+        .step_limit(STORAGE_TIMEOUT)
+        .ok_or_else(budget_exceeded_store)?;
+    store
+        .acquire_lease_bounded(timeout)
+        .map_err(|error| user_store(error.to_string(), lease_category(&error)))
+}
+
+/// Maps a store-open failure onto its user-visible category.
+pub(super) fn store_open_category(error: impl std::fmt::Display) -> CredentialError {
+    user_store(error.to_string(), LifecycleCategory::Storage)
+}
+
+/// Builds the sanitized budget-exceeded credential failure.
+fn budget_exceeded_store() -> CredentialError {
+    user_store(
+        "the GitHub credential operation budget was exhausted".to_owned(),
+        LifecycleCategory::BudgetExceeded,
+    )
 }
 
 /// Maps an adapter construction failure onto a sanitized configuration error.
@@ -251,9 +315,10 @@ fn adapter_configuration(error: &impl ToString) -> CredentialError {
 ///
 /// Only contention is busy; a lock file that cannot be opened or locked is a
 /// storage failure.
-const fn lease_category(error: &LeaseError) -> LifecycleCategory {
+pub(super) const fn lease_category(error: &LeaseError) -> LifecycleCategory {
     match error {
         LeaseError::Busy => LifecycleCategory::Busy,
+        LeaseError::TimedOut(_) => LifecycleCategory::BudgetExceeded,
         LeaseError::Open(_) | LeaseError::Lock(_) => LifecycleCategory::Storage,
     }
 }

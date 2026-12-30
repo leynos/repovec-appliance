@@ -65,10 +65,13 @@
 //!   that grant must not already have been consumed by an earlier replacement
 //!   (`grant_unconsumed`, tracked in `World::consumed`), so a retired or
 //!   rotated pair cannot be re-committed under a fresh generation without a new
-//!   external grant. Grants are observed only while the store is not `Ready`. A
-//!   failed replacement commit emits nothing, and an applied replacement
-//!   publishes only when the post-commit freshness check passes and the
-//!   observation does not record a post-commit cancellation or budget refusal.
+//!   external grant. The replacement record's refresh metadata is matched to
+//!   the newly granted pair, not the recovered record's metadata, so an initial
+//!   login from an empty store can publish a refresh-bearing grant. Grants are
+//!   observed only while the store is not `Ready`. A failed replacement commit
+//!   emits nothing, and an applied replacement publishes only when the
+//!   post-commit freshness check passes and the observation does not record a
+//!   post-commit cancellation or budget refusal.
 //! - `github_token_lifecycle_proof`, `github_token_lifecycle_history_proof`,
 //!   `github_token_lifecycle_step_proof`, and
 //!   `github_token_lifecycle_trace_proof` establish the theorems.
@@ -87,9 +90,11 @@
 //! publication never mixes identities, `granted_current_contains` relates
 //! the most-recent-grant condition to membership in grant history,
 //! `replacement_requires_unconsumed_grant` is the negative control showing a
-//! second replacement is refused without a new grant, and
-//! `retired_pair_requires_new_grant` shows a rejected pair cannot be re-used
-//! without one. `use_is_safe`
+//! second replacement after intervening retirement is refused without a new
+//! grant, and `retired_pair_requires_new_grant` shows a rejected pair cannot be
+//! re-used without one.
+//! `initial_login_publishes_granted_refresh_presence` covers an empty-store
+//! login with a refresh-bearing grant. `use_is_safe`
 //! proves a `Use` decision under the invariant satisfies the release guard and
 //! releases only the current unretired generation. `retirement_is_permanent`
 //! and `stale_rejection_preserves_store` establish retirement permanence and
@@ -100,9 +105,13 @@
 //! or journald. Its external assumptions are GitHub's token and rotation
 //! semantics, truthful clock adapters, exclusive-lock semantics, fresh random
 //! generations as described above, and atomic old-or-new persistence of the
-//! complete record. The grant-provenance condition binds a replacement pair to
-//! the most recent grant observed in the model; it does not authenticate that
-//! grant or prove production's HTTP exchange. The production bridge is
+//! complete record, and fresh external grant identities: `step_grant` accepts
+//! whatever pair the issuer supplies, so the model proves an observed grant is
+//! consumed at most once and cannot be reused without a later grant event, not
+//! that the external issuer supplies a distinct pair for each new grant. The
+//! grant-provenance condition binds a replacement pair to the most recent grant
+//! observed in the model; it does not authenticate that grant or prove
+//! production's HTTP exchange. The production bridge is
 //! exercised by the Rust tests in `repovec_core::github_oauth::lifecycle` and
 //! `repovecd::github_token_lifecycle`, while `model_relation_tests` is only
 //! sampled consistency against a separate transcription, not formal

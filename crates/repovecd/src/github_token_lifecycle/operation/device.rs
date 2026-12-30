@@ -25,9 +25,7 @@ use super::{
     Recovery,
     check_cancel,
     commit::map_device_flow_failure,
-    mark_current_witness,
-    released,
-    support::publication_check,
+    support::{mark_current_witness, publication_check, released},
 };
 use crate::github_device_flow::{
     DeviceFlowApi,

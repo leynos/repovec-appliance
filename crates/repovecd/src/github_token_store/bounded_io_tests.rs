@@ -113,45 +113,83 @@ fn a_timed_out_worker_keeps_a_guard_until_it_finishes() {
 }
 
 #[test]
-fn an_aborted_preparing_worker_releases_and_never_writes() {
+fn an_aborted_preparing_worker_releases_and_never_mutates() {
     let control = OperationControl::new();
     assert_eq!(
         control.abort_or_retain(),
         TimeoutAction::Release,
-        "a preparing worker must be safely abandoned on timeout"
+        "a worker outside any mutation must be safely abandoned on timeout"
+    );
+    let mut ran = false;
+    let result = control.run_mutation(|| {
+        ran = true;
+        7
+    });
+    assert!(
+        result.is_none() && !ran,
+        "an aborted worker must refuse the mutation closure without invoking it"
     );
     assert!(
-        !control.begin_write(),
-        "an aborted worker must not start a filesystem write"
+        control.run_mutation(|| 1).is_none(),
+        "a second mutation attempt after the timeout must also be refused"
     );
 }
 
 #[test]
-fn a_writing_worker_retains_the_lease() {
-    let control = OperationControl::new();
-    assert!(
-        control.begin_write(),
-        "a preparing worker must be allowed to begin writing"
+fn an_in_flight_mutation_retains_the_lease_until_it_returns() {
+    let control = Arc::new(OperationControl::new());
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let worker_control = Arc::clone(&control);
+    let worker_entered = Arc::clone(&entered);
+    let worker_release = Arc::clone(&release);
+    let worker = std::thread::spawn(move || {
+        worker_control.run_mutation(|| {
+            let _arrived = worker_entered.wait();
+            let _released = worker_release.wait();
+            11
+        })
+    });
+    let _worker_in_mutation = entered.wait();
+    assert_eq!(
+        control.abort_or_retain(),
+        TimeoutAction::Retain,
+        "a timeout while the mutation closure is running must retain the lease"
     );
     assert_eq!(
         control.abort_or_retain(),
         TimeoutAction::Retain,
-        "a worker that began writing must keep the lease until it finishes"
+        "a repeated timeout while the same mutation is still running must also retain"
+    );
+    let _finish = release.wait();
+    assert_eq!(
+        worker.join().expect("the mutation worker must finish"),
+        Some(11),
+        "an in-flight mutation must still return its result"
+    );
+    assert_eq!(
+        control.abort_or_retain(),
+        TimeoutAction::Release,
+        "a later timeout after the mutation returns observes no running closure"
+    );
+    assert!(
+        control.run_mutation(|| 1).is_none(),
+        "the first timeout remains recorded, so no later mutation may start"
     );
 }
 
 #[test]
-fn a_committed_worker_may_release_the_lease_before_directory_sync() {
+fn a_completed_mutation_may_release_the_lease_before_sync() {
     let control = OperationControl::new();
-    assert!(
-        control.begin_write(),
-        "a preparing worker must be allowed to begin writing"
+    assert_eq!(
+        control.run_mutation(|| 5),
+        Some(5),
+        "a mutation must run exactly once while the worker is not aborted"
     );
-    control.finish_mutation();
     assert_eq!(
         control.abort_or_retain(),
         TimeoutAction::Release,
-        "after rename returns the worker must not retain the lease during directory sync"
+        "once the mutation returns the lease can be released before an independent sync"
     );
 }
 

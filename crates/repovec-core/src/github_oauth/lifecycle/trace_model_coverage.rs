@@ -27,6 +27,39 @@ enum ValidationAcceptance {
     NotAccepted,
 }
 
+/// Prompting permission of one deterministic case.
+#[derive(Clone, Copy)]
+enum PromptingPermission {
+    /// The invocation may prompt.
+    Interactive,
+    /// The invocation must not prompt.
+    NonInteractive,
+}
+
+impl PromptingPermission {
+    /// Returns whether this permission is interactive.
+    const fn is_interactive(self) -> bool { matches!(self, Self::Interactive) }
+}
+
+/// External grant outcome of one deterministic case.
+#[derive(Clone, Copy)]
+enum GrantOutcome {
+    /// No grant is returned.
+    None,
+    /// A grant carries an access credential only.
+    AccessOnly,
+    /// A grant carries an access and a refresh credential.
+    WithRefresh,
+}
+
+impl GrantOutcome {
+    /// Returns whether the external grant succeeds.
+    const fn succeeds(self) -> bool { !matches!(self, Self::None) }
+
+    /// Returns whether the granted credential carries a refresh token.
+    const fn has_refresh(self) -> bool { matches!(self, Self::WithRefresh) }
+}
+
 /// Whether cancellation or budget refused publication after commit.
 #[derive(Clone, Copy)]
 enum PostCommit {
@@ -47,11 +80,11 @@ struct Case {
     /// Whether a post-commit refusal prevents publication.
     post_commit: PostCommit,
     /// Prompting permission.
-    interactive: bool,
+    prompting: PromptingPermission,
     /// Client configuration.
     client_configured: bool,
-    /// Whether the external grant succeeds.
-    grant: bool,
+    /// External grant outcome.
+    grant: GrantOutcome,
     /// Advertised access lifetime on a grant.
     fresh_lifetime: Option<u64>,
     /// Injected persistence outcome.
@@ -69,9 +102,9 @@ impl Default for Case {
             validation: 0,
             validation_acceptance: ValidationAcceptance::Accepted,
             post_commit: PostCommit::Allowed,
-            interactive: true,
+            prompting: PromptingPermission::Interactive,
             client_configured: true,
-            grant: false,
+            grant: GrantOutcome::None,
             fresh_lifetime: None,
             persistence: Persistence::Succeeded,
             failure_stage: CommitStage::Initial,
@@ -91,9 +124,10 @@ impl Case {
                 ValidationAcceptance::Accepted
             ),
             post_commit_refused: matches!(self.post_commit, PostCommit::Refused),
-            interactive: self.interactive,
+            interactive: self.prompting.is_interactive(),
             client_configured: self.client_configured,
-            grant: self.grant,
+            grant: self.grant.succeeds(),
+            grant_refresh: self.grant.has_refresh(),
             fresh_lifetime: self.fresh_lifetime,
             persistence: self.persistence,
             failure_stage: self.failure_stage,
@@ -141,7 +175,7 @@ fn empty_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
     let mut empty = Model::new(None);
     let empty_ops = [
         Case {
-            grant: true,
+            grant: GrantOutcome::WithRefresh,
             fresh_lifetime: Some(3_600),
             ..Case::default()
         }
@@ -153,7 +187,7 @@ fn empty_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
         }
         .op(),
         Case {
-            interactive: false,
+            prompting: PromptingPermission::NonInteractive,
             client_configured: false,
             ..Case::default()
         }
@@ -179,7 +213,7 @@ fn refreshable_history_coverage() -> Result<BTreeSet<&'static str>, TestCaseErro
         Case::default().op(),
         Case {
             offset: 100,
-            grant: true,
+            grant: GrantOutcome::AccessOnly,
             fresh_lifetime: Some(3_600),
             persistence: Persistence::FailedOld,
             failure_stage: CommitStage::Publication,
@@ -188,14 +222,14 @@ fn refreshable_history_coverage() -> Result<BTreeSet<&'static str>, TestCaseErro
         .op(),
         Op::Restart,
         Case {
-            interactive: false,
+            prompting: PromptingPermission::NonInteractive,
             client_configured: false,
             persistence: Persistence::FailedNew,
             ..Case::default()
         }
         .op(),
         Case {
-            grant: false,
+            grant: GrantOutcome::None,
             ..Case::default()
         }
         .op(),
@@ -217,7 +251,7 @@ fn report_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
 fn round8_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
     let mut covered = single_refreshable_coverage(Case {
         offset: 100,
-        grant: true,
+        grant: GrantOutcome::AccessOnly,
         fresh_lifetime: Some(3_600),
         post_commit: PostCommit::Refused,
         ..Case::default()
@@ -229,36 +263,48 @@ fn round8_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
     Ok(covered)
 }
 
+/// Returns labels reached by deterministic single-operation cases.
+fn single_case_coverage() -> Result<BTreeSet<&'static str>, TestCaseError> {
+    let cases = [
+        Case {
+            validation: 2,
+            client_configured: false,
+            ..Case::default()
+        },
+        Case {
+            offset: 100,
+            grant: GrantOutcome::AccessOnly,
+            fresh_lifetime: Some(0),
+            ..Case::default()
+        },
+        Case {
+            offset: 100,
+            grant: GrantOutcome::AccessOnly,
+            fresh_lifetime: Some(60),
+            storage_advance: 60,
+            ..Case::default()
+        },
+        Case {
+            offset: 100,
+            grant: GrantOutcome::AccessOnly,
+            fresh_lifetime: Some(3_600),
+            persistence: Persistence::FailedOld,
+            ..Case::default()
+        },
+    ];
+    let mut covered = BTreeSet::new();
+    for case in cases {
+        covered.extend(single_refreshable_coverage(case)?);
+    }
+    Ok(covered)
+}
+
 #[test]
 fn deterministic_histories_cover_every_state_and_action() -> Result<(), TestCaseError> {
     let mut covered = empty_coverage()?;
     covered.extend(refreshable_history_coverage()?);
-    covered.extend(single_refreshable_coverage(Case {
-        validation: 2,
-        client_configured: false,
-        ..Case::default()
-    })?);
-    covered.extend(single_refreshable_coverage(Case {
-        offset: 100,
-        grant: true,
-        fresh_lifetime: Some(0),
-        ..Case::default()
-    })?);
-    covered.extend(single_refreshable_coverage(Case {
-        offset: 100,
-        grant: true,
-        fresh_lifetime: Some(60),
-        storage_advance: 60,
-        ..Case::default()
-    })?);
+    covered.extend(single_case_coverage()?);
     covered.extend(round8_coverage()?);
-    covered.extend(single_refreshable_coverage(Case {
-        offset: 100,
-        grant: true,
-        fresh_lifetime: Some(3_600),
-        persistence: Persistence::FailedOld,
-        ..Case::default()
-    })?);
     covered.extend(report_coverage()?);
 
     let required = [
@@ -291,6 +337,8 @@ fn deterministic_histories_cover_every_state_and_action() -> Result<(), TestCase
         "witness:recorded",
         "witness:cleared",
         "grant:recorded",
+        "grant:with-refresh",
+        "grant:without-refresh",
     ];
     for label in required {
         prop_assert!(

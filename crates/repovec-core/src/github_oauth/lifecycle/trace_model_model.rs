@@ -223,6 +223,7 @@ impl Model {
             interactive,
             client_configured,
             grant,
+            grant_refresh,
             fresh_lifetime,
             persistence,
             failure_stage,
@@ -244,6 +245,7 @@ impl Model {
         let plan = GrantPlan {
             time: evidence.time,
             grant: *grant,
+            grant_refresh: *grant_refresh,
             fresh_lifetime: *fresh_lifetime,
             persistence: *persistence,
             failure_stage: *failure_stage,

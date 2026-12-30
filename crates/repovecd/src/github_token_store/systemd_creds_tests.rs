@@ -175,6 +175,7 @@ fn is_unsupported_namespace_failure(diagnostic: &str) -> bool {
         "mount: permission denied",
         "mount: operation not permitted",
         "setting up uid map: permission denied",
+        "write failed /proc/self/uid_map: operation not permitted",
     ]
     .iter()
     .any(|marker| lowered.contains(marker))
@@ -318,4 +319,22 @@ fn is_unsupported_host_failure(diagnostic: &str) -> bool {
     ]
     .iter()
     .any(|marker| lowered.contains(marker))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_namespace_probe_classifies_only_explicit_namespace_denials() {
+    assert!(
+        is_unsupported_namespace_failure(
+            "CommandFailed { stderr: LossyStderr(\"unshare: write failed /proc/self/uid_map: \
+             Operation not permitted\") }"
+        ),
+        "a uid_map write denial must classify as an unsupported namespace capability"
+    );
+    assert!(
+        !is_unsupported_namespace_failure(
+            "CommandFailed { stderr: LossyStderr(\"Failed to decrypt: Invalid argument\") }"
+        ),
+        "an unrelated transform failure must not be classified as an unsupported namespace"
+    );
 }

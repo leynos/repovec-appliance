@@ -17,9 +17,10 @@ static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Phase boundary the caller controls around the atomic rename.
 pub(super) trait WritePhase {
-    /// Starts the mutation phase, returning false when the write is refused.
-    fn begin_write(&mut self) -> bool;
-    /// Marks the atomic rename as returned.
+    /// Runs the atomic rename when the caller has not aborted the worker.
+    /// Returns `None` without renaming once the worker is aborted.
+    fn run_mutation<T>(&mut self, mutation: impl FnOnce() -> T) -> Option<T>;
+    /// Releases the writer lease after the rename returns.
     fn finish_mutation(&mut self);
 }
 
@@ -29,7 +30,7 @@ struct AlwaysCommit;
 
 #[cfg(test)]
 impl WritePhase for AlwaysCommit {
-    fn begin_write(&mut self) -> bool { true }
+    fn run_mutation<T>(&mut self, mutation: impl FnOnce() -> T) -> Option<T> { Some(mutation()) }
 
     fn finish_mutation(&mut self) {}
 }
@@ -41,16 +42,17 @@ pub(super) fn write_atomically(root: &Dir, filename: &str, contents: &[u8]) -> s
     write_atomically_checked(root, filename, contents, &mut AlwaysCommit).map(|_committed| ())
 }
 
-/// Writes and syncs a temporary credential before asking `phase` to start the
-/// filesystem mutation, then atomically renames it into place.
+/// Writes and syncs a temporary credential before asking `phase` to run the
+/// atomic rename into place.
 ///
-/// Returns `Ok(false)` without touching the credential when `begin_write`
-/// declines. For example, a storage worker aborted at its deadline prepares
-/// its temporary file while the lock can still be released, and only calls
-/// `begin_write` for the final rename. `finish_mutation` is called as soon as
-/// the rename syscall returns, before the directory sync, so the writer lease
-/// is not held across an uninterruptible sync. The temporary file is removed
-/// when the commit is declined or the rename fails.
+/// Returns `Ok(false)` without touching the credential when `phase` refuses
+/// the mutation because the worker was aborted. For example, a storage worker
+/// aborted at its deadline prepares its temporary file while the lock can
+/// still be released, and only asks the phase to run the rename once it is
+/// ready. `finish_mutation` is called as soon as the rename syscall returns,
+/// before the directory sync, so the writer lease is not held across an
+/// uninterruptible sync. The temporary file is removed when the rename is
+/// refused or fails.
 pub(super) fn write_atomically_checked(
     root: &Dir,
     filename: &str,
@@ -67,11 +69,10 @@ pub(super) fn write_atomically_checked(
         remove_temp(root, &temp_name);
         return Err(error);
     }
-    if !phase.begin_write() {
+    let Some(renamed) = phase.run_mutation(|| root.rename(&temp_name, root, filename)) else {
         remove_temp(root, &temp_name);
         return Ok(false);
-    }
-    let renamed = root.rename(&temp_name, root, filename);
+    };
     phase.finish_mutation();
     if let Err(error) = renamed {
         remove_temp(root, &temp_name);

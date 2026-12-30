@@ -185,7 +185,11 @@ The migration is one-way.
 - The proof covers the abstract relation and the executable mirror, not HTTP,
   TLS, cryptography, filesystem durability, or journald delivery.
 - A single lease can stay busy during device authorization; that is deliberate,
-  so no write is in flight after the lease is released.
+  so no write is in flight after the lease is released. A worker aborted at its
+  deadline while an uninterruptible `rename(2)` syscall is in flight keeps the
+  duplicated lock descriptor until that syscall returns; the approved
+  `A-BOUNDED` lease-hold bound therefore awaits plan-owner approval of this
+  bounded exception.
 
 ## Architectural rationale
 

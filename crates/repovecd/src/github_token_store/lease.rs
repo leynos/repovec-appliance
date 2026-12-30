@@ -21,7 +21,7 @@ use std::{
 
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt;
-use cap_std::fs_utf8::{File, OpenOptions};
+use cap_std::fs_utf8::{Dir, File, OpenOptions};
 use repovec_core::github_oauth::lifecycle::{CredentialStatus, ReadyCredential};
 use thiserror::Error;
 
@@ -30,8 +30,11 @@ use super::{
     EncryptedGitHubTokenStore,
     LoadedRecord,
     StorageGuard,
+    StorageTimeout,
     StoredRecord,
+    TimeoutAction,
     TokenStoreError,
+    run_with_timeout,
 };
 use crate::{
     github_device_flow::TokenStore,
@@ -53,6 +56,29 @@ pub enum LeaseError {
     /// The operating system refused the advisory lock.
     #[error("failed to lock the GitHub credential file")]
     Lock(#[source] std::io::Error),
+    /// Opening or locking the lock file did not finish within its deadline.
+    #[error("acquiring the GitHub credential lock exceeded its deadline")]
+    TimedOut(#[source] StorageTimeout),
+}
+
+/// Failure while opening and locking one lock file.
+enum LockAttempt {
+    /// Another operation currently holds the lease.
+    Busy,
+    /// Opening the lock file failed.
+    OpenFailed(std::io::Error),
+    /// The operating system refused the advisory lock.
+    LockFailed(std::io::Error),
+}
+
+impl From<LockAttempt> for LeaseError {
+    fn from(attempt: LockAttempt) -> Self {
+        match attempt {
+            LockAttempt::Busy => Self::Busy,
+            LockAttempt::OpenFailed(error) => Self::Open(error),
+            LockAttempt::LockFailed(error) => Self::Lock(error),
+        }
+    }
 }
 
 /// Takes the advisory exclusive lock without waiting.
@@ -62,21 +88,55 @@ pub enum LeaseError {
 /// other platform reports a lock failure rather than silently writing without
 /// exclusion.
 #[cfg(unix)]
-fn take_exclusive_lock(lock: &File) -> Result<(), LeaseError> {
+fn take_exclusive_lock(lock: &File) -> Result<(), LockAttempt> {
     match rustix::fs::flock(lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(()),
-        Err(error) if error == rustix::io::Errno::WOULDBLOCK => Err(LeaseError::Busy),
-        Err(error) => Err(LeaseError::Lock(error.into())),
+        Err(error) if error == rustix::io::Errno::WOULDBLOCK => Err(LockAttempt::Busy),
+        Err(error) => Err(LockAttempt::LockFailed(error.into())),
     }
 }
 
 /// Reports that advisory locking is unavailable on this platform.
 #[cfg(not(unix))]
-fn take_exclusive_lock(_lock: &File) -> Result<(), LeaseError> {
-    Err(LeaseError::Lock(std::io::Error::new(
+fn take_exclusive_lock(_lock: &File) -> Result<(), LockAttempt> {
+    Err(LockAttempt::LockFailed(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "advisory file locking requires a Unix platform",
     )))
+}
+
+/// Opens the stable lock file and takes its non-blocking exclusive lock.
+///
+/// This runs on the bounded storage worker, so even a stalled directory or
+/// filesystem open cannot hold the caller past its step deadline. The
+/// returned descriptor owns the advisory lock; dropping it releases the lock.
+fn open_and_lock(
+    root: &Dir,
+    in_flight: &AtomicBool,
+    aborted: &AtomicBool,
+) -> Result<File, LockAttempt> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let lock = root
+        .open_with(LOCK_FILE, &options)
+        .map_err(LockAttempt::OpenFailed)?;
+    if is_aborted_or_in_flight(in_flight, aborted) {
+        return Err(LockAttempt::Busy);
+    }
+    take_exclusive_lock(&lock)?;
+    if is_aborted_or_in_flight(in_flight, aborted) {
+        return Err(LockAttempt::Busy);
+    }
+    Ok(lock)
+}
+
+/// Reports whether a timed-out worker or a still-running worker blocks a new
+/// lease from taking the advisory lock.
+fn is_aborted_or_in_flight(in_flight: &AtomicBool, aborted: &AtomicBool) -> bool {
+    aborted.load(std::sync::atomic::Ordering::SeqCst)
+        || in_flight.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Non-secret lifecycle status observed under the exclusive lease.
@@ -122,27 +182,52 @@ where
     /// as `Busy` even while the worker has closed its lock duplicate and
     /// momentarily released the file lock to unwind.
     pub(super) fn acquire(store: &'a EncryptedGitHubTokenStore<E>) -> Result<Self, LeaseError> {
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let lock = store
-            .root
-            .open_with(LOCK_FILE, &options)
-            .map_err(LeaseError::Open)?;
-        let in_flight = store.in_flight.clone();
-        if in_flight.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(LeaseError::Busy);
-        }
-        take_exclusive_lock(&lock)?;
-        if in_flight.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(LeaseError::Busy);
-        }
+        let lock = open_and_lock(&store.root, &store.in_flight, &AtomicBool::new(false))?;
         Ok(Self {
             store,
             lock,
-            in_flight,
+            in_flight: store.in_flight.clone(),
         })
+    }
+
+    /// Opens the stable lock file and takes a non-blocking exclusive lock,
+    /// returning [`LeaseError::TimedOut`] when opening or locking does not
+    /// finish within `timeout`.
+    ///
+    /// The caller's step deadline bounds the work on a worker thread: if the
+    /// timeout fires, the worker is marked aborted and can no longer lock the
+    /// file, so no lease is held after the error is returned. A lock that was
+    /// nevertheless taken by a racing worker is released when that worker's
+    /// discarded descriptor drops.
+    pub(super) fn acquire_bounded(
+        store: &'a EncryptedGitHubTokenStore<E>,
+        timeout: Duration,
+    ) -> Result<Self, LeaseError> {
+        let root = store.root.try_clone().map_err(LeaseError::Open)?;
+        let in_flight = store.in_flight.clone();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let worker_aborted = Arc::clone(&aborted);
+        let abort_flag = Arc::clone(&aborted);
+        let outcome = run_with_timeout(
+            timeout,
+            move || {
+                abort_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                TimeoutAction::Release
+            },
+            move || open_and_lock(&root, &in_flight, &worker_aborted),
+        );
+        match outcome {
+            Ok(Ok(lock)) => Ok(Self {
+                store,
+                lock,
+                in_flight: store.in_flight.clone(),
+            }),
+            Ok(Err(attempt)) => Err(attempt.into()),
+            Err(_) if store.in_flight.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err(LeaseError::Busy)
+            }
+            Err(expired) => Err(LeaseError::TimedOut(expired)),
+        }
     }
 
     /// Takes the store's in-flight slot and duplicates the locked descriptor

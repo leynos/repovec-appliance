@@ -16,12 +16,19 @@ mod session;
 mod witness;
 
 pub use adapters::{OsGenerationSource, SystemWallClock};
-pub use budget::{DEVICE_FLOW_EXTENSION_LIMIT, NON_INTERACTIVE_BUDGET};
+pub use budget::{
+    DEVICE_FLOW_EXTENSION_LIMIT,
+    NON_INTERACTIVE_BUDGET,
+    OperationBudget,
+    STORAGE_TIMEOUT,
+};
 pub use failure::{ConfigurationError, LifecycleCategory, LifecycleFailure};
 pub use http::{GitHubCredentialHttp, GitHubIdentityClient};
+use operation::report_rejection_with_budget;
 pub use operation::{
     EnsureMode,
     IssuedUserToken,
+    LifecycleInvocation,
     LifecycleRequest,
     LifecycleRuntime,
     RejectionReportError,
@@ -30,7 +37,9 @@ pub use operation::{
     rejection_unrecorded,
     report_rejection,
     run_credential_lifecycle,
+    run_credential_lifecycle_with_budget,
     run_stored_credential_lifecycle,
+    run_stored_credential_lifecycle_with_budget,
 };
 use repovec_core::github_oauth::lifecycle::{CredentialGeneration, RejectionDecision};
 pub use session::{
@@ -72,16 +81,47 @@ pub fn report_rejection_for_store<E>(
 where
     E: CredentialEncryptor + Send + Sync + 'static,
 {
+    let budget = OperationBudget::new(clock, NON_INTERACTIVE_BUDGET);
+    report_rejection_for_store_with_budget(store, witnesses, reported, &budget)
+}
+
+/// Reports a rejection through the store under a caller-owned operation
+/// budget.
+///
+/// The budget also bounds opening the stable lock file and acquiring the
+/// exclusive lease, so a composition root that created the budget before
+/// opening the store keeps one deadline across opening, lease acquisition,
+/// loading, and retirement. A lease timeout is reported as budget-exceeded;
+/// a poisoned registry still fails closed before any lease is acquired.
+///
+/// # Errors
+///
+/// Returns [`LifecycleFailure::Busy`] when another operation holds the lease,
+/// [`LifecycleFailure::BudgetExceeded`] when the budget cannot start or finish
+/// lease acquisition or a storage step, and a storage or configuration failure
+/// otherwise.
+pub fn report_rejection_for_store_with_budget<E>(
+    store: &EncryptedGitHubTokenStore<E>,
+    witnesses: &WitnessRegistry,
+    reported: CredentialGeneration,
+    budget: &OperationBudget<'_>,
+) -> Result<RejectionDecision, LifecycleFailure<TokenStoreError<E::Error>, std::convert::Infallible>>
+where
+    E: CredentialEncryptor + Send + Sync + 'static,
+{
     // The reporting process saw this generation rejected, so any witness it
     // held stops being evidence of acceptance even when the lease cannot be
     // taken. A poisoned registry fails closed before any lease is acquired.
     witnesses
         .clear(reported)
         .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
-    match store.acquire_lease() {
+    let lease_timeout = budget
+        .step_limit(STORAGE_TIMEOUT)
+        .ok_or(LifecycleFailure::BudgetExceeded)?;
+    match store.acquire_lease_bounded(lease_timeout) {
         Ok(lease) => {
             let session = LeaseSession::new(&lease);
-            report_rejection(&session, witnesses, reported, clock).map_err(|report_error| {
+            report_rejection_with_budget(&session, reported, budget).map_err(|report_error| {
                 match report_error {
                     RejectionReportError::Witness(witness_error) => {
                         LifecycleFailure::Configuration(ConfigurationError::Witness(witness_error))
@@ -97,6 +137,7 @@ where
             rejection_unrecorded(reported);
             Err(LifecycleFailure::Busy)
         }
+        Err(LeaseError::TimedOut(_)) => Err(LifecycleFailure::BudgetExceeded),
         Err(_) => Err(LifecycleFailure::Configuration(
             ConfigurationError::Request {
                 reason: "credential lease unavailable",

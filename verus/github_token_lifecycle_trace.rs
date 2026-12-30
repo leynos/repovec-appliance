@@ -219,9 +219,10 @@ pub open spec fn step_device_retire(
         && output == Output::None
 }
 
-/// Returns whether a replacement pair is consistent with its Ready view, was
-/// the most recent external grant, and that grant has not been consumed by an
-/// earlier replacement.
+/// Returns whether a replacement pair is consistent with its Ready view and
+/// was the most recent external grant; consumption of that grant is enforced
+/// separately by `replacement_allowed` and the consumed-history update in
+/// `step_replacement`.
 pub open spec fn replacement_pair_matches(pair: Pair, world: World) -> bool {
     pair.access != 0
         && same_pair(world.pair, pair)
@@ -307,11 +308,14 @@ pub open spec fn step_reject(
 /// The grant does not change the durable store or the currently held pair; it
 /// extends the grant provenance history with the complete pair so a later
 /// replacement can commit and publish exactly that pair. A grant is observed
-/// only while recovering from a retired or unfinished-refresh record, never
-/// while a `Ready` record already holds the latest grant. A refresh grant also
-/// carries no refresh credential when the recovered record advertised none;
-/// the production kernel accepts only the complete granted pair for the new
-/// record.
+/// only while recovering from an empty, retired, or unfinished-refresh record,
+/// never while a `Ready` record already holds the latest grant. The grant's
+/// refresh presence is independent of the recovered record's metadata; the
+/// published record is matched to the granted pair by
+/// `replacement_pair_matches`. External grant identity is an assumption, not
+/// a proved property: `step_grant` accepts any pair offered by the issuer, and
+/// the model only enforces that an observed grant is consumed at most once
+/// unless a later grant event supplies another pair.
 pub open spec fn step_grant(
     pair: Pair,
     pre: World,

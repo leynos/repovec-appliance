@@ -18,6 +18,7 @@ pub(crate) use super::{
     WitnessRegistry,
     report_rejection,
     run_credential_lifecycle,
+    run_credential_lifecycle_with_budget,
     session::{
         CommittedCredential,
         CredentialSession,
@@ -44,5 +45,7 @@ mod event_cases;
 mod operation_cases;
 mod publication_cases;
 mod recovery_cases;
+mod rejection_budget_cases;
 mod rejection_cases;
+mod shared_budget_cases;
 mod storage_budget_cases;

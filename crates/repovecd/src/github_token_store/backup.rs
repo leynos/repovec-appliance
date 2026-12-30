@@ -33,9 +33,6 @@ where
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(TokenStoreError::Write(error)),
     }
-    if !guard.begin_write() {
-        return Err(TokenStoreError::OperationAborted);
-    }
     let outcome = prepare_rename_attempts(&guard, |index| {
         let name = backup_name(index);
         rename_noreplace(root, GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, &name)
@@ -50,6 +47,7 @@ where
 }
 
 /// Failure while attempting numbered backup renames.
+#[derive(Debug)]
 enum RenameAttempts {
     /// Every numbered backup name was already taken.
     Exhausted,
@@ -82,10 +80,10 @@ fn rename_once(
     rename: &mut impl FnMut(u32) -> std::io::Result<()>,
     index: u32,
 ) -> Result<bool, RenameAttempts> {
-    if guard.is_aborted() {
+    let Some(renamed) = guard.run_mutation(|| rename(index)) else {
         return Err(RenameAttempts::Aborted);
-    }
-    match rename(index) {
+    };
+    match renamed {
         Ok(()) => Ok(true),
         Err(failure) if failure.kind() == ErrorKind::AlreadyExists => Ok(false),
         Err(failure) => Err(RenameAttempts::Io(failure)),
@@ -143,9 +141,8 @@ mod tests {
     use super::*;
     use crate::github_token_store::bounded_io::{StorageGuard, TimeoutAction};
 
-    #[test]
-    fn a_retry_loop_stops_after_an_abort_between_collisions() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
+    /// Opens a temporary directory with a lock descriptor and a guard.
+    fn lock_fixture(tempdir: &tempfile::TempDir) -> (Dir, StorageGuard) {
         let root = camino::Utf8PathBuf::try_from(tempdir.path().to_path_buf())
             .expect("temporary path must be UTF-8");
         let cap_root = Dir::open_ambient_dir(&root, ambient_authority()).expect("open root");
@@ -153,10 +150,13 @@ mod tests {
         let cap_lock = cap_root.open("lock").expect("open cap lock");
         let guard = StorageGuard::duplicate(&cap_lock, &Arc::new(AtomicBool::new(false)))
             .expect("duplicate guard");
-        assert!(
-            guard.begin_write(),
-            "the backup loop must start in the writing phase"
-        );
+        (cap_root, guard)
+    }
+
+    #[test]
+    fn a_timeout_during_a_colliding_rename_retains_and_stops_retries() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let (_root, guard) = lock_fixture(&tempdir);
         let mut attempts = 0_u32;
         let outcome = prepare_rename_attempts(&guard, |_index| {
             attempts += 1;
@@ -164,7 +164,7 @@ mod tests {
             assert_eq!(
                 guard.abort_on_timeout(),
                 TimeoutAction::Retain,
-                "a writing worker must retain its lease on timeout"
+                "a worker inside a colliding rename must retain its lease on timeout"
             );
             Err(std::io::Error::new(ErrorKind::AlreadyExists, "collision"))
         });
@@ -175,6 +175,51 @@ mod tests {
         assert_eq!(
             attempts, 1,
             "no second rename attempt may follow the timeout"
+        );
+    }
+
+    #[test]
+    fn an_abort_after_a_colliding_rename_prevents_the_next_attempt() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let (root, guard) = lock_fixture(&tempdir);
+        let mut attempts = 0_u32;
+        let first = rename_once(
+            &guard,
+            &mut |index| {
+                attempts += 1;
+                assert_eq!(index, 0, "the first attempt must use the first backup name");
+                Err(std::io::Error::new(ErrorKind::AlreadyExists, "collision"))
+            },
+            0,
+        );
+        assert!(
+            matches!(first, Ok(false)),
+            "the colliding rename must report a name collision, got {first:?}"
+        );
+        assert_eq!(
+            guard.abort_on_timeout(),
+            TimeoutAction::Release,
+            "a timeout between rename attempts observes no mutation in flight"
+        );
+        let second = rename_once(
+            &guard,
+            &mut |_index| {
+                attempts += 1;
+                Ok(())
+            },
+            1,
+        );
+        assert!(
+            matches!(second, Err(RenameAttempts::Aborted)),
+            "the next attempt must observe the abort instead of renaming, got {second:?}"
+        );
+        assert_eq!(
+            attempts, 1,
+            "an abort after the first attempt must prevent the next rename"
+        );
+        assert!(
+            root.metadata(GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE).is_err(),
+            "no rename may run after the timeout between attempts"
         );
     }
 }

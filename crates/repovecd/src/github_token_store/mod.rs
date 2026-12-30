@@ -12,7 +12,10 @@
 //! reader. The store exposes only the record codec, the exclusive lease, and
 //! the `systemd-creds` encryption boundary.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
@@ -122,7 +125,7 @@ pub struct EncryptedGitHubTokenStore<E> {
     /// Store-wide in-flight slot shared by every lease and worker on this
     /// store, so a timed-out worker keeps later acquisitions busy until it
     /// returns.
-    in_flight: Arc<std::sync::atomic::AtomicBool>,
+    in_flight: Arc<AtomicBool>,
 }
 
 impl<E> EncryptedGitHubTokenStore<E>
@@ -152,12 +155,46 @@ where
     /// ```
     pub fn open(root: &Utf8Path, encryptor: E) -> Result<Self, TokenStoreError<E::Error>> {
         Dir::open_ambient_dir(root, ambient_authority())
-            .map(|opened_root| Self {
-                root: opened_root,
-                encryptor: Arc::new(encryptor),
-                in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            })
+            .map(|opened_root| Self::from_root(opened_root, encryptor))
             .map_err(TokenStoreError::OpenRoot)
+    }
+
+    /// Opens a token store rooted at `root` within `timeout`.
+    ///
+    /// Opening the directory can block on a stalled filesystem, so the work
+    /// runs on the bounded storage worker. A timeout returns
+    /// [`TokenStoreError::TimedOut`] without creating a usable store.
+    pub(crate) fn open_bounded(
+        root: Utf8PathBuf,
+        encryptor: E,
+        timeout: Duration,
+    ) -> Result<Self, TokenStoreError<E::Error>> {
+        let root_path = root;
+        let shared_encryptor = Arc::new(encryptor);
+        let worker_encryptor = Arc::clone(&shared_encryptor);
+        let outcome = run_with_timeout(
+            timeout,
+            || TimeoutAction::Release,
+            move || {
+                Dir::open_ambient_dir(&root_path, ambient_authority())
+                    .map(|opened_root| Self::from_root(opened_root, worker_encryptor))
+                    .map_err(TokenStoreError::OpenRoot)
+            },
+        );
+        match outcome {
+            Ok(Ok(store)) => Ok(store),
+            Ok(Err(error)) => Err(error),
+            Err(expired) => Err(TokenStoreError::TimedOut(expired)),
+        }
+    }
+
+    /// Wraps an already opened root capability and encryptor as a store.
+    fn from_root(root: Dir, encryptor: impl Into<Arc<E>>) -> Self {
+        Self {
+            root,
+            encryptor: encryptor.into(),
+            in_flight: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// Acquires the exclusive writer lease without waiting.
@@ -182,6 +219,24 @@ where
     /// ```
     pub fn acquire_lease(&self) -> Result<CredentialLease<'_, E>, LeaseError> {
         CredentialLease::acquire(self)
+    }
+
+    /// Acquires the exclusive writer lease within `timeout`.
+    ///
+    /// The bound covers both opening the stable lock file, which a stalled
+    /// directory or filesystem can block, and taking the advisory lock. On
+    /// timeout the worker is aborted before it can lock and the error is
+    /// [`LeaseError::TimedOut`], so no lease is held after the call returns.
+    /// Contention from a timed-out worker that still holds the store's
+    /// in-flight claim is mapped to [`LeaseError::Busy`].
+    pub(crate) fn acquire_lease_bounded(
+        &self,
+        timeout: Duration,
+    ) -> Result<CredentialLease<'_, E>, LeaseError> {
+        if self.in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(LeaseError::Busy);
+        }
+        CredentialLease::acquire_bounded(self, timeout)
     }
 
     /// Returns the relative credential filename.

@@ -47,7 +47,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns the store failure when the retirement cannot be committed.
+/// Returns the store failure when the retirement cannot be committed, or
+/// budget-exceeded when the budget cannot start the next storage step.
 pub fn report_rejection<St: CredentialSession>(
     session: &St,
     witnesses: &WitnessRegistry,
@@ -58,6 +59,20 @@ pub fn report_rejection<St: CredentialSession>(
     // held for it is no longer evidence of acceptance.
     witnesses.clear(reported)?;
     let budget = OperationBudget::new(clock, NON_INTERACTIVE_BUDGET);
+    report_rejection_with_budget(session, reported, &budget)
+}
+
+/// Reports a rejection under a caller-owned operation budget.
+///
+/// The caller clears the rejected generation's witness before any storage
+/// step, so a composed path that opens the store and acquires the lease first
+/// can pass that same budget here without a second witness clear. Every
+/// storage step draws its limit from the remaining budget.
+pub(crate) fn report_rejection_with_budget<St: CredentialSession>(
+    session: &St,
+    reported: CredentialGeneration,
+    budget: &OperationBudget<'_>,
+) -> Result<RejectionDecision, RejectionReportError<St::Error>> {
     let load_timeout = budget
         .step_limit(STORAGE_TIMEOUT)
         .ok_or(RejectionReportError::BudgetExceeded)?;

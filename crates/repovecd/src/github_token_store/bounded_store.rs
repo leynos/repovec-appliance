@@ -3,9 +3,9 @@
 //! The methods in this module run record reads, writes, and corrupt-record
 //! preservation on a worker thread within the caller's operation deadline. A
 //! worker holds a duplicated lease descriptor and an in-flight claim until it
-//! finishes; a timeout before any filesystem mutation aborts the worker and
-//! releases that duplicate safely. Keeping this adapter code separate keeps the
-//! store root module focused on the small public API.
+//! finishes; a timeout aborts the worker, releasing that duplicate only when
+//! no mutation closure is in flight. Keeping this adapter code separate keeps
+//! the store root module focused on the small public API.
 
 use std::{
     sync::Arc,

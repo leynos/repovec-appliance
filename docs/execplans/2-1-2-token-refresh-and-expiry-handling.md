@@ -2,11 +2,12 @@
 
 ## Status and purpose
 
-Status: COMPLETE — implementation and focused validation completed on
-2026-12-14. The full local sequential gate suite could not be completed on that
-host because the compiler-admission queue remained saturated; hosted CI results
-are recorded separately in the pull request. Merge is recorded in the pull
-request.
+Status: BLOCKED — implementation and the round-10 sequential local gates are
+complete, but `A-BOUNDED` requires explicit plan-owner approval of the bounded
+uninterruptible `rename(2)` exception or an approved persistence change. The
+2026-12-14 milestone note recorded that the original host's compiler-admission
+queue prevented a full local gate run; hosted CI results and refreshed local
+evidence are recorded in the pull request.
 
 This plan extends GitHub authentication so an expired credential is refreshed
 when possible and otherwise starts one new device authorization flow. Token
@@ -621,6 +622,75 @@ evidence must distinguish the two.
   `make verus` reports `53 verified, 0 errors`. The narrower lease contract
   recorded in round 8 remains a proposed deviation for `A-BOUNDED`, awaiting
   plan-owner approval; the implementation otherwise meets the approved plan.
+
+- 2026-12-30 (review round 10): Resolved the round-9 assessment findings.
+  - Backup timeout race closed. `OperationControl` now keeps one `aborted`
+    flag and one `in_flight` slot with sequentially consistent atomics. Every
+    filesystem mutation runs through `run_mutation`, which refuses after an
+    abort, claims the in-flight slot before calling the closure, rechecks the
+    abort, runs the closure, and clears the slot on return. `abort_or_retain`
+    records the abort first and then decides `Retain` only when a closure holds
+    the slot; repeated timeout checks while the same closure is still running
+    continue to retain. Each numbered backup rename attempt uses this protocol,
+    so there is no gap between an abort check and a rename syscall; a timeout
+    between attempts releases the lease and prevents every later rename.
+    Deterministic tests cover abort before a mutation, an in-flight mutation
+    with a concurrent timeout (including a repeated timeout), timeout inside a
+    colliding backup rename, and timeout after a colliding rename returns but
+    before the next attempt.
+  - Lease acquisition and store opening are inside the operation budget. The
+    production composition root creates one `OperationBudget` before opening
+    the store and uses bounded store open and bounded lease acquisition
+    (`STORAGE_TIMEOUT` capped by the remaining budget, each on the storage
+    worker). A timed store open returns storage; a timed lease acquisition
+    returns budget-exceeded without leaving a held lease, because the worker is
+    aborted before it can lock, while an in-flight claim from a timed-out
+    worker maps to busy. `LifecycleInvocation` passes the same budget into
+    `run_credential_lifecycle_with_budget` and
+    `run_stored_credential_lifecycle_with_budget`, and
+    `report_rejection_for_store_with_budget` continues with it; the rejection
+    path bounds lease acquisition the same way. Tests prove an exhausted shared
+    budget starts no load or HTTP call, a later refresh and its commits receive
+    only the remaining budget, and production open, contention, and
+    bounded-acquisition refusals map to the expected categories without sending
+    a request.
+  - Replacement-proof domain corrected. `replacement_allowed` no longer
+    requires the recovered record's refresh metadata to match the granted pair;
+    `replacement_pair_matches` binds the new `Ready` record's refresh presence
+    to the newly granted pair, so an initial login from an empty store can
+    publish a refresh-bearing grant.
+    `initial_login_publishes_granted_refresh_presence` proves this, and the
+    Rust trace model now models grants with and without a refresh credential,
+    including an initial login with refresh and a deterministic coverage label.
+  - Negative control strengthened. `replacement_requires_unconsumed_grant`
+    now applies a retirement between the first and second replacement, so the
+    second attempt sees `!is_ready` and still has the `granted_current` and
+    non-zero access conditions; only the consumed-grant guard refuses it.
+    Temporarily removing `grant_unconsumed` from `replacement_allowed` made
+    both this lemma and `retired_pair_requires_new_grant` fail
+    (`52 verified, 2 errors`); restoring it returns `54 verified, 0 errors`.
+  - Grant-identity assumption made explicit. `step_grant` is documented as
+    recording whatever pair the external issuer supplies; the model proves an
+    observed grant is consumed at most once and cannot be reused without a
+    later grant event, while distinct pair identities from the external issuer
+    remain an explicit assumption in the proof module, ExecPlan, and developer
+    guide.
+  - Namespace probe classification completed: the hosted runner reports
+    `unshare: write failed /proc/self/uid_map: Operation not permitted`, which
+    is now classified as an explicit unsupported-host capability failure rather
+    than an unexpected probe error; the direct host-scope path remains
+    unchanged.
+  - `A-BOUNDED` remains unresolved without plan-owner approval: the approved
+    plan bounds every lease hold by the operation budget, while the plan also
+    forbids any write in flight after the lease is released. An uninterruptible
+    `rename(2)` syscall cannot be cancelled, and neither releasing the lock
+    during it nor changing the approved persistence
+    representation/mechanism is permitted without explicit approval. The
+    implementation keeps exclusion during that single syscall and releases
+    immediately after it. The proposed narrower contract recorded in rounds 8
+    and 9 still awaits explicit plan-owner approval; no human approval is
+    recorded in the pull request. `Bounded I/O` therefore cannot meet the
+    original `A-BOUNDED` bound without a decision from the plan owner.
 
 ## Outcomes & retrospective
 

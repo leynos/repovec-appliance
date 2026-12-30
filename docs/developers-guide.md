@@ -1565,15 +1565,17 @@ The proof inventory is:
   (`invalidation_blocks_release`); the output-history contract
   (`step_preserves_invariant`, `step_outputs_safe`, `trace_safety`,
   `failed_replacement_emits_nothing`, `publication_is_one_complete_pair`, and
-  `post_commit_refusal_leaves_ready_without_output`); validation witness
-  recording only after acceptance (`step_accept_validation`); current-grant
-  provenance with consumed-grant tracking (`granted_current_contains`,
-  `replacement_pair_matches`, `consumed_push_contains_current`,
-  `replacement_requires_unconsumed_grant`, and
+  `post_commit_refusal_leaves_ready_without_output`); initial login from an
+  empty store publishing a refresh-bearing grant with matching new-record
+  metadata (`initial_login_publishes_granted_refresh_presence`); validation
+  witness recording only after acceptance (`step_accept_validation`);
+  current-grant provenance with consumed-grant tracking
+  (`granted_current_contains`, `replacement_pair_matches`,
+  `consumed_push_contains_current`, `replacement_requires_unconsumed_grant`, and
   `retired_pair_requires_new_grant`); and checked deadline arithmetic
   (`checked_deadline_refines_math`,
   `checked_deadline_rejects_oversized_duration`). `make verus` reports
-  `53 verified, 0 errors`.
+  `54 verified, 0 errors`.
 - The generation invariant tracks both issued (`used`) and `retired` labels.
   A replacement or invalidation requires a non-zero label absent from both
   histories, and invalidation records the previous label as retired as well as
@@ -1582,7 +1584,11 @@ The proof inventory is:
   premise; under independent uniform draws its probability per draw is at most
   `(labels issued so far) / 2^128`. The model also assumes atomic old-or-new
   persistence of a complete record after a failed write, well-formed decodable
-  metadata, truthful clock adapters, and exclusive store ownership.
+  metadata, truthful clock adapters, exclusive store ownership, and fresh
+  external grant identities: `step_grant` records any pair supplied by the
+  issuer, so the model proves a grant is consumed at most once and cannot be
+  reused without a later grant event, but it does not prove that the external
+  issuer supplies a distinct pair for each new grant.
 - The proof does not cover HTTP, TLS, cryptography, filesystem durability,
   journald delivery, or monotonic elapsed-time expiry. The model carries only
   wall-clock deadline evidence; an absent access deadline is explicitly "no
@@ -1591,14 +1597,18 @@ The proof inventory is:
   records a validation witness only on `AcceptValidation` with an `Accepted`
   result, requires a replacement pair to match the most recent observed grant
   and consumes that grant so a retired or rotated pair cannot be re-committed
-  under a fresh generation without a new grant, and models a post-commit
-  refusal that leaves a durable `Ready` record without a witness or output. The
-  Rust kernel is compared directly with the independent relation in
+  under a fresh generation without a new grant, matches the replacement
+  record's refresh metadata to the newly granted pair rather than to the old
+  record (so an initial login from an empty store can publish a refresh-bearing
+  grant), and models a post-commit refusal that leaves a durable `Ready` record
+  without a witness or output. The Rust kernel is compared directly with the
+  independent relation in
   `repovec_core::github_oauth::lifecycle::model_relation_tests`, and the
   separate model over generated histories in `trace_model` applies both bounds,
   generates histories of length 0 to 128 with failed persistence, validation
-  acceptance or rejection, post-commit refusal, and restart, and records
-  deterministic coverage of every state and action.
+  acceptance or rejection, post-commit refusal, grants with and without a
+  refresh credential, and restart, and records deterministic coverage of every
+  state and action, including an initial login with a refresh-bearing grant.
 
 Run `make install-verus` once, then `make verus`. Both `make install-verus` and
 `make install-z3` use `uv`; the solver environment is recreated with
@@ -1748,15 +1758,22 @@ validation's HTTP response, and before and after legacy migration, as well as
 between device-flow polls; a polling wait runs in 250 ms slices, re-samples the
 remaining budget before each slice, and aborts without finishing the interval
 when cancellation or expiry leaves it unfit. A request already in flight ends
-at its own deadline. The lease's longest hold is therefore the budget plus the
-bounded reap allowance of a killed credential command, except that a worker
-aborted at its deadline retains its duplicated lease descriptor during the
-single uninterruptible `rename(2)` syscall and releases it immediately after
-that syscall returns; every other preparatory storage step releases the
-duplicate at the deadline. An aborted worker removes its unpublished temporary
-file only after that stalled call returns, and a process-wide pool caps how
-many detached storage workers can be outstanding so repeated deadlines against
-a stalled filesystem cannot accumulate unbounded threads.
+at its own deadline. The composition root creates the budget before opening the
+store, then bounds opening the store root, opening the stable lock file, and
+taking the advisory lock each on the storage worker within `STORAGE_TIMEOUT`
+capped by the remaining budget. A timed store open is reported as storage; a
+timed lease acquisition is reported as budget-exceeded, while an in-flight
+claim from a timed-out worker is reported as busy. No lease is held after a
+lease timeout because the worker is aborted before it can lock. The lease's
+longest hold is therefore the budget plus the bounded reap allowance of a
+killed credential command, except that a worker aborted at its deadline retains
+its duplicated lease descriptor while it is inside an uninterruptible
+filesystem mutation such as `rename(2)` and releases it immediately after that
+call returns; every other preparatory storage step releases the duplicate at
+the deadline. An aborted worker removes its unpublished temporary file only
+after that stalled call returns, and a process-wide pool caps how many detached
+storage workers can be outstanding so repeated deadlines against a stalled
+filesystem cannot accumulate unbounded threads.
 
 Publication is checked before and after any new pair becomes durably `Ready`:
 the refresh and device paths run `publication_check` (wall clock and monotonic
@@ -1771,8 +1788,14 @@ value through `complete_device_flow_pending`; the public `complete_device_flow`
 wrapper keeps the earlier pending-then-store contract for the standalone
 example. A retirement event is emitted only after its durable commit succeeds,
 and corrupt-record preservation renames with no-replace semantics so an
-existing backup is never overwritten and checks the abort flag before each
-colliding rename attempt.
+existing backup is never overwritten. Each backup rename attempt runs through
+the guard's mutation closure: the worker claims an in-flight slot before calling
+`rename`, and the timeout handler records the abort before checking that slot.
+A timeout before the next attempt releases the lease and the closure refuses to
+rename; a timeout inside a rename retains the lease until that rename returns,
+and repeated timeout checks during the same closure also retain. No gap exists
+between the abort check and a rename syscall, and every storage mutation
+(atomic publication rename and each backup attempt) uses the same protocol.
 
 The numeric budget values — `NON_INTERACTIVE_BUDGET`,
 `DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, `STORAGE_TIMEOUT`, the 250 ms

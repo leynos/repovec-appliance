@@ -85,6 +85,8 @@ mod run;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_budget;
+#[cfg(test)]
 mod tests_seams;
 
 use std::io::{Read, Write};

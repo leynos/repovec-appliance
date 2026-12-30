@@ -26,7 +26,9 @@ const CIPHERTEXT_OVERHEAD: usize = 1024;
 struct LeasePhase<'a>(&'a StorageGuard);
 
 impl WritePhase for LeasePhase<'_> {
-    fn begin_write(&mut self) -> bool { self.0.begin_write() }
+    fn run_mutation<T>(&mut self, mutation: impl FnOnce() -> T) -> Option<T> {
+        self.0.run_mutation(mutation)
+    }
 
     fn finish_mutation(&mut self) { self.0.finish_mutation(); }
 }

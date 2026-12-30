@@ -99,29 +99,38 @@ pub proof fn non_grant_preserves_provenance(
     }
 }
 
-/// A second replacement is refused without a new grant: each applied or
-/// failed-new replacement consumes the latest grant, leaving it unavailable
-/// for the next replacement until another `Grant` event extends the history.
+/// A second replacement after intervening retirement is refused without a new
+/// grant: each applied replacement consumes the latest grant, retirement
+/// preserves that consumed history, and every other `replacement_allowed`
+/// condition still holds when the second replacement is refused.
 ///
 /// This is the negative control for the earlier model gap in which a retired
-/// pair could be re-committed under a fresh generation.
+/// pair could be re-committed under a fresh generation. The intervening
+/// `DeviceRetire` makes `!is_ready` true so the second attempt is rejected
+/// while `!is_ready`, `granted_current`, and the non-zero access check still
+/// hold; the consumed-grant guard is the conjunct that refuses it. Removing
+/// `grant_unconsumed` from `replacement_allowed` makes this lemma and
+/// `retired_pair_requires_new_grant` fail (`52 verified, 2 errors`).
 pub proof fn replacement_requires_unconsumed_grant(
-    obs: Obs,
-    first_pair: Pair,
-    second_pair: Pair,
+    first_obs: Obs,
+    retire_obs: Obs,
+    second_obs: Obs,
+    pair: Pair,
     first_generation: nat,
     second_generation: nat,
     before: World,
     after_first: World,
+    after_retire: World,
     after_second: World,
     first_output: Output,
+    retire_output: Output,
     second_output: Output,
 )
     requires
         step_valid(
-            obs,
+            first_obs,
             Action::Replacement(
-                first_pair,
+                pair,
                 first_generation,
                 Commit::Applied(Intent::Ready(first_generation)),
             ),
@@ -130,33 +139,66 @@ pub proof fn replacement_requires_unconsumed_grant(
             first_output,
         ),
         step_valid(
-            obs,
+            retire_obs,
+            Action::DeviceRetire(Commit::Applied(Intent::NeedsDeviceFlow)),
+            after_first,
+            after_retire,
+            retire_output,
+        ),
+        step_valid(
+            second_obs,
             Action::Replacement(
-                second_pair,
+                pair,
                 second_generation,
                 Commit::Applied(Intent::Ready(second_generation)),
             ),
-            after_first,
+            after_retire,
             after_second,
             second_output,
         ),
     ensures false,
 {
     assert(step_replacement(
-        obs,
-        first_pair,
+        first_obs,
+        pair,
         first_generation,
         Commit::Applied(Intent::Ready(first_generation)),
         before,
         after_first,
         first_output,
     ));
+    assert(replacement_allowed(before, pair));
     assert(after_first.consumed == before.consumed.push(last_grant_index(before.granted)));
-    consumed_push_contains_current(after_first.granted, before.consumed);
+    consumed_push_contains_current(before.granted, before.consumed);
     assert(after_first.granted == before.granted);
     assert(seq_contains(after_first.consumed, last_grant_index(after_first.granted)));
-    assert(!grant_unconsumed(after_first));
-    assert(replacement_allowed(after_first, second_pair));
+    assert(step_device_retire(
+        retire_obs,
+        Commit::Applied(Intent::NeedsDeviceFlow),
+        after_first,
+        after_retire,
+        retire_output,
+    ));
+    assert(after_retire.granted == after_first.granted);
+    assert(after_retire.consumed == after_first.consumed);
+    assert(seq_contains(after_retire.consumed, last_grant_index(after_retire.granted)));
+    assert(!grant_unconsumed(after_retire));
+    // Show the non-consumed conjuncts of replacement_allowed still hold, and
+    // that the second commit would otherwise be allowed, so removing
+    // grant_unconsumed from replacement_allowed would break this obligation.
+    assert(!is_ready(after_retire.store.view.status));
+    assert(granted_current(after_retire.granted, pair));
+    assert(pair.access != 0);
+    assert(step_replacement(
+        second_obs,
+        pair,
+        second_generation,
+        Commit::Applied(Intent::Ready(second_generation)),
+        after_retire,
+        after_second,
+        second_output,
+    ));
+    assert(replacement_allowed(after_retire, pair));
     assert(false);
 }
 
@@ -270,6 +312,58 @@ pub proof fn publication_is_one_complete_pair(
             assert(false);
         },
     }
+}
+
+/// An initial login from an empty store publishes a refresh-bearing grant
+/// with matching new-record metadata, even though the empty record advertised
+/// no refresh credential.
+pub proof fn initial_login_publishes_granted_refresh_presence(
+    obs: Obs,
+    pair: Pair,
+    generation: nat,
+    pre: World,
+    post: World,
+    output: Output,
+)
+    requires
+        step_valid(
+            obs,
+            Action::Replacement(pair, generation, Commit::Applied(Intent::Ready(generation))),
+            pre,
+            post,
+            output,
+        ),
+        pre.store.view.status == Status::Empty,
+    ensures
+        post.store.view.status == Status::Ready,
+        post.store.generation == generation,
+        post.pair.access == pair.access,
+        post.pair.refresh == pair.refresh,
+        post.store.view.has_refresh <==> pair.refresh != 0,
+        post.granted == pre.granted,
+        post.consumed == pre.consumed.push(last_grant_index(pre.granted)),
+{
+    assert(step_replacement(
+        obs,
+        pair,
+        generation,
+        Commit::Applied(Intent::Ready(generation)),
+        pre,
+        post,
+        output,
+    ));
+    assert(commit_is(
+        Commit::Applied(Intent::Ready(generation)),
+        Intent::Ready(generation),
+        true,
+    ));
+    assert(applies(pre.store, Intent::Ready(generation), post.store));
+    assert(replacement_pair_matches(pair, post));
+    assert(post.store.view.status == Status::Ready);
+    assert(post.store.generation == generation);
+    assert(post.pair.access == pair.access);
+    assert(post.pair.refresh == pair.refresh);
+    assert(post.store.view.has_refresh <==> pair.refresh != 0);
 }
 
 } // verus!

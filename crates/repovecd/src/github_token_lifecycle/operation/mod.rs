@@ -14,19 +14,23 @@ mod entry;
 mod invalidate;
 mod recovery;
 mod rejection;
+mod release;
 mod request;
 mod support;
 
 use classify::{Classified, Recovery, RecoveryStep, Step, classify_loaded, is_recovery};
 pub use entry::{
+    LifecycleInvocation,
     recover_credential,
     recover_stored_credential,
     run_credential_lifecycle,
+    run_credential_lifecycle_with_budget,
     run_stored_credential_lifecycle,
+    run_stored_credential_lifecycle_with_budget,
 };
+pub(crate) use rejection::report_rejection_with_budget;
 pub use rejection::{RejectionReportError, rejection_unrecorded, report_rejection};
 use repovec_core::github_oauth::lifecycle::{
-    CredentialStatus,
     LifecycleDecision,
     LifecycleObservation,
     ValidationEvidence,
@@ -42,28 +46,13 @@ pub(super) use support::{
     legacy_candidate,
     wall_now,
 };
-use support::{
-    evidence_for,
-    mark_current_witness,
-    ready_state,
-    record_loaded,
-    record_validation_witness,
-    released,
-    witness_for,
-};
+use support::{evidence_for, ready_state, record_loaded, record_validation_witness, witness_for};
 
 use super::{
     budget::{NON_INTERACTIVE_BUDGET, OperationBudget},
     events,
     failure::{ConfigurationError, LifecycleFailure},
-    session::{
-        CommittedCredential,
-        CredentialHttp,
-        CredentialSession,
-        HttpError,
-        LoadedCredential,
-        ValidationOutcome,
-    },
+    session::{CredentialHttp, CredentialSession, HttpError, LoadedCredential, ValidationOutcome},
 };
 use crate::github_device_flow::{DeviceFlowApi, Sleeper};
 
@@ -101,11 +90,22 @@ where
         request: &'r LifecycleRequest,
         mode: &'r EnsureMode<'a>,
     ) -> Self {
+        let budget = OperationBudget::new(runtime.clock, NON_INTERACTIVE_BUDGET);
+        Self::with_budget(runtime, request, mode, budget)
+    }
+
+    /// Creates an invocation that spends a caller-owned budget.
+    const fn with_budget(
+        runtime: &'r LifecycleRuntime<'a, H, A, S>,
+        request: &'r LifecycleRequest,
+        mode: &'r EnsureMode<'a>,
+        budget: OperationBudget<'a>,
+    ) -> Self {
         Self {
             runtime,
             request,
             mode,
-            budget: OperationBudget::new(runtime.clock, NON_INTERACTIVE_BUDGET),
+            budget,
             limits: StepLimits::defaults(),
         }
     }
@@ -360,34 +360,5 @@ where
                 },
             ),
         }
-    }
-
-    /// Releases a candidate, migrating a legacy record first.
-    fn release<St>(
-        &self,
-        session: &St,
-        candidate: Candidate,
-    ) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
-    where
-        St: CredentialSession,
-    {
-        check_cancel(self.runtime.cancellation)?;
-        if candidate.legacy {
-            let now = wall_now(self.runtime.wall)?;
-            let metadata = candidate.metadata.clone().with_observed_at(now);
-            self.commit_record(
-                session,
-                &CommittedCredential {
-                    status: CredentialStatus::Ready,
-                    credential: candidate.credential.clone(),
-                    metadata: metadata.clone(),
-                },
-            )?;
-            check_cancel(self.runtime.cancellation)?;
-            mark_current_witness(self.runtime, &metadata, now)?;
-            events::token_stored(metadata.generation, "migrated");
-            return Ok(released(candidate.credential, &metadata));
-        }
-        Ok(released(candidate.credential, &candidate.metadata))
     }
 }

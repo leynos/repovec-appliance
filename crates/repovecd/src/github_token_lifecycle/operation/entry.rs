@@ -19,6 +19,7 @@ use tracing::info_span;
 
 use super::{
     super::{
+        budget::OperationBudget,
         failure::LifecycleFailure,
         session::{CredentialHttp, CredentialSession},
     },
@@ -61,8 +62,88 @@ where
 {
     let span = info_span!("github_token_lifecycle.ensure");
     let _entered = span.enter();
-    let mut invocation = Invocation::new(runtime, request, mode);
+    let budget = OperationBudget::new(runtime.clock, super::super::budget::NON_INTERACTIVE_BUDGET);
+    let mut invocation = Invocation::with_budget(runtime, request, mode, budget);
     invocation.ensure(session)
+}
+
+/// Runs an invocation with an owned `LifecycleInvocation` bundle.
+fn run_invocation_with_budget<H, A, S, St>(
+    parts: LifecycleInvocation<'_, H, A, S>,
+    session: &St,
+) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+where
+    H: CredentialHttp,
+    A: DeviceFlowApi,
+    S: Sleeper,
+    St: CredentialSession,
+{
+    let span = info_span!("github_token_lifecycle.ensure");
+    let _entered = span.enter();
+    let mut invocation =
+        Invocation::with_budget(parts.runtime, parts.request, parts.mode, parts.budget);
+    invocation.ensure(session)
+}
+
+/// Groups the runtime, request, prompting mode, and caller-owned budget of a
+/// lifecycle invocation.
+///
+/// # Examples
+///
+/// ```
+/// # use repovecd::github_token_lifecycle::{EnsureMode, LifecycleInvocation};
+/// # fn example<
+/// #     H: repovecd::github_token_lifecycle::CredentialHttp,
+/// #     A: repovecd::github_device_flow::DeviceFlowApi,
+/// #     S: repovecd::github_device_flow::Sleeper,
+/// # >(
+/// #     runtime: &repovecd::github_token_lifecycle::LifecycleRuntime<'_, H, A, S>,
+/// #     request: &repovecd::github_token_lifecycle::LifecycleRequest,
+/// #     mode: &EnsureMode<'_>,
+/// #     budget: repovecd::github_token_lifecycle::OperationBudget<'_>,
+/// # ) {
+/// let invocation = LifecycleInvocation {
+///     runtime,
+///     request,
+///     mode,
+///     budget,
+/// };
+/// let _ = invocation;
+/// # }
+/// ```
+pub struct LifecycleInvocation<'a, H, A, S> {
+    /// Injected runtime adapters.
+    pub runtime: &'a LifecycleRuntime<'a, H, A, S>,
+    /// Request naming the client and scopes.
+    pub request: &'a LifecycleRequest,
+    /// Prompting permission.
+    pub mode: &'a EnsureMode<'a>,
+    /// Caller-owned operation budget.
+    pub budget: OperationBudget<'a>,
+}
+
+/// Obtains a usable stored user credential under a caller-owned operation
+/// budget.
+///
+/// Callers that bound steps before the lease is held, such as opening the
+/// store and acquiring the lease, create the budget once and pass it here so
+/// those steps and the lifecycle share one deadline. Every step still draws
+/// its limit from the remaining budget.
+///
+/// # Errors
+///
+/// Returns the same failures as [`run_credential_lifecycle`].
+pub fn run_credential_lifecycle_with_budget<H, A, S, St>(
+    invocation: LifecycleInvocation<'_, H, A, S>,
+    session: &St,
+) -> Result<IssuedUserToken, LifecycleFailure<St::Error, A::Error>>
+where
+    H: CredentialHttp,
+    A: DeviceFlowApi,
+    S: Sleeper,
+    St: CredentialSession,
+{
+    run_invocation_with_budget(invocation, session)
 }
 
 /// Obtains a usable stored user credential from a held production lease.
@@ -86,8 +167,38 @@ where
     A: DeviceFlowApi,
     S: Sleeper,
 {
+    let budget = OperationBudget::new(runtime.clock, super::super::budget::NON_INTERACTIVE_BUDGET);
+    let invocation = LifecycleInvocation {
+        runtime,
+        request,
+        mode,
+        budget,
+    };
+    run_stored_credential_lifecycle_with_budget(invocation, lease)
+}
+
+/// Obtains a usable stored user credential from a held production lease
+/// under a caller-owned operation budget.
+///
+/// This lets a composition root that opened the store and acquired the lease
+/// within the same budget continue the lifecycle without resetting the
+/// deadline.
+///
+/// # Errors
+///
+/// Returns the same failures as [`run_stored_credential_lifecycle`].
+pub fn run_stored_credential_lifecycle_with_budget<E, H, A, S>(
+    invocation: LifecycleInvocation<'_, H, A, S>,
+    lease: &CredentialLease<'_, E>,
+) -> Result<IssuedUserToken, LifecycleFailure<TokenStoreError<E::Error>, A::Error>>
+where
+    E: CredentialEncryptor + Send + Sync + 'static,
+    H: CredentialHttp,
+    A: DeviceFlowApi,
+    S: Sleeper,
+{
     let session = LeaseSession::new(lease);
-    run_credential_lifecycle(runtime, &session, request, mode)
+    run_invocation_with_budget(invocation, &session)
 }
 
 /// Preserves a corrupt record and runs one explicit recovery login.

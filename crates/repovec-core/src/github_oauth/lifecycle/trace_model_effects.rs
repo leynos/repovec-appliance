@@ -30,6 +30,34 @@ use super::{
     StoredRecord,
     model::Model,
 };
+
+/// Builds the durable metadata and grant pair for one granted credential.
+///
+/// A granted refresh credential is modelled with its own non-zero identity on
+/// the same generation label; the access token stays non-zero.
+fn grant_record(
+    generation: CredentialGeneration,
+    time: TimeEvidence,
+    grant_refresh: bool,
+    fresh_lifetime: Option<u64>,
+) -> (CredentialMetadata, GrantPair) {
+    let refresh_identity = grant_refresh.then(|| generation.to_u128());
+    let metadata = CredentialMetadata::new(
+        generation,
+        time.now,
+        CredentialLifetime {
+            access: fresh_lifetime.map(Duration::from_secs),
+            refresh: grant_refresh.then(|| Duration::from_secs(3_600)),
+        },
+        grant_refresh,
+    );
+    let pair = GrantPair {
+        access: generation.to_u128(),
+        refresh: refresh_identity,
+    };
+    (metadata, pair)
+}
+
 impl Model {
     /// Returns whether a generation has never been issued or retired.
     fn is_unused_generation(&self, candidate: CredentialGeneration) -> bool {
@@ -270,6 +298,7 @@ impl Model {
         let GrantPlan {
             time,
             grant,
+            grant_refresh,
             fresh_lifetime,
             persistence,
             failure_stage,
@@ -290,15 +319,7 @@ impl Model {
             ));
         }
         let generation = self.fresh_generation();
-        let metadata = CredentialMetadata::new(
-            generation,
-            time.now,
-            CredentialLifetime {
-                access: fresh_lifetime.map(Duration::from_secs),
-                refresh: None,
-            },
-            false,
-        );
+        let (metadata, pair) = grant_record(generation, time, grant_refresh, fresh_lifetime);
         if decide_publication(&metadata, time).is_err() {
             self.mark("publication:pre-check-failed");
             return Ok(());
@@ -307,10 +328,11 @@ impl Model {
             time.now.get().saturating_add(storage_advance),
         ));
         let post_ok = decide_publication(&metadata, post_time).is_ok();
-        let pair = GrantPair {
-            access: generation.to_u128(),
-            refresh: None,
-        };
+        self.mark(if grant_refresh {
+            "grant:with-refresh"
+        } else {
+            "grant:without-refresh"
+        });
         self.granted.push(pair);
         self.mark("grant:recorded");
         if persistence != Persistence::Succeeded && failure_stage == CommitStage::Publication {

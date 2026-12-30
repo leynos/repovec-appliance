@@ -2,14 +2,18 @@
 //!
 //! The model keeps its own durable store, retired and issued-generation
 //! histories, process-scoped witness flag, external-grant pair provenance, and
-//! emitted output. It applies each decision and injects persistence outcomes,
-//! including old-or-new records after a failed write. After every step it
-//! checks that a credential is released only while current, usable, and
-//! witnessed by this process, that every stored access identity came from an
-//! observed grant, that a retired generation is never released or reused, that
-//! a stale rejection leaves the store unchanged, that failed persistence emits
-//! nothing, that a publication follows a post-commit freshness check, and that
-//! a restart from an interrupted refresh clears the witness and requires
+//! emitted output. A grant is an external observation: the model enforces that
+//! no observed grant is reused for a second publication, and assumes the issuer
+//! supplies a fresh pair identity for each new grant event rather than proving
+//! external uniqueness. It applies each decision and injects persistence
+//! outcomes, including old-or-new records after a failed write. After every
+//! step it checks that a credential is released only while current, usable,
+//! and witnessed by this process, that every stored access identity came from
+//! an observed grant, that a retired generation is never released or reused,
+//! that a stale rejection leaves the store unchanged, that failed persistence
+//! emits nothing, that a publication follows a post-commit freshness check,
+//! and that a restart from an interrupted refresh clears the witness and
+//! requires
 //! device authorization.
 
 use proptest::prelude::*;
@@ -73,6 +77,8 @@ enum Op {
         client_configured: bool,
         /// Whether an external refresh or device grant succeeds.
         grant: bool,
+        /// Whether the granted credential carries a refresh token.
+        grant_refresh: bool,
         /// Access lifetime offered on a successful grant, in seconds.
         fresh_lifetime: Option<u64>,
         /// Result of the injected durable commit.
@@ -157,6 +163,8 @@ struct GrantPlan {
     time: TimeEvidence,
     /// Whether the external grant succeeds.
     grant: bool,
+    /// Whether the granted credential carries a refresh token.
+    grant_refresh: bool,
     /// Access lifetime offered on a successful grant, in seconds.
     fresh_lifetime: Option<u64>,
     /// Result of the injected durable commit.
@@ -212,6 +220,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
             any::<bool>(),
             any::<bool>(),
             any::<bool>(),
+            any::<bool>(),
             arb_lifetime(),
             prop_oneof![
                 Just(Persistence::Succeeded),
@@ -230,6 +239,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                     interactive,
                     client_configured,
                     grant,
+                    grant_refresh,
                     lifetime,
                     persistence,
                     failure_stage,
@@ -243,6 +253,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                         interactive,
                         client_configured,
                         grant,
+                        grant_refresh,
                         fresh_lifetime: lifetime.map(|duration| duration.as_secs()),
                         persistence,
                         failure_stage,

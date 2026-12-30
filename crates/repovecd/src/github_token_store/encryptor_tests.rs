@@ -237,7 +237,7 @@ fn atomic_writes_use_unique_temporary_files_under_concurrency() {
 struct DeclinedPhase;
 
 impl super::atomic_write::WritePhase for DeclinedPhase {
-    fn begin_write(&mut self) -> bool { false }
+    fn run_mutation<T>(&mut self, _mutation: impl FnOnce() -> T) -> Option<T> { None }
 
     fn finish_mutation(&mut self) {}
 }

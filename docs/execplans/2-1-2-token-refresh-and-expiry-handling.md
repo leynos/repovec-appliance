@@ -783,31 +783,37 @@ evidence must distinguish the two.
     cleared the hosted duplication failure; hosted CI passed on that commit and
     on `72c61a1`.
 
-- 2026-12-31 (review round 12): Resolved the round-12 ExecPlan assessment
-  defect in the bounded storage read path. Storage deadlines are now absolute
-  `Instant` values threaded from `OperationBudget::step_deadline_limit` through
-  `CredentialLease`, `EncryptedGitHubTokenStore`, the detached storage worker,
-  the encryptor, and the command runner, rather than a relative timeout
-  restarted after each wait. `OperationBudget::step_deadline` returns the
-  earlier of the operation budget deadline and `now + fixed` limit, with an
-  overflow fallback, and `step_limit` is derived from it; the device-flow
-  bridge and rejection paths expose the same absolute step deadline. A storage
-  read checks the shared abort/deadline `AbortCheck` after the ciphertext file
-  read returns and before starting decryption, and a write checks it before
-  encrypting and before claiming the atomic-write mutation closure.
-  `SystemdCredsEncryptor` caps the absolute deadline at its 30-second command
-  limit, propagates a scoped cancellation predicate through `with_abort`, and
-  `remaining_before` returns a `Timeout { reaped: false }` without spawning
-  when the operation is aborted or the deadline has passed; otherwise the
-  remaining duration is passed as the `CommandInvocation` timeout.
-  `SystemCommandRunner` derives one absolute deadline at spawn-wait start.
-  Deterministic tests prove a read stalled past its deadline never starts
-  decrypt, a decrypt started just before the deadline receives only the
-  remaining absolute deadline (not a fresh full timeout), and a past-deadline
-  systemd encryptor starts no command; budget tests cover the derived step
-  deadlines. `docs/developers-guide.md` records the absolute deadline and
-  cancellation behaviour. `A-BOUNDED` remains a proposed deviation awaiting
-  plan-owner approval; no human approval is recorded.
+- 2026-12-31 (review round 12, updated round 13): Resolved the round-12
+  ExecPlan assessment storage-deadline defect, then the round-13 finding that
+  the deadline still became a fresh relative timeout at the spawn boundary.
+  Storage deadlines are absolute `Instant` values threaded from
+  `OperationBudget::step_deadline_limit` through `CredentialLease`,
+  `EncryptedGitHubTokenStore`, the detached storage worker, the encryptor, and
+  `CommandInvocation::deadline`, rather than a relative timeout restarted after
+  each wait. `OperationBudget::step_deadline` returns the earlier of the
+  operation budget deadline and `now + fixed` limit (an overflowing fixed limit
+  keeps the budget deadline), and `step_limit` is derived from it; the
+  device-flow bridge and rejection paths expose the same absolute step
+  deadline. A storage read checks the shared abort/deadline `AbortCheck` after
+  the ciphertext file read returns and before starting decryption, and a write
+  checks it before encrypting and before claiming the atomic-write mutation
+  closure. `SystemdCredsEncryptor` caps the absolute deadline at its 30-second
+  command limit and propagates a scoped cancellation predicate through
+  `with_abort`; `credential_transform` checks both before invoking the runner
+  and passes the same absolute deadline and predicate. `SystemCommandRunner`
+  rechecks the deadline and cancellation state before spawning ("a spawn
+  delayed past the deadline terminates the child" and "a cancelled invocation
+  does not spawn a child"), rechecks immediately after spawning to kill a late
+  child, and waits against the original absolute deadline. Deterministic tests
+  prove a read stalled past its deadline never starts decrypt (the test waits
+  for the worker's in-flight claim to clear rather than sleeping), a decrypt
+  started just before the deadline receives the shared absolute deadline, a
+  past-deadline systemd encryptor starts no command, a delayed spawn terminates
+  its child, and a cancelled invocation never invokes the spawn step; budget
+  tests cover the derived step deadlines. `docs/developers-guide.md` records
+  the absolute deadline and cancellation behaviour. `A-BOUNDED` remains a
+  proposed deviation awaiting plan-owner approval; no human approval is
+  recorded.
 
 ## Outcomes & retrospective
 

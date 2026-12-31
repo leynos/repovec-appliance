@@ -2,7 +2,7 @@
 //!
 //! Arguments keep credentials on standard input and stdout; failures are typed.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use camino::Utf8Path;
 
@@ -32,47 +32,44 @@ where
     pub(super) cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
-/// Returns the time still available before `deadline`.
-///
 /// Reports a timeout without spawning a child when `cancelled` reports an
-/// abort or the deadline has passed.
-fn remaining_before<E>(
+/// abort or `deadline` has passed.
+fn ensure_live<E>(
     operation: &'static str,
     deadline: Instant,
     cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>,
-) -> Result<Duration, SystemdCredsError<E>>
+) -> Result<(), SystemdCredsError<E>>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
     let aborted = cancelled.is_some_and(|check| check());
-    let remaining = deadline
-        .checked_duration_since(Instant::now())
-        .unwrap_or(Duration::ZERO);
-    if aborted || remaining.is_zero() {
+    if aborted || Instant::now() >= deadline {
         return Err(SystemdCredsError::Timeout {
             operation,
             reaped: false,
         });
     }
-    Ok(remaining)
+    Ok(())
 }
 
 /// Runs a credential transformation before `transform.deadline` and returns
 /// stdout only on a zero exit status.
 ///
-/// The deadline is checked again immediately before the runner is invoked,
-/// and the runner receives only the time left until that deadline, so a
-/// command never starts after the deadline or receives more than the
-/// remaining budget. For example, `encrypt` passes bytes through stdin; a
-/// failed process returns its error.
+/// The deadline and cancellation predicate are checked again immediately
+/// before the runner is invoked, and the runner receives the same absolute
+/// deadline and predicate so it can recheck both at the spawn boundary and
+/// while waiting. A command therefore never starts after the deadline or
+/// outlives it. For example, `encrypt` passes bytes through stdin; a failed
+/// process returns its error.
 pub(super) fn run_systemd_creds_file_transform<R>(
     transform: &SystemdCredsTransform<'_, R>,
 ) -> Result<Vec<u8>, SystemdCredsError<R::Error>>
 where
     R: CommandRunner,
 {
-    let remaining =
-        remaining_before::<R::Error>(transform.operation, transform.deadline, transform.cancelled)?;
+    ensure_live::<R::Error>(transform.operation, transform.deadline, transform.cancelled)?;
+    let cancelled = transform.cancelled;
+    let deadline = transform.deadline;
     let mut args = vec![transform.operation.to_owned()];
     if let Some(credential_name) = transform.name {
         args.push(format!("--name={credential_name}"));
@@ -86,7 +83,8 @@ where
             command: transform.command,
             args,
             stdin: transform.input,
-            timeout: remaining,
+            deadline,
+            cancelled,
         })
         .map_err(SystemdCredsError::Run)?;
     if output.timed_out {

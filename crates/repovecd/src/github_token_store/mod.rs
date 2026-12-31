@@ -304,6 +304,13 @@ where
         self.acquire_lease_by(deadline_after(Instant::now(), timeout))
     }
 
+    /// Reports whether a storage worker still holds this store's in-flight
+    /// claim.
+    #[cfg(test)]
+    pub(crate) fn has_in_flight_worker(&self) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Returns the relative credential filename.
     #[must_use]
     pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }

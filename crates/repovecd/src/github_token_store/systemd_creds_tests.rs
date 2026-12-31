@@ -111,7 +111,8 @@ impl CommandRunner for NamespacedSystemdCredsRunner {
             command: Utf8Path::new(UNSHARE),
             args,
             stdin: invocation.stdin,
-            timeout: invocation.timeout,
+            deadline: invocation.deadline,
+            cancelled: invocation.cancelled,
         })
     }
 }

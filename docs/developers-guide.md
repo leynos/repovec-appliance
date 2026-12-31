@@ -1488,11 +1488,15 @@ builds the `systemd-creds` arguments and maps command output and failures into
 the transform result. `SystemdCredsTransform`, its fields, and
 `run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
 and decrypt implementations. The transform carries an absolute `deadline` and
-an optional cancellation predicate; it checks both immediately before the
-command starts and gives `CommandInvocation::timeout` only the time still left
-before the deadline, capped at the 30-second `COMMAND_TIMEOUT`, so a worker
-that resumes past its storage deadline never spawns `systemd-creds` and a
-command that does start cannot outlive the storage step.
+an optional cancellation predicate; it checks both immediately before invoking
+the command runner and passes the same absolute deadline and predicate in
+`CommandInvocation`. `SystemCommandRunner` rechecks the deadline and
+cancellation state before spawning and again immediately after spawning; a
+child that starts at or after the deadline is killed and reaped, and the wait
+uses the original absolute deadline rather than a fresh timeout. A worker that
+resumes past its storage deadline therefore never starts `systemd-creds`, and a
+command that starts cannot outlive its deadline. The encryptor caps the
+deadline at the 30-second `COMMAND_TIMEOUT`.
 
 These helpers were extracted before their private-item Rustdoc was added, so
 the documentation could stay beside each responsibility without pushing the

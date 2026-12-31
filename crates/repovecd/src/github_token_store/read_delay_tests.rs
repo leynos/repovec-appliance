@@ -159,8 +159,8 @@ impl CredentialEncryptor for DecryptSpy {
 /// Recording command runner used to prove deadlines prevent spawning.
 #[derive(Clone, Default)]
 struct SpyRunner {
-    /// Time limits received by invocations.
-    timeouts: Arc<Mutex<Vec<Duration>>>,
+    /// Deadlines received by invocations.
+    deadlines: Arc<Mutex<Vec<Instant>>>,
     /// Standard output returned for every invocation.
     output: Vec<u8>,
 }
@@ -173,10 +173,10 @@ impl CommandRunner for SpyRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        self.timeouts
+        self.deadlines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(invocation.timeout);
+            .push(invocation.deadline);
         Ok(CommandOutput {
             status_code: Some(0),
             stderr: Vec::new(),
@@ -191,7 +191,7 @@ impl CommandRunner for SpyRunner {
 impl SpyRunner {
     /// Returns how many command invocations reached the runner.
     fn invocation_count(&self) -> usize {
-        self.timeouts
+        self.deadlines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
@@ -246,7 +246,14 @@ fn a_read_stalled_past_the_deadline_never_starts_decrypt() -> Result<(), Box<dyn
     );
     gate.wait_entered();
     gate.release();
-    std::thread::sleep(Duration::from_millis(100));
+    let idle_deadline = Instant::now() + Duration::from_secs(2);
+    while store.has_in_flight_worker() {
+        assert!(
+            Instant::now() < idle_deadline,
+            "the stalled read worker must finish within the test allowance"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let calls = spy.calls.load(Ordering::SeqCst);
     assert_eq!(
         calls, 0,
@@ -345,21 +352,17 @@ fn systemd_encryptor_passes_only_the_remaining_time_to_the_command() {
     encryptor
         .decrypt(b"ciphertext", deadline)
         .expect("a command with time remaining should succeed");
-    let timeouts = spy
-        .timeouts
+    let deadlines = spy
+        .deadlines
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let received = timeouts
+    let received = deadlines
         .first()
         .copied()
-        .expect("the command runner must receive one timeout");
-    assert!(
-        received <= Duration::from_millis(1200),
-        "the command must receive no more than the remaining deadline: {received:?}"
-    );
-    assert!(
-        received > Duration::from_millis(600),
-        "the command should receive the remaining time, not a near-zero timeout: {received:?}"
+        .expect("the command runner must receive one deadline");
+    assert_eq!(
+        received, deadline,
+        "the command runner must receive the same absolute deadline as the encryptor"
     );
 }

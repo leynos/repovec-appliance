@@ -30,11 +30,14 @@ pub trait CommandRunner {
 
     /// Runs a command and returns its bounded output.
     ///
-    /// The deadline covers spawning, writing standard input, draining both
-    /// output streams, and reaping the child. A timeout or an overflow is
-    /// reported in the returned [`CommandOutput`], not as an error, so the
-    /// credential transform can map it to its own typed failure. Only an I/O
-    /// failure of the runner itself is returned as an error.
+    /// The absolute deadline covers spawning, writing standard input, draining
+    /// both output streams, and reaping the child. The runner checks it, and
+    /// the invocation's cancellation predicate, before spawning and again
+    /// after spawning; a child that starts at or after the deadline is
+    /// terminated. A timeout or an overflow is reported in the returned
+    /// [`CommandOutput`], not as an error, so the credential transform can map
+    /// it to its own typed failure. Only an I/O failure of the runner itself
+    /// is returned as an error.
     ///
     /// # Errors
     ///
@@ -54,8 +57,12 @@ pub struct CommandInvocation<'a, I> {
     pub args: I,
     /// Bytes written to standard input.
     pub stdin: &'a [u8],
-    /// Deadline covering spawn, input, output, and exit.
-    pub timeout: Duration,
+    /// Absolute deadline covering spawn, input, output, and exit.
+    pub deadline: Instant,
+    /// Optional cancellation predicate checked before spawning and while
+    /// waiting. A predicate that reports cancellation before the spawn prevents
+    /// the child from starting.
+    pub cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
 /// How completely standard output was captured.
@@ -96,9 +103,6 @@ pub struct SystemCommandRunner;
 /// Time allowed to reap a killed child before handing it to a detached reaper.
 const REAP_ALLOWANCE: Duration = Duration::from_secs(2);
 
-/// Fallback when a caller's timeout cannot be represented as an instant.
-const LONGEST_PRACTICAL_TIMEOUT: Duration = Duration::from_hours(24);
-
 /// The child's exit outcome.
 struct ChildOutcome {
     /// Exit code, or `None` when terminated by a signal or left unreaped.
@@ -119,26 +123,100 @@ impl CommandRunner for SystemCommandRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let CommandInvocation {
-            command,
-            args,
-            stdin,
-            timeout,
-        } = invocation;
-        let mut child = spawn_child(command, args)?;
-        let process_group = child.id();
-        let mut streams = match Streams::spawn(&mut child, stdin) {
-            Ok(streams) => streams,
-            Err(error) => {
-                let _ignored = kill_and_reap(child, false);
-                return Err(error);
-            }
-        };
-        let started = Instant::now();
-        let deadline = started
-            .checked_add(timeout)
-            .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
-        let outcome = match wait_for_child(child, deadline, &mut streams, process_group) {
+        run_invocation(invocation, spawn_child)
+    }
+}
+
+/// Reports whether the invocation is cancelled or its deadline has passed.
+fn is_expired(deadline: Instant, cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>) -> bool {
+    let aborted = cancelled.is_some_and(|check| check());
+    aborted || Instant::now() >= deadline
+}
+
+/// Builds the timeout output for a command that was never spawned.
+fn skipped_timeout_output() -> CommandOutput {
+    CommandOutput {
+        status_code: None,
+        stderr: Vec::new(),
+        stdout: Vec::new(),
+        timed_out: true,
+        reaped: false,
+        stdout_capture: StdoutCapture::Incomplete,
+    }
+}
+
+/// Builds the timeout output for a child terminated after its spawn returned.
+fn timed_out_child_output(outcome: ChildOutcome) -> CommandOutput {
+    CommandOutput {
+        status_code: outcome.status,
+        stderr: Vec::new(),
+        stdout: Vec::new(),
+        timed_out: true,
+        reaped: outcome.reaped,
+        stdout_capture: StdoutCapture::Incomplete,
+    }
+}
+
+/// Builds the final command output from a child outcome and captured streams.
+fn command_output(outcome: ChildOutcome, captured: streams::Captured) -> CommandOutput {
+    let stdout_capture = if captured.stdout_overflow {
+        StdoutCapture::Overflow
+    } else if outcome.interrupted_stdout {
+        // A writer interrupted while stdout was still open may have lost a
+        // suffix, so its captured prefix is never reported as complete.
+        StdoutCapture::Incomplete
+    } else {
+        StdoutCapture::Complete
+    };
+    CommandOutput {
+        status_code: outcome.status,
+        stderr: captured.stderr,
+        stdout: captured.stdout,
+        timed_out: outcome.timed_out,
+        reaped: outcome.reaped,
+        stdout_capture,
+    }
+}
+
+/// Runs one invocation with an injectable spawn step.
+///
+/// The deadline and cancellation state are checked before the spawn step and
+/// again immediately after it returns, so a delayed spawn cannot start a
+/// command past the deadline. The spawn step is a seam for a gated regression
+/// test that blocks exactly at that boundary.
+fn run_invocation<I, S>(
+    invocation: CommandInvocation<'_, I>,
+    spawn: impl FnOnce(&Utf8Path, I) -> io::Result<Child>,
+) -> io::Result<CommandOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let CommandInvocation {
+        command,
+        args,
+        stdin,
+        deadline,
+        cancelled,
+    } = invocation;
+    if is_expired(deadline, cancelled) {
+        return Ok(skipped_timeout_output());
+    }
+    let mut child = spawn(command, args)?;
+    let process_group = child.id();
+    if is_expired(deadline, cancelled) {
+        let outcome = kill_and_reap(child, true)?;
+        return Ok(timed_out_child_output(outcome));
+    }
+    let mut streams = match Streams::spawn(&mut child, stdin) {
+        Ok(streams) => streams,
+        Err(error) => {
+            let _ignored = kill_and_reap(child, false);
+            return Err(error);
+        }
+    };
+    if is_expired(deadline, cancelled) {
+        let outcome = match stop_interrupted(child, &mut streams, true) {
             Ok(outcome) => outcome,
             Err(error) => {
                 let _captured = streams.finish();
@@ -146,24 +224,17 @@ impl CommandRunner for SystemCommandRunner {
             }
         };
         let captured = streams.finish();
-        let stdout_capture = if captured.stdout_overflow {
-            StdoutCapture::Overflow
-        } else if outcome.interrupted_stdout {
-            // A writer interrupted while stdout was still open may have lost a
-            // suffix, so its captured prefix is never reported as complete.
-            StdoutCapture::Incomplete
-        } else {
-            StdoutCapture::Complete
-        };
-        Ok(CommandOutput {
-            status_code: outcome.status,
-            stderr: captured.stderr,
-            stdout: captured.stdout,
-            timed_out: outcome.timed_out,
-            reaped: outcome.reaped,
-            stdout_capture,
-        })
+        return Ok(command_output(outcome, captured));
     }
+    let outcome = match wait_for_child(child, deadline, &mut streams, process_group, cancelled) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _captured = streams.finish();
+            return Err(error);
+        }
+    };
+    let captured = streams.finish();
+    Ok(command_output(outcome, captured))
 }
 
 /// Spawns a child with piped standard streams.
@@ -194,6 +265,7 @@ fn wait_for_child(
     deadline: Instant,
     streams: &mut Streams,
     pid: u32,
+    cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> io::Result<ChildOutcome> {
     loop {
         let progressed = streams.pump();
@@ -208,7 +280,7 @@ fn wait_for_child(
                 return Err(error);
             }
         }
-        if Instant::now() >= deadline {
+        if is_expired(deadline, cancelled) {
             return stop_interrupted(child, streams, true);
         }
         if !progressed {
@@ -235,6 +307,7 @@ fn wait_for_child(
     deadline: Instant,
     streams: &mut Streams,
     _pid: u32,
+    cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> io::Result<ChildOutcome> {
     loop {
         let progressed = streams.pump();
@@ -260,7 +333,7 @@ fn wait_for_child(
                 return Err(error);
             }
         }
-        if Instant::now() >= deadline {
+        if is_expired(deadline, cancelled) {
             return stop_interrupted(child, streams, true);
         }
         if !progressed {

@@ -46,7 +46,7 @@ impl CredentialEncryptor for ExampleEncryptor {
     fn encrypt(
         &self,
         plaintext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         let mut ciphertext = b"example-encrypted:".to_vec();
         ciphertext.extend(plaintext.iter().rev());
@@ -56,7 +56,7 @@ impl CredentialEncryptor for ExampleEncryptor {
     fn decrypt(
         &self,
         ciphertext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         let encrypted = ciphertext
             .strip_prefix(b"example-encrypted:")
@@ -160,7 +160,7 @@ fn commit_issued(
             credential: issued.clone(),
             metadata,
         },
-        Duration::from_secs(30),
+        std::time::Instant::now() + Duration::from_secs(30),
     )?;
     Ok(())
 }

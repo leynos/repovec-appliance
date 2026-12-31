@@ -46,6 +46,11 @@ use crate::github_token_store::{
 /// Timeout used by store tests that do not exercise deadline expiry.
 pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Returns a fresh storage deadline `TEST_TIMEOUT` from the monotonic clock.
+pub(super) fn test_deadline() -> std::time::Instant {
+    crate::github_token_store::test_deadline_after(TEST_TIMEOUT)
+}
+
 /// A reversible test encryptor that provides no cryptographic security.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PrefixEncryptor;
@@ -53,13 +58,21 @@ pub(super) struct PrefixEncryptor;
 impl CredentialEncryptor for PrefixEncryptor {
     type Error = Infallible;
 
-    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(
+        &self,
+        plaintext: &[u8],
+        _deadline: std::time::Instant,
+    ) -> Result<Vec<u8>, Self::Error> {
         let mut encrypted = b"encrypted:".to_vec();
         encrypted.extend(plaintext.iter().rev());
         Ok(encrypted)
     }
 
-    fn decrypt(&self, ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(
+        &self,
+        ciphertext: &[u8],
+        _deadline: std::time::Instant,
+    ) -> Result<Vec<u8>, Self::Error> {
         let encrypted = ciphertext.strip_prefix(b"encrypted:").unwrap_or(ciphertext);
         Ok(encrypted.iter().rev().copied().collect())
     }
@@ -77,11 +90,19 @@ pub(super) struct FailingDecryptor;
 impl CredentialEncryptor for FailingDecryptor {
     type Error = DecryptFailure;
 
-    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(
+        &self,
+        plaintext: &[u8],
+        _deadline: std::time::Instant,
+    ) -> Result<Vec<u8>, Self::Error> {
         Ok(plaintext.to_vec())
     }
 
-    fn decrypt(&self, _ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(
+        &self,
+        _ciphertext: &[u8],
+        _deadline: std::time::Instant,
+    ) -> Result<Vec<u8>, Self::Error> {
         Err(DecryptFailure)
     }
 }

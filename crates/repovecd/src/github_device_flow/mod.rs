@@ -2,7 +2,7 @@
 //!
 //! It coordinates the OAuth API, durable store, sleeper, and prompt boundary.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use repovec_core::github_oauth::{
     ClientId,
@@ -73,13 +73,13 @@ pub trait TokenStore {
     /// Error returned by the storage adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Stores the completed credential as a `Ready` record within `timeout`.
+    /// Stores the completed credential as a `Ready` record before `deadline`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be encoded, encrypted,
-    /// or written within `timeout`.
-    fn store(&self, credential: &ReadyCredential, timeout: Duration) -> Result<(), Self::Error>;
+    /// or written before `deadline`.
+    fn store(&self, credential: &ReadyCredential, deadline: Instant) -> Result<(), Self::Error>;
 }
 
 /// Sleep boundary used to make polling tests deterministic.
@@ -98,6 +98,12 @@ pub trait FlowControl {
     /// Returns the limit for the next blocking request, or `None` when the
     /// operation budget is exhausted and no request may start.
     fn step_limit(&self) -> Option<Duration>;
+
+    /// Returns the absolute deadline for the next blocking step, or `None`
+    /// when the operation budget is exhausted and no step may start.
+    fn step_deadline(&self) -> Option<Instant> {
+        self.step_limit().map(|limit| Instant::now() + limit)
+    }
 
     /// Returns how long the caller may wait before the budget deadline, or
     /// `None` when the budget is already exhausted.

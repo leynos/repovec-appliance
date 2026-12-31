@@ -141,7 +141,7 @@ fn store_expired(
             credential: fixture.credential(secret),
             metadata,
         },
-        std::time::Duration::from_secs(30),
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
     )?;
     Ok(())
 }
@@ -238,7 +238,7 @@ pub fn store_user_credential_without_witness(
             },
             metadata,
         },
-        std::time::Duration::from_secs(30),
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
     )?;
     drop(lease);
     read_credential_bytes(root)
@@ -279,18 +279,18 @@ impl CredentialEncryptor for CountingEncryptor {
     fn encrypt(
         &self,
         plaintext: &[u8],
-        timeout: std::time::Duration,
+        deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         self.encrypts.fetch_add(1, Ordering::SeqCst);
-        ReversibleEncryptor.encrypt(plaintext, timeout)
+        ReversibleEncryptor.encrypt(plaintext, deadline)
     }
 
     fn decrypt(
         &self,
         ciphertext: &[u8],
-        timeout: std::time::Duration,
+        deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         self.decrypts.fetch_add(1, Ordering::SeqCst);
-        ReversibleEncryptor.decrypt(ciphertext, timeout)
+        ReversibleEncryptor.decrypt(ciphertext, deadline)
     }
 }

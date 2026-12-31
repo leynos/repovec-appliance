@@ -1,7 +1,7 @@
 # Examples
 
 ```
-# use std::{convert::Infallible, time::Duration};
+# use std::{convert::Infallible, time::{Duration, Instant}};
 # use repovec_core::github_oauth::{
 #     ClientId, DeviceAuthorization, DeviceCode, TokenPollOutcome, UserCode,
 #     lifecycle::ReadyCredential,
@@ -39,7 +39,7 @@
 # }
 # impl TokenStore for Store {
 #     type Error = Infallible;
-#     fn store(&self, _credential: &ReadyCredential, _timeout: Duration) -> Result<(), Self::Error> {
+#     fn store(&self, _credential: &ReadyCredential, _deadline: Instant) -> Result<(), Self::Error> {
 #         Ok(())
 #     }
 # }

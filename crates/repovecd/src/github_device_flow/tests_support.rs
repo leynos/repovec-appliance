@@ -169,7 +169,7 @@ impl TokenStore for FakeStore {
     fn store(
         &self,
         credential: &ReadyCredential,
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<(), Self::Error> {
         if let Some(error) = self.error {
             return Err(error);

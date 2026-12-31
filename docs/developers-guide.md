@@ -1487,7 +1487,12 @@ accepting an interrupted prefix as complete. The `credential_transform` child
 builds the `systemd-creds` arguments and maps command output and failures into
 the transform result. `SystemdCredsTransform`, its fields, and
 `run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
-and decrypt implementations.
+and decrypt implementations. The transform carries an absolute `deadline` and
+an optional cancellation predicate; it checks both immediately before the
+command starts and gives `CommandInvocation::timeout` only the time still left
+before the deadline, capped at the 30-second `COMMAND_TIMEOUT`, so a worker
+that resumes past its storage deadline never spawns `systemd-creds` and a
+command that does start cannot outlive the storage step.
 
 These helpers were extracted before their private-item Rustdoc was added, so
 the documentation could stay beside each responsibility without pushing the
@@ -1744,42 +1749,53 @@ one refresh and one fallback login. The operation budget is 120 seconds for a
 non-interactive run; an interactive run reaches device authorization through
 `FlowControl::on_authorization(expires_in)` immediately after the device-code
 response, which extends the deadline once by at most the advertised lifetime
-capped at 15 minutes, before prompting or polling. Every HTTP request,
-credential command, and storage load, commit, or corrupt-record preservation
-call receives the smaller of its fixed limit (`STORAGE_TIMEOUT` is 30 seconds
-for storage) and the remaining budget; a step that cannot start in at least one
-second returns budget-exceeded without starting. The budget is rechecked after
-the durable `Refreshing` commit before a refresh request starts; if too little
-budget remains, the operation sends no request and leaves the durable
-`Refreshing` intent in place, so a later invocation requires a fresh login
-rather than replaying the exchange. Cancellation is checked before and after
-load, between steps, after a refresh intent commit and after the refresh HTTP
-response, before and after device-flow retirement and its final commit, after
-validation's HTTP response, and before and after legacy migration, as well as
-between device-flow polls; a polling wait runs in 250 ms slices, re-samples the
-remaining budget before each slice, and aborts without finishing the interval
-when cancellation or expiry leaves it unfit. A request already in flight ends
-at its own deadline. The composition root creates the budget before opening the
-store, then bounds opening the store root and opening the stable lock file on
-the storage worker within `STORAGE_TIMEOUT` capped by the remaining budget. The
-non-blocking advisory `flock(2)` runs in the caller after that open, so a
-timed-out lock-file open never leaves a worker that can later acquire or hold
-the lock: an abandoned worker closes its descriptor without locking. A timed
-store open is reported as storage; a timed lease acquisition is reported as
-budget-exceeded, while an in-flight claim from another worker is reported as
-busy. No lease is held after a lease timeout. The lease's longest hold is
-therefore the budget plus the bounded reap allowance of a killed credential
-command, except that a worker aborted at its deadline retains its duplicated
-lease descriptor while it is inside an uninterruptible filesystem mutation
-closure such as the complete atomic write (temporary create, write, flush,
-sync, rename, cleanup, and directory sync) or a backup rename attempt and its
-directory sync, and releases it immediately after that closure returns; every
-preparatory storage step before a mutation closure releases the duplicate at
-the deadline. An aborted worker therefore never removes its unpublished
-temporary file after release because the temporary file is created inside the
-retained closure, and a process-wide pool caps how many detached storage
-workers can be outstanding so repeated deadlines against a stalled filesystem
-cannot accumulate unbounded threads.
+capped at 15 minutes, before prompting or polling. Every HTTP request and
+credential command receives the smaller of its fixed limit and the remaining
+budget, while every storage open, lease acquisition, load, commit, or
+corrupt-record preservation call receives an absolute deadline that is the
+earlier of its fixed limit (`STORAGE_TIMEOUT` is 30 seconds for storage) and
+the operation budget (`OperationBudget::step_deadline_limit`). A storage worker
+checks that absolute deadline after a blocking step and before each new effect:
+a file read that returns after the deadline, or a timed-out caller that has
+marked the worker aborted, yields a typed timeout instead of starting a
+credential command or filesystem mutation, and a command that does start
+receives only the time remaining before the deadline. `CredentialSession`,
+`TokenStore::store`, `CredentialEncryptor`, and the bounded storage worker all
+carry this absolute deadline; `CredentialLease::record_status(timeout)` and the
+test-only bounded helpers derive a deadline from a duration at the call. A step
+that cannot start in at least one second returns budget-exceeded without
+starting. The budget is rechecked after the durable `Refreshing` commit before
+a refresh request starts; if too little budget remains, the operation sends no
+request and leaves the durable `Refreshing` intent in place, so a later
+invocation requires a fresh login rather than replaying the exchange.
+Cancellation is checked before and after load, between steps, after a refresh
+intent commit and after the refresh HTTP response, before and after device-flow
+retirement and its final commit, after validation's HTTP response, and before
+and after legacy migration, as well as between device-flow polls; a polling
+wait runs in 250 ms slices, re-samples the remaining budget before each slice,
+and aborts without finishing the interval when cancellation or expiry leaves it
+unfit. A request already in flight ends at its own deadline. The composition
+root creates the budget before opening the store, then bounds opening the store
+root and opening the stable lock file on the storage worker within
+`STORAGE_TIMEOUT` capped by the remaining budget. The non-blocking advisory
+`flock(2)` runs in the caller after that open, so a timed-out lock-file open
+never leaves a worker that can later acquire or hold the lock: an abandoned
+worker closes its descriptor without locking. A timed store open is reported as
+storage; a timed lease acquisition is reported as budget-exceeded, while an
+in-flight claim from another worker is reported as busy. No lease is held after
+a lease timeout. The lease's longest hold is therefore the budget plus the
+bounded reap allowance of a killed credential command, except that a worker
+aborted at its deadline retains its duplicated lease descriptor while it is
+inside an uninterruptible filesystem mutation closure such as the complete
+atomic write (temporary create, write, flush, sync, rename, cleanup, and
+directory sync) or a backup rename attempt and its directory sync, and releases
+it immediately after that closure returns; every preparatory storage step
+before a mutation closure releases the duplicate at the deadline. An aborted
+worker therefore never removes its unpublished temporary file after release
+because the temporary file is created inside the retained closure, and a
+process-wide pool caps how many detached storage workers can be outstanding so
+repeated deadlines against a stalled filesystem cannot accumulate unbounded
+threads.
 
 Publication is checked before and after any new pair becomes durably `Ready`:
 the refresh and device paths run `publication_check` (wall clock and monotonic

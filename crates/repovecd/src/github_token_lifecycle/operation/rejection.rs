@@ -73,11 +73,11 @@ pub(crate) fn report_rejection_with_budget<St: CredentialSession>(
     reported: CredentialGeneration,
     budget: &OperationBudget<'_>,
 ) -> Result<RejectionDecision, RejectionReportError<St::Error>> {
-    let load_timeout = budget
-        .step_limit(STORAGE_TIMEOUT)
+    let load_deadline = budget
+        .step_deadline_limit(STORAGE_TIMEOUT)
         .ok_or(RejectionReportError::BudgetExceeded)?;
     let loaded = session
-        .load(load_timeout)
+        .load(load_deadline)
         .map_err(RejectionReportError::Store)?;
     let stored = match &loaded {
         LoadedCredential::Versioned {
@@ -93,8 +93,8 @@ pub(crate) fn report_rejection_with_budget<St: CredentialSession>(
                 ..
             } = &loaded
             {
-                let commit_timeout = budget
-                    .step_limit(STORAGE_TIMEOUT)
+                let commit_deadline = budget
+                    .step_deadline_limit(STORAGE_TIMEOUT)
                     .ok_or(RejectionReportError::BudgetExceeded)?;
                 session
                     .commit(
@@ -103,7 +103,7 @@ pub(crate) fn report_rejection_with_budget<St: CredentialSession>(
                             credential: credential.clone(),
                             metadata: metadata.clone(),
                         },
-                        commit_timeout,
+                        commit_deadline,
                     )
                     .map_err(RejectionReportError::Store)?;
             }

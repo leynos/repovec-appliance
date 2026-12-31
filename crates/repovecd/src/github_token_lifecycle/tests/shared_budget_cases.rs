@@ -39,7 +39,7 @@ fn budget_spent_before_acquisition_leaves_no_time_for_the_lifecycle() {
         "a budget exhausted before the lifecycle starts must fail budget-exceeded, got {result:?}"
     );
     assert!(
-        harness.session.load_timeouts.borrow().is_empty(),
+        harness.session.load_deadlines.borrow().is_empty(),
         "the load must not start when the shared budget cannot fund a step"
     );
     assert!(
@@ -83,8 +83,11 @@ fn a_single_budget_caps_later_lifecycle_steps_after_acquisition() {
         "the refresh request must be capped by the budget left after acquisition"
     );
     assert_eq!(
-        harness.session.commit_timeouts.borrow().as_slice(),
-        [Duration::from_secs(20), Duration::from_secs(20)],
+        harness.session.commit_deadlines.borrow().as_slice(),
+        [
+            harness.clock.now() + Duration::from_secs(20),
+            harness.clock.now() + Duration::from_secs(20),
+        ],
         "storage commits must share the same capped budget"
     );
 }

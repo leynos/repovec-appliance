@@ -345,7 +345,8 @@ fn a_zero_exit_with_a_held_stdout_suffix_is_incomplete_and_fails_the_transform()
         operation: "encrypt",
         name: None,
         input: b"secret",
-        timeout: Duration::from_secs(1),
+        deadline: Instant::now() + Duration::from_secs(1),
+        cancelled: None,
     };
     let result =
         super::super::super::credential_transform::run_systemd_creds_file_transform(&transform);

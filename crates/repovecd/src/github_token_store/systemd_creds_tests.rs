@@ -10,7 +10,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::{self, ErrorKind, Write},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(target_os = "linux")]
@@ -33,7 +33,7 @@ use crate::{
         SystemCommandRunner,
         SystemdCredsEncryptor,
         SystemdCredsError,
-        support::{RecordShape, TEST_TIMEOUT, read_root_file, stored},
+        support::{RecordShape, read_root_file, stored, test_deadline},
     },
 };
 
@@ -139,7 +139,7 @@ fn namespace_probe(key_directory: &Utf8Path) -> Result<NamespaceProbe, Box<dyn s
     let encryptor = SystemdCredsEncryptor::new(NamespacedSystemdCredsRunner {
         key_directory: key_directory.to_path_buf(),
     });
-    match encryptor.encrypt(b"probe", Duration::from_secs(10)) {
+    match encryptor.encrypt(b"probe", Instant::now() + Duration::from_secs(10)) {
         Ok(_) => Ok(NamespaceProbe::Usable),
         Err(SystemdCredsError::Run(error)) if error.kind() == ErrorKind::NotFound => {
             Ok(NamespaceProbe::Unsupported(format!(
@@ -197,12 +197,12 @@ where
 {
     let store = EncryptedGitHubTokenStore::open(root, encryptor)?;
     let lease = store.acquire_lease()?;
-    lease.commit_record(
+    lease.commit_record_by(
         &stored(
             CredentialStatus::Ready,
             RecordShape::plain(expected_secret, 1, 100),
         ),
-        TEST_TIMEOUT,
+        test_deadline(),
     )?;
     drop(lease);
     let ciphertext = read_root_file(root, CREDENTIAL_FILE)?;
@@ -211,7 +211,7 @@ where
         "the real systemd-creds ciphertext must not contain the access secret"
     );
     let reloaded = store.acquire_lease()?;
-    let loaded = LeaseSession::new(&reloaded).load(TEST_TIMEOUT)?;
+    let loaded = LeaseSession::new(&reloaded).load(test_deadline())?;
     let LoadedCredential::Versioned {
         status,
         credential,

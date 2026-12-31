@@ -18,16 +18,16 @@ struct FailingPreservation {
 impl CredentialSession for FailingPreservation {
     type Error = FakeStoreError;
 
-    fn load(&self, _timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+    fn load(&self, _deadline: Instant) -> Result<LoadedCredential, Self::Error> {
         Err(FakeStoreError)
     }
 
-    fn commit(&self, _record: &CommittedCredential, _timeout: Duration) -> Result<(), Self::Error> {
+    fn commit(&self, _record: &CommittedCredential, _deadline: Instant) -> Result<(), Self::Error> {
         self.commits.set(self.commits.get().saturating_add(1));
         Err(FakeStoreError)
     }
 
-    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> {
+    fn preserve_corrupt(&self, _deadline: Instant) -> Result<(), Self::Error> {
         self.preserve_attempts
             .set(self.preserve_attempts.get().saturating_add(1));
         Err(FakeStoreError)
@@ -82,15 +82,15 @@ struct RecordingPreservation {
 impl CredentialSession for RecordingPreservation {
     type Error = FakeStoreError;
 
-    fn load(&self, _timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+    fn load(&self, _deadline: Instant) -> Result<LoadedCredential, Self::Error> {
         Ok(LoadedCredential::Missing)
     }
 
-    fn commit(&self, _record: &CommittedCredential, _timeout: Duration) -> Result<(), Self::Error> {
+    fn commit(&self, _record: &CommittedCredential, _deadline: Instant) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> {
+    fn preserve_corrupt(&self, _deadline: Instant) -> Result<(), Self::Error> {
         self.preserved.set(true);
         Ok(())
     }
@@ -136,20 +136,20 @@ struct SlowRefreshCommit<'a> {
 impl CredentialSession for SlowRefreshCommit<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
-        self.inner.load(timeout)
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        self.inner.load(deadline)
     }
 
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
-        let result = self.inner.commit(record, timeout);
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        let result = self.inner.commit(record, deadline);
         if result.is_ok() && record.status == CredentialStatus::Refreshing {
             self.clock.advance(self.advance);
         }
         result
     }
 
-    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
-        self.inner.preserve_corrupt(timeout)
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(deadline)
     }
 }
 

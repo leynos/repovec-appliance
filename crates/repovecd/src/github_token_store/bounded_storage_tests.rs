@@ -21,6 +21,7 @@ use super::{
     TokenStoreError,
     lease::LeaseSession,
     support::{FixtureError, RecordShape, StoreFixture, TEST_TIMEOUT, open_store, ready, stored},
+    test_deadline_after as store_deadline,
 };
 use crate::{
     github_device_flow::TokenStore,
@@ -119,7 +120,7 @@ impl StallEncryptor {
 impl CredentialEncryptor for StallEncryptor {
     type Error = std::convert::Infallible;
 
-    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(&self, plaintext: &[u8], _deadline: Instant) -> Result<Vec<u8>, Self::Error> {
         if !self.stall_decrypt {
             self.gate.wait_if_armed();
         }
@@ -128,7 +129,7 @@ impl CredentialEncryptor for StallEncryptor {
         Ok(encrypted)
     }
 
-    fn decrypt(&self, ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(&self, ciphertext: &[u8], _deadline: Instant) -> Result<Vec<u8>, Self::Error> {
         if self.stall_decrypt {
             self.gate.wait_if_armed();
         }
@@ -168,12 +169,12 @@ fn stall_case(
     let store = EncryptedGitHubTokenStore::open(&base.root, encryptor)?;
 
     let seeding = store.acquire_lease()?;
-    seeding.commit_record(
+    seeding.commit_record_by(
         &stored(
             CredentialStatus::Ready,
             RecordShape::plain("gho_stalled", 1, 100),
         ),
-        TEST_TIMEOUT,
+        store_deadline(TEST_TIMEOUT),
     )?;
     drop(seeding);
     gate.arm();
@@ -221,7 +222,7 @@ fn stall_case(
 fn load_matches_original(
     lease: &super::CredentialLease<'_, StallEncryptor>,
 ) -> Result<bool, Box<dyn Error>> {
-    let loaded = LeaseSession::new(lease).load(TEST_TIMEOUT)?;
+    let loaded = LeaseSession::new(lease).load(store_deadline(TEST_TIMEOUT))?;
     let matches_original = matches!(
         loaded,
         LoadedCredential::Versioned {
@@ -259,8 +260,10 @@ fn run_operation(
 ) -> Result<(), TokenStoreError<std::convert::Infallible>> {
     let timeout = Duration::from_millis(50);
     if stalled_load {
-        lease.load_record(timeout).map(|_loaded| ())
+        lease
+            .load_record_by(store_deadline(timeout))
+            .map(|_loaded| ())
     } else {
-        lease.store(&ready(secret, 2, 200), timeout)
+        lease.store(&ready(secret, 2, 200), store_deadline(timeout))
     }
 }

@@ -46,14 +46,14 @@ struct LeaseStore<'a, S: CredentialSession>(&'a S);
 impl<S: CredentialSession> TokenStore for LeaseStore<'_, S> {
     type Error = S::Error;
 
-    fn store(&self, credential: &ReadyCredential, timeout: Duration) -> Result<(), Self::Error> {
+    fn store(&self, credential: &ReadyCredential, deadline: Instant) -> Result<(), Self::Error> {
         self.0.commit(
             &CommittedCredential {
                 status: CredentialStatus::Ready,
                 credential: credential.credential.clone(),
                 metadata: credential.metadata.clone(),
             },
-            timeout,
+            deadline,
         )
     }
 }
@@ -75,6 +75,8 @@ impl FlowControl for ControlBridge<'_, '_> {
     }
 
     fn step_limit(&self) -> Option<Duration> { self.budget.step_limit(POLL_STEP_LIMIT) }
+
+    fn step_deadline(&self) -> Option<Instant> { self.budget.step_deadline_limit(POLL_STEP_LIMIT) }
 
     fn sleep_limit(&self) -> Option<Duration> { self.budget.remaining() }
 

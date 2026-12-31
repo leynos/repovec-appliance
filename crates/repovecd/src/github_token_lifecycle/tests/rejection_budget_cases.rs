@@ -58,7 +58,7 @@ fn a_rejection_budget_expired_before_storage_never_loads() {
         "a budget that cannot start the load must fail budget-exceeded, got {result:?}"
     );
     assert!(
-        harness.session.load_timeouts.borrow().is_empty(),
+        harness.session.load_deadlines.borrow().is_empty(),
         "no load may start once the rejection budget is exhausted"
     );
 }

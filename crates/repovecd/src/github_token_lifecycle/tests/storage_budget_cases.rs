@@ -39,18 +39,54 @@ struct DelayedLoad<'a> {
 impl CredentialSession for DelayedLoad<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
-        let loaded = self.inner.load(timeout)?;
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        let loaded = self.inner.load(deadline)?;
         self.clock.advance(self.advance);
         Ok(loaded)
     }
 
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
-        self.inner.commit(record, timeout)
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.commit(record, deadline)
     }
 
-    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
-        self.inner.preserve_corrupt(timeout)
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(deadline)
+    }
+}
+
+/// A session wrapper that advances the clock after load and after the
+/// refresh-intent commit, so the later `Ready` commit sees only the remaining
+/// budget.
+struct DelayedCommit<'a> {
+    /// Wrapped session.
+    inner: &'a FakeSession,
+    /// Clock to advance.
+    clock: &'a TestClock,
+    /// Amount advanced after load returns.
+    load_advance: Duration,
+    /// Amount advanced after the `Refreshing` commit succeeds.
+    intent_advance: Duration,
+}
+
+impl CredentialSession for DelayedCommit<'_> {
+    type Error = FakeStoreError;
+
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        let loaded = self.inner.load(deadline)?;
+        self.clock.advance(self.load_advance);
+        Ok(loaded)
+    }
+
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        let result = self.inner.commit(record, deadline);
+        if result.is_ok() && record.status == CredentialStatus::Refreshing {
+            self.clock.advance(self.intent_advance);
+        }
+        result
+    }
+
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(deadline)
     }
 }
 
@@ -145,6 +181,7 @@ fn storage_operations_receive_storage_timeout_capped_by_remaining_budget() {
         advance: Duration::from_secs(100),
     };
 
+    let start = harness.clock.now();
     let result = run_credential_lifecycle(
         &harness.runtime(),
         &session,
@@ -153,14 +190,23 @@ fn storage_operations_receive_storage_timeout_capped_by_remaining_budget() {
     );
 
     result.expect("the refresh should still finish within the remaining budget");
-    assert_eq!(
-        harness.session.load_timeouts.borrow().as_slice(),
-        [STORAGE_TIMEOUT],
-        "the first load must receive the fixed storage limit"
+    let now = harness.clock.now();
+    let load_deadlines = harness.session.load_deadlines.borrow();
+    let load_deadline = load_deadlines
+        .first()
+        .copied()
+        .expect("the first load must receive a deadline");
+    let load_limit = load_deadline.saturating_duration_since(start);
+    let lower_bound = STORAGE_TIMEOUT.checked_sub(Duration::from_secs(1));
+    assert!(
+        load_limit <= STORAGE_TIMEOUT && Some(load_limit) >= lower_bound,
+        "the first load deadline must be the fixed storage limit from invocation start, got \
+         {load_limit:?}"
     );
+    let commit_deadlines = harness.session.commit_deadlines.borrow();
     assert_eq!(
-        harness.session.commit_timeouts.borrow().as_slice(),
-        [Duration::from_secs(20), Duration::from_secs(20),],
+        commit_deadlines.as_slice(),
+        [now + Duration::from_secs(20), now + Duration::from_secs(20),],
         "later commits must be capped by the remaining budget"
     );
     assert_eq!(
@@ -169,13 +215,65 @@ fn storage_operations_receive_storage_timeout_capped_by_remaining_budget() {
         "the refresh request must receive the remaining budget"
     );
     assert!(
-        harness
-            .session
-            .commit_timeouts
-            .borrow()
+        commit_deadlines
             .iter()
-            .all(|timeout| *timeout <= STORAGE_TIMEOUT),
-        "no storage call may receive more than the fixed storage limit"
+            .all(|deadline| deadline.saturating_duration_since(now) <= STORAGE_TIMEOUT),
+        "no storage commit may receive more than the fixed storage limit"
+    );
+}
+
+#[test]
+fn a_delayed_commit_deadline_keeps_only_the_remaining_budget() {
+    let harness = Harness::new(
+        ready(issued_with_refresh("gho_old"), metadata(7, 100, true)),
+        200,
+    );
+    harness
+        .http
+        .refreshes
+        .borrow_mut()
+        .push_back(Ok(RefreshOutcome::Refreshed(issued_with_refresh(
+            "gho_new",
+        ))));
+    let session = DelayedCommit {
+        inner: &harness.session,
+        clock: &harness.clock,
+        load_advance: Duration::from_secs(80),
+        intent_advance: Duration::from_secs(15),
+    };
+    let start = harness.clock.now();
+
+    let result = run_credential_lifecycle(
+        &harness.runtime(),
+        &session,
+        &request(),
+        &EnsureMode::NonInteractive,
+    );
+
+    result.expect("the delayed refresh commits should still finish in the remaining budget");
+    let now = harness.clock.now();
+    let commit_deadlines = harness.session.commit_deadlines.borrow().clone();
+    let intent_deadline = commit_deadlines
+        .first()
+        .copied()
+        .expect("the refresh-intent commit must receive a deadline");
+    assert_eq!(
+        intent_deadline,
+        start + Duration::from_secs(80) + STORAGE_TIMEOUT,
+        "the intent commit deadline must be its fixed limit from the delayed load"
+    );
+    let ready_deadline = commit_deadlines
+        .last()
+        .copied()
+        .expect("the Ready commit must receive a deadline");
+    assert_eq!(
+        ready_deadline,
+        now + Duration::from_secs(25),
+        "the Ready commit deadline must keep only the remaining budget"
+    );
+    assert!(
+        ready_deadline < now + STORAGE_TIMEOUT,
+        "the Ready commit deadline must be shorter than a fresh fixed limit"
     );
 }
 
@@ -212,7 +310,7 @@ fn an_exhausted_budget_before_load_never_starts_storage() {
         "a budget that expires before load must fail without starting storage, got {result:?}"
     );
     assert!(
-        harness.session.load_timeouts.borrow().is_empty(),
+        harness.session.load_deadlines.borrow().is_empty(),
         "the session load must not start after the budget expired"
     );
     assert!(

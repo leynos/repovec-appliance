@@ -17,7 +17,7 @@ struct Store {
 impl TokenStore for Store {
     type Error = Infallible;
 
-    fn store(&self, credential: &ReadyCredential, _timeout: std::time::Duration) -> Result<(), Self::Error> {
+    fn store(&self, credential: &ReadyCredential, _deadline: std::time::Instant) -> Result<(), Self::Error> {
         self.bearer_secrets
             .borrow_mut()
             .push(credential.credential.access_token.secret().to_owned());
@@ -43,7 +43,7 @@ let ready = ReadyCredential {
     ),
 };
 
-store.store(&ready, std::time::Duration::from_secs(30))?;
+store.store(&ready, std::time::Instant::now() + std::time::Duration::from_secs(30))?;
 
 assert_eq!(store.bearer_secrets.borrow()[0], "gho_token");
 # Ok::<(), Infallible>(())

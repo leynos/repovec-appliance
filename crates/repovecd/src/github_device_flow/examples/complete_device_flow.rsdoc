@@ -54,7 +54,7 @@ impl DeviceFlowApi for Api {
 impl TokenStore for Store {
     type Error = Infallible;
 
-    fn store(&self, credential: &ReadyCredential, _timeout: std::time::Duration) -> Result<(), Self::Error> {
+    fn store(&self, credential: &ReadyCredential, _deadline: std::time::Instant) -> Result<(), Self::Error> {
         self.credentials.borrow_mut().push(credential.clone());
         Ok(())
     }

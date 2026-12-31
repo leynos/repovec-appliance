@@ -16,7 +16,7 @@
 
 use std::{
     sync::{Arc, atomic::AtomicBool},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cap_std::fs_utf8::File;
@@ -31,7 +31,8 @@ use super::{
     StorageTimeout,
     StoredRecord,
     TokenStoreError,
-    lease_acquisition::{open_lock_file, open_lock_file_bounded, take_exclusive_lock},
+    bounded_io::deadline_after,
+    lease_acquisition::{open_lock_file, open_lock_file_by, take_exclusive_lock},
 };
 use crate::{
     github_device_flow::TokenStore,
@@ -110,20 +111,21 @@ where
 
     /// Opens the stable lock file on a bounded worker and then takes a
     /// non-blocking exclusive lock in the caller, returning
-    /// [`LeaseError::TimedOut`] when opening does not finish within `timeout`.
+    /// [`LeaseError::TimedOut`] when opening does not finish before
+    /// `deadline`.
     ///
     /// Only the potentially blocking open runs on the worker; the
     /// non-blocking `flock` and its in-flight checks run in the caller. A
     /// timeout therefore cannot race a worker, because no worker ever calls
-    /// `flock`: an abandoned open worker that resumes after the timeout closes
+    /// `flock`: an abandoned open worker that resumes after the deadline closes
     /// its descriptor without locking, and in-flight workers are refused as
     /// busy.
-    pub(super) fn acquire_bounded(
+    pub(super) fn acquire_by(
         store: &'a EncryptedGitHubTokenStore<E>,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<Self, LeaseError> {
         let root = store.root.try_clone().map_err(LeaseError::Open)?;
-        let Some(result) = open_lock_file_bounded(root, timeout, open_lock_file) else {
+        let Some(result) = open_lock_file_by(root, deadline, open_lock_file) else {
             return Err(LeaseError::TimedOut(StorageTimeout));
         };
         let lock = result?;
@@ -164,45 +166,56 @@ where
         })
     }
 
-    /// Loads the durable record while the lease is held within `timeout`.
+    /// Provides a worker guard for the test-only bounded read wrapper.
+    #[cfg(test)]
+    pub(super) fn worker_guard_for_test(&self) -> Result<StorageGuard, TokenStoreError<E::Error>> {
+        self.worker_guard()
+    }
+
+    /// Loads the durable record while the lease is held before `deadline`.
     ///
     /// # Errors
     ///
     /// Returns the store's typed error when the record cannot be read,
     /// decrypted, or decoded.
-    pub(crate) fn load_record(
+    pub(crate) fn load_record_by(
         &self,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<LoadedRecord, TokenStoreError<E::Error>> {
-        self.store
-            .read_record_bounded(self.worker_guard()?, timeout)
+        self.store.read_record_by(self.worker_guard()?, deadline)
     }
 
-    /// Commits a durable record while the lease is held within `timeout`.
+    /// Commits a durable record while the lease is held before `deadline`.
     ///
     /// # Errors
     ///
     /// Returns the store's typed error when the record cannot be encoded,
     /// encrypted, or atomically written.
-    pub(crate) fn commit_record(
+    pub(crate) fn commit_record_by(
         &self,
         record: &StoredRecord,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(), TokenStoreError<E::Error>> {
         self.store
-            .write_record_bounded(self.worker_guard()?, record.clone(), timeout)
+            .write_record_by(self.worker_guard()?, record.clone(), deadline)
     }
 
-    /// Preserves a corrupt record within `timeout` while the lease stays held
+    /// Preserves a corrupt record before `deadline` while the lease stays held
     /// until any in-flight preservation worker finishes.
-    pub(crate) fn preserve_corrupt(
+    pub(crate) fn preserve_corrupt_by(
         &self,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(), TokenStoreError<E::Error>> {
-        self.store.preserve_corrupt(self.worker_guard()?, timeout)
+        self.store
+            .preserve_corrupt_by(self.worker_guard()?, deadline)
     }
 
-    /// Returns the non-secret lifecycle status of the durable record.
+    /// Returns the non-secret lifecycle status of the durable record within
+    /// `timeout`.
+    ///
+    /// This inspection helper computes an absolute deadline from `timeout` and
+    /// the current monotonic instant and applies the same bounded storage read
+    /// as the lifecycle path.
     ///
     /// # Errors
     ///
@@ -212,7 +225,8 @@ where
         &self,
         timeout: Duration,
     ) -> Result<StoredStatus, TokenStoreError<E::Error>> {
-        match self.load_record(timeout)? {
+        let deadline = deadline_after(Instant::now(), timeout);
+        match self.load_record_by(deadline)? {
             LoadedRecord::Missing => Ok(StoredStatus::Missing),
             LoadedRecord::Legacy(_) => Ok(StoredStatus::Legacy),
             LoadedRecord::Versioned(record) => Ok(StoredStatus::Versioned(record.status)),
@@ -226,19 +240,19 @@ where
 {
     type Error = TokenStoreError<E::Error>;
 
-    fn store(&self, credential: &ReadyCredential, timeout: Duration) -> Result<(), Self::Error> {
+    fn store(&self, credential: &ReadyCredential, deadline: Instant) -> Result<(), Self::Error> {
         let issued = &credential.credential;
         if credential.metadata.has_refresh != issued.refresh_token.is_some() {
             return Err(TokenStoreError::RecordInconsistent);
         }
-        self.commit_record(
+        self.commit_record_by(
             &StoredRecord {
                 status: CredentialStatus::Ready,
                 access_token: issued.access_token.clone(),
                 refresh_token: issued.refresh_token.clone(),
                 metadata: credential.metadata.clone(),
             },
-            timeout,
+            deadline,
         )
     }
 }
@@ -261,8 +275,8 @@ where
 {
     type Error = TokenStoreError<E::Error>;
 
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
-        match self.lease.load_record(timeout)? {
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        match self.lease.load_record_by(deadline)? {
             LoadedRecord::Missing => Ok(LoadedCredential::Missing),
             LoadedRecord::Legacy(token) => Ok(LoadedCredential::Legacy(token)),
             LoadedRecord::Versioned(record) => {
@@ -280,19 +294,19 @@ where
         }
     }
 
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
-        self.lease.commit_record(
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        self.lease.commit_record_by(
             &StoredRecord {
                 status: record.status,
                 access_token: record.credential.access_token.clone(),
                 refresh_token: record.credential.refresh_token.clone(),
                 metadata: record.metadata.clone(),
             },
-            timeout,
+            deadline,
         )
     }
 
-    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
-        self.lease.preserve_corrupt(timeout)
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error> {
+        self.lease.preserve_corrupt_by(deadline)
     }
 }

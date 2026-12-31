@@ -293,6 +293,24 @@ come from the source and the verifier.
       that filesystem sequence is in flight without allowing an overlapping
       write after release; a timeout before a closure starts releases the lock
       at the deadline.
+- [x] 2026-12-31 (review round 12): Replaced relative storage timeouts with
+      absolute `Instant` deadlines threaded through the operation budget, lease,
+      store, worker, encryptor, and command runner. Storage reads check the
+      abort/deadline after the ciphertext read and before decrypt; writes check
+      before encrypt and before the atomic-write closure; `SystemdCredsEncryptor`
+      checks the deadline and worker abort before spawning and passes only the
+      remaining time to the command runner. Deterministic delayed-read and
+      command-boundary tests cover both cases. Local gates on the candidate:
+      `make check-fmt`, `make typecheck`, `make lint` (Clippy and Whitaker
+      clean), `make validate-systemd`, `make markdownlint`, `make nixie`,
+      `make verus` (`55 verified, 0 errors`), and `cs delta origin/main` passed
+      (logs `/tmp/<gate>-2-1-2-token-refresh-and-expiry-handling-r12e.out` and
+      `-r12f.out`). `make test` ran 1217 of 1221 tests with zero assertion
+      failures; the `repovec-core::compile_time` trybuild fixture timed out at
+      its 600 s bound while waiting in the shared build-limits compile-slot
+      queue (the same fixture passed in the 9 m 57 s warm-up), so hosted CI
+      must confirm it. `A-BOUNDED` remains a proposed deviation awaiting
+      plan-owner approval.
 
 ## Surprises & discoveries
 
@@ -764,6 +782,32 @@ evidence must distinguish the two.
   - Hosted CodeScene repair: `tests_budget.rs` deduplication in `0478f04`
     cleared the hosted duplication failure; hosted CI passed on that commit and
     on `72c61a1`.
+
+- 2026-12-31 (review round 12): Resolved the round-12 ExecPlan assessment
+  defect in the bounded storage read path. Storage deadlines are now absolute
+  `Instant` values threaded from `OperationBudget::step_deadline_limit` through
+  `CredentialLease`, `EncryptedGitHubTokenStore`, the detached storage worker,
+  the encryptor, and the command runner, rather than a relative timeout
+  restarted after each wait. `OperationBudget::step_deadline` returns the
+  earlier of the operation budget deadline and `now + fixed` limit, with an
+  overflow fallback, and `step_limit` is derived from it; the device-flow
+  bridge and rejection paths expose the same absolute step deadline. A storage
+  read checks the shared abort/deadline `AbortCheck` after the ciphertext file
+  read returns and before starting decryption, and a write checks it before
+  encrypting and before claiming the atomic-write mutation closure.
+  `SystemdCredsEncryptor` caps the absolute deadline at its 30-second command
+  limit, propagates a scoped cancellation predicate through `with_abort`, and
+  `remaining_before` returns a `Timeout { reaped: false }` without spawning
+  when the operation is aborted or the deadline has passed; otherwise the
+  remaining duration is passed as the `CommandInvocation` timeout.
+  `SystemCommandRunner` derives one absolute deadline at spawn-wait start.
+  Deterministic tests prove a read stalled past its deadline never starts
+  decrypt, a decrypt started just before the deadline receives only the
+  remaining absolute deadline (not a fresh full timeout), and a past-deadline
+  systemd encryptor starts no command; budget tests cover the derived step
+  deadlines. `docs/developers-guide.md` records the absolute deadline and
+  cancellation behaviour. `A-BOUNDED` remains a proposed deviation awaiting
+  plan-owner approval; no human approval is recorded.
 
 ## Outcomes & retrospective
 

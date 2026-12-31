@@ -134,7 +134,11 @@ impl CommandRunner for SystemCommandRunner {
                 return Err(error);
             }
         };
-        let outcome = match wait_for_child(child, timeout, &mut streams, process_group) {
+        let started = Instant::now();
+        let deadline = started
+            .checked_add(timeout)
+            .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
+        let outcome = match wait_for_child(child, deadline, &mut streams, process_group) {
             Ok(outcome) => outcome,
             Err(error) => {
                 let _captured = streams.finish();
@@ -183,18 +187,14 @@ where
     process.spawn()
 }
 
-/// Waits for the child within the deadline on Unix without reaping it early.
+/// Waits for the child by `deadline` on Unix without reaping it early.
 #[cfg(unix)]
 fn wait_for_child(
     child: Child,
-    timeout: Duration,
+    deadline: Instant,
     streams: &mut Streams,
     pid: u32,
 ) -> io::Result<ChildOutcome> {
-    let started = Instant::now();
-    let deadline = started
-        .checked_add(timeout)
-        .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     loop {
         let progressed = streams.pump();
         if streams.stdout_overflowed() {
@@ -228,18 +228,14 @@ fn stop_interrupted(
     Ok(outcome)
 }
 
-/// Waits for the child within the deadline using the portable fallback.
+/// Waits for the child by `deadline` using the portable fallback.
 #[cfg(not(unix))]
 fn wait_for_child(
     mut child: Child,
-    timeout: Duration,
+    deadline: Instant,
     streams: &mut Streams,
     _pid: u32,
 ) -> io::Result<ChildOutcome> {
-    let started = Instant::now();
-    let deadline = started
-        .checked_add(timeout)
-        .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     loop {
         let progressed = streams.pump();
         if streams.stdout_overflowed() {

@@ -33,10 +33,10 @@ use crate::{
             PrefixEncryptor,
             RecordShape,
             StoreFixture,
-            TEST_TIMEOUT,
             open_store,
             read_root_file,
             stored,
+            test_deadline,
             write_root_file,
         },
     },
@@ -94,12 +94,12 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
     let fixture = store_fixture?;
     let generation = CredentialGeneration::from_u128(1);
     let seeding = fixture.store.acquire_lease()?;
-    seeding.commit_record(
+    seeding.commit_record_by(
         &stored(
             CredentialStatus::Ready,
             RecordShape::plain("gho_secret", 1, 100),
         ),
-        TEST_TIMEOUT,
+        test_deadline(),
     )?;
     drop(seeding);
     let witnesses = WitnessRegistry::new();
@@ -130,7 +130,7 @@ fn a_poisoned_witness_registry_fails_closed_without_retiring(
         "a poisoned registry must not expose a rejected generation as witnessed"
     );
     let lease = fixture.store.acquire_lease()?;
-    let loaded = LeaseSession::new(&lease).load(TEST_TIMEOUT)?;
+    let loaded = LeaseSession::new(&lease).load(test_deadline())?;
     let status = match loaded {
         LoadedCredential::Versioned { status, .. } => Some(status),
         _ => None,
@@ -154,12 +154,12 @@ fn the_credential_file_is_owner_only_and_encrypted(
 ) -> Result<(), Box<dyn Error>> {
     let fixture = store_fixture?;
     let lease = fixture.store.acquire_lease()?;
-    lease.commit_record(
+    lease.commit_record_by(
         &stored(
             CredentialStatus::Ready,
             RecordShape::plain("gho_secret", 1, 100),
         ),
-        TEST_TIMEOUT,
+        test_deadline(),
     )?;
     drop(lease);
 
@@ -196,7 +196,7 @@ fn preserving_a_corrupt_record_renames_it_and_keeps_the_original_name_free(
     fixture
         .store
         .acquire_lease()?
-        .preserve_corrupt(TEST_TIMEOUT)?;
+        .preserve_corrupt_by(test_deadline())?;
 
     assert!(
         read_root_file(&fixture.root, credential_file).is_err(),
@@ -224,12 +224,12 @@ fn a_second_corrupt_record_uses_the_next_free_backup_name(
     fixture
         .store
         .acquire_lease()?
-        .preserve_corrupt(TEST_TIMEOUT)?;
+        .preserve_corrupt_by(test_deadline())?;
     write_root_file(&fixture.root, credential_file, b"second")?;
     fixture
         .store
         .acquire_lease()?
-        .preserve_corrupt(TEST_TIMEOUT)?;
+        .preserve_corrupt_by(test_deadline())?;
 
     assert_eq!(
         read_root_file(&fixture.root, &format!("{credential_file}.corrupt"))?,
@@ -264,7 +264,7 @@ fn a_preexisting_backup_is_never_replaced(
     fixture
         .store
         .acquire_lease()?
-        .preserve_corrupt(TEST_TIMEOUT)?;
+        .preserve_corrupt_by(test_deadline())?;
 
     assert_eq!(
         read_root_file(&fixture.root, &format!("{credential_file}.corrupt"))?,
@@ -309,7 +309,7 @@ fn an_exhausted_backup_namespace_fails_closed(
             fixture
                 .store
                 .acquire_lease()?
-                .preserve_corrupt(TEST_TIMEOUT),
+                .preserve_corrupt_by(test_deadline()),
             Err(TokenStoreError::BackupUnavailable)
         ),
         "every taken backup name must fail closed instead of overwriting"

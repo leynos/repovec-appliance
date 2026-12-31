@@ -5,7 +5,7 @@
 //! released. [`CredentialHttp`] is the network boundary. [`Cancellation`] is
 //! the cooperative stop signal checked between steps.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use repovec_core::github_oauth::{
     AccessToken,
@@ -113,26 +113,26 @@ pub struct CommittedCredential {
 /// impl CredentialSession for EmptySession {
 ///     type Error = Infallible;
 ///
-///     fn load(&self, _timeout: std::time::Duration) -> Result<LoadedCredential, Self::Error> {
+///     fn load(&self, _deadline: std::time::Instant) -> Result<LoadedCredential, Self::Error> {
 ///         Ok(LoadedCredential::Missing)
 ///     }
 ///
 ///     fn commit(
 ///         &self,
 ///         _record: &CommittedCredential,
-///         _timeout: std::time::Duration,
+///         _deadline: std::time::Instant,
 ///     ) -> Result<(), Self::Error> {
 ///         Ok(())
 ///     }
 ///
-///     fn preserve_corrupt(&self, _timeout: std::time::Duration) -> Result<(), Self::Error> {
+///     fn preserve_corrupt(&self, _deadline: std::time::Instant) -> Result<(), Self::Error> {
 ///         Ok(())
 ///     }
 /// }
 ///
 /// assert_eq!(
 ///     EmptySession
-///         .load(std::time::Duration::from_secs(1))
+///         .load(std::time::Instant::now())
 ///         .expect("the empty session always loads"),
 ///     LoadedCredential::Missing,
 ///     "an empty session must load as Missing",
@@ -142,27 +142,27 @@ pub trait CredentialSession {
     /// Error returned by the store adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Loads the durable record within `timeout`.
+    /// Loads the durable record before `deadline`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be read.
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error>;
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error>;
 
-    /// Commits a record atomically within `timeout`.
+    /// Commits a record atomically before `deadline`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be written.
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error>;
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error>;
 
     /// Preserves a corrupt record under an exclusive sibling backup name
-    /// within `timeout`.
+    /// before `deadline`.
     ///
     /// # Errors
     ///
     /// Returns the adapter error when the record cannot be preserved.
-    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error>;
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error>;
 }
 
 /// Outcome of a refresh exchange the adapter could complete.
@@ -241,7 +241,7 @@ pub enum HttpError {
 /// # Examples
 ///
 /// ```
-/// use std::time::Duration;
+/// use std::time::{Duration, Instant};
 ///
 /// use repovec_core::github_oauth::{AccessToken, ClientId, lifecycle::RefreshToken};
 /// use repovecd::github_token_lifecycle::{

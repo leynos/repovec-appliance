@@ -9,13 +9,17 @@
 //! a competing caller as busy, which is the intended immediate busy result;
 //! however no timed-out acquisition can have a worker acquire the lock later.
 
+#[cfg(test)]
 use std::time::Duration;
+use std::time::Instant;
 
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt;
 use cap_std::fs_utf8::{Dir, File, OpenOptions};
 
-use super::{LOCK_FILE, LeaseError, TimeoutAction, bounded_io::run_with_timeout};
+#[cfg(test)]
+use super::bounded_io::deadline_after;
+use super::{LOCK_FILE, LeaseError, TimeoutAction, bounded_io::run_with_deadline};
 
 /// Failure while opening and locking one lock file.
 #[derive(Debug)]
@@ -72,13 +76,26 @@ pub(super) fn open_lock_file(root: &Dir) -> Result<File, LockAttempt> {
         .map_err(LockAttempt::OpenFailed)
 }
 
-/// Opens the stable lock file on a worker within `timeout`.
+/// Opens the stable lock file on a worker by `deadline`.
 ///
 /// Returns `None` when the deadline expires. The caller returns immediately
 /// without waiting for the abandoned worker because that worker only opens the
 /// file and never calls `flock`. A worker that resumes after the abort drops
 /// its descriptor without returning it. `open` is a narrow seam so tests can
-/// deterministically delay the worker across the timeout boundary.
+/// deterministically delay the worker across the deadline.
+pub(super) fn open_lock_file_by<F>(
+    root: Dir,
+    deadline: Instant,
+    open: F,
+) -> Option<Result<File, LockAttempt>>
+where
+    F: FnOnce(&Dir) -> Result<File, LockAttempt> + Send + 'static,
+{
+    run_with_deadline(deadline, || TimeoutAction::Release, move || open(&root)).ok()
+}
+
+/// Convenience wrapper computing the deadline `timeout` from now.
+#[cfg(test)]
 pub(super) fn open_lock_file_bounded<F>(
     root: Dir,
     timeout: Duration,
@@ -87,7 +104,7 @@ pub(super) fn open_lock_file_bounded<F>(
 where
     F: FnOnce(&Dir) -> Result<File, LockAttempt> + Send + 'static,
 {
-    run_with_timeout(timeout, || TimeoutAction::Release, move || open(&root)).ok()
+    open_lock_file_by(root, deadline_after(Instant::now(), timeout), open)
 }
 
 #[cfg(test)]

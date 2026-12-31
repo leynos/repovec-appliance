@@ -71,10 +71,10 @@ pub(crate) struct FakeSession {
     pub(crate) fail_after: Cell<Option<usize>>,
     /// Current durable status shared with observers.
     pub(crate) current_status: Rc<Cell<Option<CredentialStatus>>>,
-    /// Time limits passed to each load call.
-    pub(crate) load_timeouts: RefCell<Vec<Duration>>,
-    /// Time limits passed to each commit call.
-    pub(crate) commit_timeouts: RefCell<Vec<Duration>>,
+    /// Deadlines passed to each load call.
+    pub(crate) load_deadlines: RefCell<Vec<Instant>>,
+    /// Deadlines passed to each commit call.
+    pub(crate) commit_deadlines: RefCell<Vec<Instant>>,
 }
 
 impl FakeSession {
@@ -89,8 +89,8 @@ impl FakeSession {
             commits: RefCell::new(Vec::new()),
             fail_after: Cell::new(None),
             current_status: Rc::new(Cell::new(status)),
-            load_timeouts: RefCell::new(Vec::new()),
-            commit_timeouts: RefCell::new(Vec::new()),
+            load_deadlines: RefCell::new(Vec::new()),
+            commit_deadlines: RefCell::new(Vec::new()),
         }
     }
 
@@ -115,13 +115,13 @@ impl FakeSession {
 impl CredentialSession for FakeSession {
     type Error = FakeStoreError;
 
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
-        self.load_timeouts.borrow_mut().push(timeout);
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        self.load_deadlines.borrow_mut().push(deadline);
         Ok(self.state.borrow().clone())
     }
 
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
-        self.commit_timeouts.borrow_mut().push(timeout);
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        self.commit_deadlines.borrow_mut().push(deadline);
         if let Some(remaining) = self.fail_after.get() {
             if remaining == 0 {
                 return Err(FakeStoreError);
@@ -138,7 +138,7 @@ impl CredentialSession for FakeSession {
         Ok(())
     }
 
-    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> { Ok(()) }
+    fn preserve_corrupt(&self, _deadline: Instant) -> Result<(), Self::Error> { Ok(()) }
 }
 
 /// An HTTP boundary that returns queued outcomes and records its calls.

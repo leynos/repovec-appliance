@@ -122,11 +122,11 @@ impl FakeSession {
 impl CredentialSession for FakeSession {
     type Error = FakeStoreError;
 
-    fn load(&self, _timeout: Duration) -> Result<LoadedCredential, Self::Error> {
+    fn load(&self, _deadline: Instant) -> Result<LoadedCredential, Self::Error> {
         Ok(self.state.borrow().clone())
     }
 
-    fn commit(&self, record: &CommittedCredential, _timeout: Duration) -> Result<(), Self::Error> {
+    fn commit(&self, record: &CommittedCredential, _deadline: Instant) -> Result<(), Self::Error> {
         if let Some(remaining) = self.fail_after.get() {
             if remaining == 0 {
                 return Err(FakeStoreError);
@@ -142,7 +142,7 @@ impl CredentialSession for FakeSession {
         Ok(())
     }
 
-    fn preserve_corrupt(&self, _timeout: Duration) -> Result<(), Self::Error> { Ok(()) }
+    fn preserve_corrupt(&self, _deadline: Instant) -> Result<(), Self::Error> { Ok(()) }
 }
 
 /// A scripted HTTP boundary.

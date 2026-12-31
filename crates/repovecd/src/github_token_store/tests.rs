@@ -22,11 +22,11 @@ use super::{
         FixtureError,
         PrefixEncryptor,
         StoreFixture,
-        TEST_TIMEOUT,
         open_store,
         read_root_file,
         ready,
         stored_with_refresh,
+        test_deadline,
         write_root_file,
     },
 };
@@ -52,8 +52,8 @@ fn a_committed_record_round_trips(
     let fixture = store_fixture?;
     let credential = ready("gho_secret", 7, 100);
     let lease = fixture.store.acquire_lease()?;
-    lease.store(&credential, TEST_TIMEOUT)?;
-    let loaded = lease.load_record(TEST_TIMEOUT)?;
+    lease.store(&credential, test_deadline())?;
+    let loaded = lease.load_record_by(test_deadline())?;
     drop(lease);
 
     match loaded {
@@ -224,8 +224,8 @@ fn a_retired_record_keeps_its_retired_status(
     let mut record = stored_with_refresh("gho_secret", 1);
     record.status = status;
     let lease = fixture.store.acquire_lease()?;
-    lease.commit_record(&record, TEST_TIMEOUT)?;
-    match LeaseSession::new(&lease).load(TEST_TIMEOUT)? {
+    lease.commit_record_by(&record, test_deadline())?;
+    match LeaseSession::new(&lease).load(test_deadline())? {
         LoadedCredential::Versioned {
             status: loaded_status,
             ..
@@ -258,7 +258,7 @@ fn a_missing_record_is_reported_separately(
 
     assert!(
         matches!(
-            LeaseSession::new(&lease).load(TEST_TIMEOUT)?,
+            LeaseSession::new(&lease).load(test_deadline())?,
             LoadedCredential::Missing
         ),
         "an absent credential must be reported as missing"
@@ -268,7 +268,7 @@ fn a_missing_record_is_reported_separately(
 
 /// Writes `plaintext` as the encrypted credential of `fixture`.
 fn write_plaintext_record(fixture: &StoreFixture, plaintext: &[u8]) -> Result<(), Box<dyn Error>> {
-    let ciphertext = PrefixEncryptor.encrypt(plaintext, TEST_TIMEOUT)?;
+    let ciphertext = PrefixEncryptor.encrypt(plaintext, test_deadline())?;
     write_root_file(
         &fixture.root,
         EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
@@ -296,7 +296,7 @@ fn a_plaintext_record_decodes_or_fails_closed(
     let fixture = store_fixture?;
     write_plaintext_record(&fixture, plaintext)?;
     let lease = fixture.store.acquire_lease()?;
-    let loaded = lease.load_record(TEST_TIMEOUT);
+    let loaded = lease.load_record_by(test_deadline());
 
     match expected {
         DecodeExpectation::Legacy => {
@@ -330,7 +330,7 @@ fn an_unsupported_record_version_fails_closed(
     let lease = fixture.store.acquire_lease()?;
     assert!(
         matches!(
-            LeaseSession::new(&lease).load(TEST_TIMEOUT),
+            LeaseSession::new(&lease).load(test_deadline()),
             Err(TokenStoreError::UnsupportedRecordVersion(9))
         ),
         "an unknown schema version must be reported as unsupported"
@@ -357,7 +357,7 @@ fn a_decrypt_failure_is_a_storage_error(
 
     assert!(
         matches!(
-            LeaseSession::new(&lease).load(TEST_TIMEOUT),
+            LeaseSession::new(&lease).load(test_deadline()),
             Err(TokenStoreError::Decrypt(_))
         ),
         "a decrypt failure must be a storage error"

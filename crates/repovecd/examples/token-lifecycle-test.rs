@@ -201,7 +201,7 @@ fn commit_expired_record(
             credential,
             metadata,
         },
-        Duration::from_secs(30),
+        Instant::now() + Duration::from_secs(30),
     )?;
     Ok(())
 }

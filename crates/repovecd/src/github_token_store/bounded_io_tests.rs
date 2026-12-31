@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::github_token_store::{
-    bounded_io::{OperationControl, TimeoutAction, run_with_timeout},
+    bounded_io::{OperationControl, TimeoutAction, deadline_after, run_with_deadline},
     worker_pool::WorkerPool,
 };
 
@@ -34,8 +34,8 @@ impl Drop for CountingGuard {
 
 #[test]
 fn a_result_within_the_deadline_is_returned() {
-    let outcome = run_with_timeout(
-        Duration::from_secs(5),
+    let outcome = run_with_deadline(
+        deadline_after(Instant::now(), Duration::from_secs(5)),
         || TimeoutAction::Retain,
         || Ok::<_, std::io::Error>(7),
     );
@@ -54,8 +54,8 @@ fn a_worker_past_the_deadline_times_out_without_waiting_for_it() {
     let worker_barrier = Arc::clone(&barrier);
     let started = Instant::now();
 
-    let outcome = run_with_timeout(
-        Duration::from_millis(50),
+    let outcome = run_with_deadline(
+        deadline_after(Instant::now(), Duration::from_millis(50)),
         || TimeoutAction::Retain,
         move || {
             let _waited = worker_barrier.wait();
@@ -81,8 +81,8 @@ fn a_timed_out_worker_keeps_a_guard_until_it_finishes() {
     let guards = Arc::new(AtomicUsize::new(0));
     let guard = CountingGuard::new(&guards);
 
-    let outcome = run_with_timeout(
-        Duration::from_millis(50),
+    let outcome = run_with_deadline(
+        deadline_after(Instant::now(), Duration::from_millis(50)),
         || TimeoutAction::Retain,
         move || {
             let _held = guard;
@@ -195,8 +195,8 @@ fn a_completed_mutation_reports_release_after_its_worker_returns() {
 
 #[test]
 fn a_worker_error_is_returned_unchanged() {
-    let outcome = run_with_timeout(
-        Duration::from_secs(5),
+    let outcome = run_with_deadline(
+        deadline_after(Instant::now(), Duration::from_secs(5)),
         || TimeoutAction::Retain,
         || Err::<(), _>(std::io::Error::other("failure")),
     );
@@ -205,6 +205,31 @@ fn a_worker_error_is_returned_unchanged() {
     assert!(
         is_error,
         "a worker failure inside the deadline must be reported as the operation error"
+    );
+}
+
+#[test]
+fn a_cancellation_checker_reports_abort_and_deadline_expiry() {
+    let control = Arc::new(OperationControl::new());
+    let future = Instant::now() + Duration::from_secs(30);
+    let live = super::AbortCheck::new(Arc::clone(&control), future);
+    assert!(
+        !live.is_cancelled(),
+        "a worker before its deadline must not be reported as cancelled"
+    );
+    let expired = super::AbortCheck::new(Arc::clone(&control), Instant::now());
+    assert!(
+        expired.is_cancelled(),
+        "a worker at or past its deadline must be reported as cancelled"
+    );
+    assert_eq!(
+        control.abort_or_retain(),
+        TimeoutAction::Release,
+        "aborting an idle worker must allow the caller to release the lease"
+    );
+    assert!(
+        live.is_cancelled(),
+        "a worker aborted by its caller must be reported as cancelled before its deadline"
     );
 }
 

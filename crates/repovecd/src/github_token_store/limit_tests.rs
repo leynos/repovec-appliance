@@ -19,9 +19,9 @@ use super::{
         PrefixEncryptor,
         RecordShape,
         StoreFixture,
-        TEST_TIMEOUT,
         open_store,
         stored,
+        test_deadline,
     },
 };
 
@@ -34,7 +34,7 @@ impl CredentialEncryptor for Base64Encryptor {
     fn encrypt(
         &self,
         plaintext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         Ok(base64_encode(plaintext))
     }
@@ -42,7 +42,7 @@ impl CredentialEncryptor for Base64Encryptor {
     fn decrypt(
         &self,
         ciphertext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         Ok(base64_decode(ciphertext))
     }
@@ -135,7 +135,7 @@ fn a_near_limit_record_round_trips_through_base64_ciphertext(
     );
     let store = super::EncryptedGitHubTokenStore::open(&fixture.root, Base64Encryptor)?;
     let lease = store.acquire_lease()?;
-    lease.commit_record(&record, TEST_TIMEOUT)?;
+    lease.commit_record_by(&record, test_deadline())?;
     let ciphertext = super::support::read_root_file(
         &fixture.root,
         super::EncryptedGitHubTokenStore::<PrefixEncryptor>::credential_file(),
@@ -145,7 +145,7 @@ fn a_near_limit_record_round_trips_through_base64_ciphertext(
         "the base64 ciphertext must fit the supported limit, got {}",
         ciphertext.len()
     );
-    let loaded = lease.load_record(TEST_TIMEOUT)?;
+    let loaded = lease.load_record_by(test_deadline())?;
     let matches = matches!(
         loaded,
         LoadedRecord::Versioned(ref loaded_record)
@@ -174,7 +174,7 @@ fn a_ciphertext_above_the_limit_is_rejected_at_the_store_boundary(
     file.write_all(&vec![b'x'; oversized])?;
     drop(file);
     let lease = fixture.store.acquire_lease()?;
-    let result = lease.load_record(TEST_TIMEOUT).map(|_loaded| ());
+    let result = lease.load_record_by(test_deadline()).map(|_loaded| ());
     assert!(
         matches!(result, Err(TokenStoreError::RecordTooLarge)),
         "a ciphertext one byte past the limit must be rejected without reading it all, got \
@@ -200,7 +200,7 @@ fn a_write_whose_ciphertext_exceeds_the_limit_is_rejected(
     let store =
         super::EncryptedGitHubTokenStore::open(&fixture.root, OversizedEncryptor { oversized })?;
     let lease = store.acquire_lease()?;
-    let outcome = lease.commit_record(&record, TEST_TIMEOUT);
+    let outcome = lease.commit_record_by(&record, test_deadline());
     assert!(
         matches!(outcome, Err(TokenStoreError::RecordTooLarge)),
         "a ciphertext above the limit must be rejected before writing"
@@ -220,7 +220,7 @@ impl CredentialEncryptor for OversizedEncryptor {
     fn encrypt(
         &self,
         _plaintext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         Ok(vec![b'x'; self.oversized])
     }
@@ -228,7 +228,7 @@ impl CredentialEncryptor for OversizedEncryptor {
     fn decrypt(
         &self,
         _ciphertext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         Ok(Vec::new())
     }

@@ -65,13 +65,13 @@ struct ReversibleEncryptor;
 impl CredentialEncryptor for ReversibleEncryptor {
     type Error = io::Error;
 
-    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(&self, plaintext: &[u8], _deadline: Instant) -> Result<Vec<u8>, Self::Error> {
         let mut ciphertext = plaintext.to_vec();
         ciphertext.reverse();
         Ok(ciphertext)
     }
 
-    fn decrypt(&self, ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(&self, ciphertext: &[u8], _deadline: Instant) -> Result<Vec<u8>, Self::Error> {
         let mut plaintext = ciphertext.to_vec();
         plaintext.reverse();
         Ok(plaintext)

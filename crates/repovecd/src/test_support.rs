@@ -4,7 +4,7 @@
 //! demonstrations and process-level tests. They provide no cryptographic
 //! security and are compiled only for tests or with the `test-support` feature.
 
-use std::time::Duration;
+use std::time::Instant;
 
 use crate::github_token_store::CredentialEncryptor;
 
@@ -15,13 +15,13 @@ pub struct ExampleEncryptor;
 impl CredentialEncryptor for ExampleEncryptor {
     type Error = std::io::Error;
 
-    fn encrypt(&self, plaintext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn encrypt(&self, plaintext: &[u8], _deadline: Instant) -> Result<Vec<u8>, Self::Error> {
         let mut ciphertext = b"example-encrypted:".to_vec();
         ciphertext.extend(plaintext.iter().rev());
         Ok(ciphertext)
     }
 
-    fn decrypt(&self, ciphertext: &[u8], _timeout: Duration) -> Result<Vec<u8>, Self::Error> {
+    fn decrypt(&self, ciphertext: &[u8], _deadline: Instant) -> Result<Vec<u8>, Self::Error> {
         let encrypted = ciphertext
             .strip_prefix(b"example-encrypted:")
             .ok_or_else(|| {

@@ -63,7 +63,7 @@ impl CredentialEncryptor for ReversibleEncryptor {
     fn encrypt(
         &self,
         plaintext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         let mut ciphertext = plaintext.to_vec();
         ciphertext.reverse();
@@ -73,7 +73,7 @@ impl CredentialEncryptor for ReversibleEncryptor {
     fn decrypt(
         &self,
         ciphertext: &[u8],
-        _timeout: std::time::Duration,
+        _deadline: std::time::Instant,
     ) -> Result<Vec<u8>, Self::Error> {
         let mut plaintext = ciphertext.to_vec();
         plaintext.reverse();
@@ -101,7 +101,7 @@ fn commit_ready(
             credential,
             metadata,
         },
-        Duration::from_secs(30),
+        std::time::Instant::now() + Duration::from_secs(30),
     )?;
     Ok(())
 }

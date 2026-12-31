@@ -14,7 +14,7 @@
 
 use std::{
     sync::{Arc, atomic::AtomicBool},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -27,6 +27,7 @@ mod bounded_io;
 mod bounded_store;
 mod command_runner;
 mod credential_transform;
+mod encryptor;
 mod errors;
 mod lease;
 mod lease_acquisition;
@@ -36,8 +37,11 @@ mod redaction;
 mod storage;
 mod worker_pool;
 
+pub(crate) use bounded_io::AbortCheck;
 pub use bounded_io::StorageTimeout;
-use bounded_io::{StorageGuard, TimeoutAction, run_with_timeout};
+#[cfg(test)]
+use bounded_io::deadline_after;
+use bounded_io::{StorageGuard, TimeoutAction, run_with_deadline};
 pub use command_runner::{
     CommandInvocation,
     CommandOutput,
@@ -45,7 +49,7 @@ pub use command_runner::{
     StdoutCapture,
     SystemCommandRunner,
 };
-use credential_transform::{SystemdCredsTransform, run_systemd_creds_file_transform};
+pub use encryptor::SystemdCredsEncryptor;
 pub use errors::{SystemdCredsError, TokenStoreError};
 pub(crate) use lease::LeaseSession;
 pub use lease::{CredentialLease, LOCK_FILE, LeaseError, StoredStatus};
@@ -79,7 +83,7 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 ///     fn encrypt(
 ///         &self,
 ///         plaintext: &[u8],
-///         _timeout: std::time::Duration,
+///         _deadline: std::time::Instant,
 ///     ) -> Result<Vec<u8>, Self::Error> {
 ///         let mut ciphertext = b"encrypted:".to_vec();
 ///         ciphertext.extend_from_slice(plaintext);
@@ -89,7 +93,7 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 ///     fn decrypt(
 ///         &self,
 ///         ciphertext: &[u8],
-///         _timeout: std::time::Duration,
+///         _deadline: std::time::Instant,
 ///     ) -> Result<Vec<u8>, Self::Error> {
 ///         Ok(ciphertext
 ///             .strip_prefix(b"encrypted:")
@@ -102,19 +106,69 @@ pub trait CredentialEncryptor {
     /// Error returned by the encryption adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Encrypts plaintext record bytes within `timeout`.
+    /// Encrypts plaintext record bytes before `deadline`.
+    ///
+    /// Implementations must not start a new effect once `deadline` has been
+    /// reached and must bound any command or child operation to the time
+    /// remaining before it.
     ///
     /// # Errors
     ///
-    /// Returns the adapter error when encryption fails or exceeds `timeout`.
-    fn encrypt(&self, plaintext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error>;
+    /// Returns the adapter error when encryption fails or exceeds `deadline`.
+    fn encrypt(&self, plaintext: &[u8], deadline: Instant) -> Result<Vec<u8>, Self::Error>;
 
-    /// Decrypts ciphertext record bytes within `timeout`.
+    /// Decrypts ciphertext record bytes before `deadline`.
+    ///
+    /// Implementations must not start a new effect once `deadline` has been
+    /// reached and must bound any command or child operation to the time
+    /// remaining before it.
     ///
     /// # Errors
     ///
-    /// Returns the adapter error when decryption fails or exceeds `timeout`.
-    fn decrypt(&self, ciphertext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error>;
+    /// Returns the adapter error when decryption fails or exceeds `deadline`.
+    fn decrypt(&self, ciphertext: &[u8], deadline: Instant) -> Result<Vec<u8>, Self::Error>;
+}
+
+// Thread-local abort check installed for the storage worker's encryptor call.
+//
+// The public encryptor trait carries only the absolute deadline. A
+// command-backed encryptor reads this scoped hook to refuse starting a child
+// after its caller aborted, without exposing the crate-private abort type in
+// the public trait.
+thread_local! {
+    /// Active storage-worker abort check, if any.
+    static ACTIVE_ABORT: std::cell::RefCell<Option<AbortCheck>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs `abort` as the current worker's abort check while running `work`,
+/// restoring the previous value on all exits.
+pub(crate) fn with_abort<T>(abort: AbortCheck, work: impl FnOnce() -> T) -> T {
+    struct Restore<'a> {
+        /// Previous abort check to restore.
+        previous: Option<AbortCheck>,
+        /// Marker type tying restore lifetime.
+        _marker: std::marker::PhantomData<&'a ()>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            ACTIVE_ABORT.with(|slot| {
+                *slot.borrow_mut() = self.previous.take();
+            });
+        }
+    }
+    let previous = ACTIVE_ABORT.with(|slot| slot.borrow_mut().replace(abort));
+    let _restore = Restore {
+        previous,
+        _marker: std::marker::PhantomData,
+    };
+    work()
+}
+
+/// Returns whether the current worker's active abort check reports abort or an
+/// expired deadline.
+pub(crate) fn active_abort_cancelled() -> bool {
+    ACTIVE_ABORT.with(|slot| slot.borrow().as_ref().is_some_and(AbortCheck::is_cancelled))
 }
 
 /// Encrypted GitHub token store rooted below `/etc/repovec`.
@@ -160,21 +214,21 @@ where
             .map_err(TokenStoreError::OpenRoot)
     }
 
-    /// Opens a token store rooted at `root` within `timeout`.
+    /// Opens a token store rooted at `root` before `deadline`.
     ///
     /// Opening the directory can block on a stalled filesystem, so the work
     /// runs on the bounded storage worker. A timeout returns
     /// [`TokenStoreError::TimedOut`] without creating a usable store.
-    pub(crate) fn open_bounded(
+    pub(crate) fn open_by(
         root: Utf8PathBuf,
         encryptor: E,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<Self, TokenStoreError<E::Error>> {
         let root_path = root;
         let shared_encryptor = Arc::new(encryptor);
         let worker_encryptor = Arc::clone(&shared_encryptor);
-        let outcome = run_with_timeout(
-            timeout,
+        let outcome = run_with_deadline(
+            deadline,
             || TimeoutAction::Release,
             move || {
                 Dir::open_ambient_dir(&root_path, ambient_authority())
@@ -222,8 +276,7 @@ where
         CredentialLease::acquire(self)
     }
 
-    /// Acquires the exclusive writer lease, bounding the lock-file open by
-    /// `timeout`.
+    /// Acquires the exclusive writer lease before `deadline`.
     ///
     /// Only the potentially blocking `open(2)` of the stable lock file runs on
     /// the storage worker. The advisory `flock(2)` call is non-blocking and
@@ -231,15 +284,24 @@ where
     /// a worker that later acquires or holds the lock: an abandoned worker
     /// that resumes drops its descriptor without locking. An in-flight claim
     /// from another worker returns [`LeaseError::Busy`], and an open that does
-    /// not finish within `timeout` returns [`LeaseError::TimedOut`].
-    pub(crate) fn acquire_lease_bounded(
+    /// not finish before `deadline` returns [`LeaseError::TimedOut`].
+    pub(crate) fn acquire_lease_by(
         &self,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<CredentialLease<'_, E>, LeaseError> {
         if self.in_flight.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(LeaseError::Busy);
         }
-        CredentialLease::acquire_bounded(self, timeout)
+        CredentialLease::acquire_by(self, deadline)
+    }
+
+    /// Convenience wrapper computing a deadline `timeout` from now.
+    #[cfg(test)]
+    pub(crate) fn acquire_lease_bounded(
+        &self,
+        timeout: Duration,
+    ) -> Result<CredentialLease<'_, E>, LeaseError> {
+        self.acquire_lease_by(deadline_after(Instant::now(), timeout))
     }
 
     /// Returns the relative credential filename.
@@ -255,69 +317,10 @@ impl<E> std::fmt::Debug for EncryptedGitHubTokenStore<E> {
     }
 }
 
-/// Runs `systemd-creds` for credential encryption and decryption.
-#[derive(Clone, Debug)]
-pub struct SystemdCredsEncryptor<R> {
-    /// Process boundary used to invoke the credential transformation command.
-    runner: R,
-    /// Executable path used for both encryption and decryption.
-    command: Utf8PathBuf,
-}
-
-impl<R> SystemdCredsEncryptor<R>
-where
-    R: CommandRunner,
-{
-    /// Creates an encryptor using the supplied command runner.
-    #[must_use]
-    pub fn new(runner: R) -> Self {
-        Self {
-            runner,
-            command: Utf8PathBuf::from("systemd-creds"),
-        }
-    }
-
-    /// Creates an encryptor with an explicit `systemd-creds` path.
-    #[must_use]
-    pub const fn with_command(runner: R, command: Utf8PathBuf) -> Self { Self { runner, command } }
-}
-
-impl<R> SystemdCredsEncryptor<R>
-where
-    R: CommandRunner,
-{
-    /// Runs one `systemd-creds` transformation over the credential payload
-    /// within `timeout`, never exceeding the fixed command limit.
-    fn transform(
-        &self,
-        operation: &'static str,
-        input: &[u8],
-        timeout: Duration,
-    ) -> Result<Vec<u8>, SystemdCredsError<R::Error>> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation,
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input,
-            timeout: timeout.min(COMMAND_TIMEOUT),
-        })
-    }
-}
-
-impl<R> CredentialEncryptor for SystemdCredsEncryptor<R>
-where
-    R: CommandRunner + Send + Sync + 'static,
-{
-    type Error = SystemdCredsError<R::Error>;
-
-    fn encrypt(&self, plaintext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error> {
-        self.transform("encrypt", plaintext, timeout)
-    }
-
-    fn decrypt(&self, ciphertext: &[u8], timeout: Duration) -> Result<Vec<u8>, Self::Error> {
-        self.transform("decrypt", ciphertext, timeout)
-    }
+/// Returns a fresh storage deadline `timeout` from the monotonic clock.
+#[cfg(test)]
+pub(super) fn test_deadline_after(timeout: Duration) -> Instant {
+    deadline_after(Instant::now(), timeout)
 }
 
 #[cfg(test)]
@@ -334,6 +337,9 @@ mod lease_tests;
 #[cfg(test)]
 #[path = "limit_tests.rs"]
 mod limit_tests;
+#[cfg(test)]
+#[path = "read_delay_tests.rs"]
+mod read_delay_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]

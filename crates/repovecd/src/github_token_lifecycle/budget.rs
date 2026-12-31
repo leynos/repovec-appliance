@@ -78,6 +78,41 @@ impl<'a> OperationBudget<'a> {
     #[must_use]
     pub const fn deadline(&self) -> Instant { self.deadline.get() }
 
+    /// Returns the exclusive instant by which a storage step of fixed limit
+    /// `fixed` must finish.
+    ///
+    /// The deadline is the earlier of the operation budget's deadline and the
+    /// fixed step limit from the current instant. Returning an absolute instant
+    /// lets one storage worker, its storage continuations, and the credential
+    /// command share one expiry, even when first waking the worker after part
+    /// of the step was consumed. A worker that resumes past this deadline must
+    /// stop without starting a new effect.
+    #[must_use]
+    pub fn step_deadline(&self, fixed: Duration) -> Instant {
+        let now = self.clock.now();
+        let budget_deadline = self.deadline.get();
+        // An overflowing fixed limit is later than any representable instant,
+        // so the operation budget deadline is the bounded result.
+        now.checked_add(fixed)
+            .map_or(budget_deadline, |step_deadline| {
+                budget_deadline.min(step_deadline)
+            })
+    }
+
+    /// Returns the exclusive deadline for a step with fixed limit `fixed`, or
+    /// `None` when too little budget remains for the step to start.
+    ///
+    /// The returned instant is the earlier of the operation budget deadline
+    /// and the fixed step limit measured from the current monotonic instant.
+    /// Returning `None` lets the caller report budget-exceeded without
+    /// starting the step.
+    #[must_use]
+    pub fn step_deadline_limit(&self, fixed: Duration) -> Option<Instant> {
+        self.remaining()
+            .filter(|remaining| *remaining >= MINIMUM_STEP)?;
+        Some(self.step_deadline(fixed))
+    }
+
     /// Returns the limit for one step: the smaller of its fixed limit and the
     /// remaining budget.
     ///
@@ -85,9 +120,8 @@ impl<'a> OperationBudget<'a> {
     /// the caller can report budget-exceeded without starting it.
     #[must_use]
     pub fn step_limit(&self, fixed: Duration) -> Option<Duration> {
-        self.remaining()
-            .filter(|remaining| *remaining >= MINIMUM_STEP)
-            .map(|remaining| remaining.min(fixed))
+        self.step_deadline_limit(fixed)
+            .map(|deadline| deadline.saturating_duration_since(self.clock.now()))
     }
 }
 
@@ -233,6 +267,51 @@ mod tests {
     }
 
     #[test]
+    fn step_deadline_is_the_earlier_of_the_budget_and_the_fixed_limit() {
+        let base = Instant::now();
+        let clock = ManualClock::at(base);
+        let budget = OperationBudget::new(&clock, Duration::from_secs(120));
+
+        assert_eq!(
+            budget.step_deadline_limit(Duration::from_secs(30)),
+            Some(base + Duration::from_secs(30)),
+            "a step deadline must use the fixed limit when the budget is larger"
+        );
+        clock.advance(Duration::from_secs(100));
+        assert_eq!(
+            budget.step_deadline_limit(Duration::from_secs(30)),
+            Some(base + Duration::from_secs(120)),
+            "a step deadline must use the remaining budget when it is smaller than the fixed limit"
+        );
+    }
+
+    #[test]
+    fn step_deadline_overflow_keeps_the_budget_deadline() {
+        let base = Instant::now();
+        let mut low = 0_u64;
+        let mut high = i64::MAX.unsigned_abs();
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            if base.checked_add(Duration::from_secs(mid)).is_some() {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let near_max = base
+            .checked_add(Duration::from_secs(low))
+            .expect("the binary search must find a representable instant");
+        let clock = ManualClock::at(near_max);
+        let budget = OperationBudget::new(&clock, Duration::MAX);
+
+        assert_eq!(
+            budget.step_deadline(Duration::MAX),
+            near_max,
+            "an overflowing step limit must fall back to the bounded budget deadline"
+        );
+    }
+
+    #[test]
     fn step_limit_returns_none_below_the_minimum_step() {
         let base = Instant::now();
         let clock = ManualClock::at(base);
@@ -248,6 +327,11 @@ mod tests {
             budget.step_limit(Duration::from_secs(30)),
             None,
             "a step cannot start with less than one second remaining"
+        );
+        assert_eq!(
+            budget.step_deadline_limit(Duration::from_secs(30)),
+            None,
+            "a step cannot receive a deadline with less than one second remaining"
         );
     }
 }

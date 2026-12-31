@@ -206,13 +206,13 @@ where
         root: &Utf8Path,
     ) -> Result<IssuedUserToken, CredentialError> {
         let budget = OperationBudget::new(&self.adapters.clock, NON_INTERACTIVE_BUDGET);
-        let open_timeout = budget
-            .step_limit(STORAGE_TIMEOUT)
+        let open_deadline = budget
+            .step_deadline_limit(STORAGE_TIMEOUT)
             .ok_or_else(budget_exceeded_store)?;
-        let store = EncryptedGitHubTokenStore::open_bounded(
+        let store = EncryptedGitHubTokenStore::open_by(
             Utf8PathBuf::from(root),
             self.adapters.encryptor.clone(),
-            open_timeout,
+            open_deadline,
         )
         .map_err(store_open_category)?;
         let lease = acquire_lease(&store, &budget)?;
@@ -255,13 +255,13 @@ where
             .clear(generation)
             .map_err(|_| LifecycleCategory::Configuration)?;
         let budget = OperationBudget::new(&self.adapters.clock, NON_INTERACTIVE_BUDGET);
-        let open_timeout = budget
-            .step_limit(STORAGE_TIMEOUT)
+        let open_deadline = budget
+            .step_deadline_limit(STORAGE_TIMEOUT)
             .ok_or(LifecycleCategory::BudgetExceeded)?;
-        let store = EncryptedGitHubTokenStore::open_bounded(
+        let store = EncryptedGitHubTokenStore::open_by(
             Utf8PathBuf::from(root),
             self.adapters.encryptor.clone(),
-            open_timeout,
+            open_deadline,
         )
         .map_err(|error| match store_open_category(error) {
             CredentialError::UserStore { category, .. } => category,
@@ -285,11 +285,11 @@ fn acquire_lease<'a, E>(
 where
     E: CredentialEncryptor + Send + Sync + 'static,
 {
-    let timeout = budget
-        .step_limit(STORAGE_TIMEOUT)
+    let deadline = budget
+        .step_deadline_limit(STORAGE_TIMEOUT)
         .ok_or_else(budget_exceeded_store)?;
     store
-        .acquire_lease_bounded(timeout)
+        .acquire_lease_by(deadline)
         .map_err(|error| user_store(error.to_string(), lease_category(&error)))
 }
 

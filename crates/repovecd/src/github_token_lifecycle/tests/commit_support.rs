@@ -56,12 +56,12 @@ pub(super) struct CommitHook<'a> {
 impl CredentialSession for CommitHook<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
-        self.inner.load(timeout)
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        self.inner.load(deadline)
     }
 
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
-        let result = self.inner.commit(record, timeout);
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        let result = self.inner.commit(record, deadline);
         if result.is_ok() && record.status == self.trigger {
             if let Some(clock) = self.clock {
                 clock.advance(self.advance);
@@ -79,8 +79,8 @@ impl CredentialSession for CommitHook<'_> {
         result
     }
 
-    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
-        self.inner.preserve_corrupt(timeout)
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(deadline)
     }
 }
 

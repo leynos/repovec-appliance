@@ -101,6 +101,9 @@ impl OperationControl {
         Some(MutationClaim(&self.in_flight))
     }
 
+    /// Reports whether the caller has aborted this worker.
+    pub(super) fn is_aborted(&self) -> bool { self.aborted.load(Ordering::SeqCst) }
+
     /// Runs `mutation` only when the caller has not aborted this worker.
     ///
     /// The claim is taken before `mutation` starts and released by the drop
@@ -161,6 +164,33 @@ impl Drop for OperationClaim {
     fn drop(&mut self) { self.in_flight.store(false, Ordering::Release); }
 }
 
+/// Predicate that reports a worker's abort state or reached deadline.
+///
+/// The credential command boundary checks this immediately before spawning a
+/// child, so a worker that resumes after its caller timed out cannot start a
+/// command. The predicate borrows the shared guard control and is safe to
+/// send across the weak command threads.
+#[derive(Clone)]
+pub(crate) struct AbortCheck {
+    /// Control shared between the caller timeout and the worker.
+    pub(super) control: Arc<OperationControl>,
+    /// Absolute deadline for the operation.
+    pub(super) deadline: Instant,
+}
+
+impl AbortCheck {
+    /// Reports whether the worker was aborted or the deadline has passed.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.control.is_aborted() || Instant::now() >= self.deadline
+    }
+
+    /// Creates a checker over `control` and absolute `deadline`.
+    #[cfg(test)]
+    pub(crate) const fn new(control: Arc<OperationControl>, deadline: Instant) -> Self {
+        Self { control, deadline }
+    }
+}
+
 /// Keeps the exclusive writer lease held while a storage worker runs.
 ///
 /// Clones share one duplicated descriptor, so a caller that timed out before a
@@ -211,6 +241,15 @@ impl StorageGuard {
         self.control.run_mutation(mutation)
     }
 
+    /// Returns a predicate reporting whether this worker was aborted or its
+    /// absolute deadline has been reached.
+    pub(crate) fn cancellation_checker(&self, deadline: Instant) -> AbortCheck {
+        AbortCheck {
+            control: Arc::clone(&self.control),
+            deadline,
+        }
+    }
+
     /// Decides whether a timed-out worker may release its lease duplicate.
     ///
     /// The abort is recorded before the in-flight check. Before any filesystem
@@ -244,17 +283,24 @@ impl StorageGuard {
     }
 }
 
-/// Runs `operation` on a detached worker, returning its result within `timeout`.
+/// Returns the absolute deadline for a worker wait `timeout` from `started`.
+pub(super) fn deadline_after(started: Instant, timeout: Duration) -> Instant {
+    started
+        .checked_add(timeout)
+        .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT)
+}
+
+/// Runs `operation` on a detached worker, returning its result by `deadline`.
 ///
 /// Dropping the returned receiver never interrupts the worker; a worker that
-/// finishes after the timeout is simply discarded and its result is never
+/// finishes after the deadline is simply discarded and its result is never
 /// reported. On timeout `abort_on_timeout` decides whether the worker keeps
 /// or releases the lease. Every worker holds a slot in the process-wide pool
 /// until its thread actually returns, so a stalled filesystem cannot
 /// accumulate unbounded detached workers under repeated deadlines; a new
 /// operation is refused with [`StorageTimeout`] when the pool is full.
-pub(super) fn run_with_timeout<T, E>(
-    timeout: Duration,
+pub(super) fn run_with_deadline<T, E>(
+    deadline: Instant,
     abort_on_timeout: impl FnOnce() -> TimeoutAction,
     operation: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<Result<T, E>, StorageTimeout>
@@ -266,10 +312,6 @@ where
         return Err(StorageTimeout);
     };
     let (sender, receiver) = mpsc::channel();
-    let started = Instant::now();
-    let deadline = started
-        .checked_add(timeout)
-        .unwrap_or_else(|| started + LONGEST_PRACTICAL_TIMEOUT);
     let worker = thread::spawn(move || {
         let _ticket = ticket;
         let result = operation();

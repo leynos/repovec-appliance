@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use repovec_core::github_oauth::{TokenPollOutcome, lifecycle::UnixSeconds};
@@ -102,6 +102,10 @@ impl FlowControl for TightBudget {
     fn should_abort(&self) -> bool { false }
 
     fn step_limit(&self) -> Option<Duration> { Some(self.remaining) }
+
+    fn step_deadline(&self) -> Option<Instant> {
+        (!self.remaining.is_zero()).then(|| Instant::now() + self.remaining)
+    }
 
     fn sleep_limit(&self) -> Option<Duration> { Some(self.remaining) }
 }
@@ -303,6 +307,8 @@ impl FlowControl for BudgetExpiresBeforeRequest {
     fn should_abort(&self) -> bool { false }
 
     fn step_limit(&self) -> Option<Duration> { None }
+
+    fn step_deadline(&self) -> Option<Instant> { None }
 
     fn sleep_limit(&self) -> Option<Duration> { Some(Duration::from_secs(30)) }
 }

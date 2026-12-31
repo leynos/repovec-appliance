@@ -119,8 +119,8 @@ where
         St: CredentialSession,
     {
         check_cancel(self.runtime.cancellation)?;
-        let timeout = self.storage_limit::<St>()?;
-        let loaded = session.load(timeout).map_err(LifecycleFailure::Storage)?;
+        let deadline = self.storage_deadline::<St>()?;
+        let loaded = session.load(deadline).map_err(LifecycleFailure::Storage)?;
         check_cancel(self.runtime.cancellation)?;
         record_loaded(&loaded);
         let candidate = match self.classify_record(session, &loaded)? {

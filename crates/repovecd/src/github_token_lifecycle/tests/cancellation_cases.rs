@@ -40,18 +40,18 @@ struct CancelOnLoad<'a> {
 impl CredentialSession for CancelOnLoad<'_> {
     type Error = FakeStoreError;
 
-    fn load(&self, timeout: Duration) -> Result<LoadedCredential, Self::Error> {
-        let loaded = self.inner.load(timeout)?;
+    fn load(&self, deadline: Instant) -> Result<LoadedCredential, Self::Error> {
+        let loaded = self.inner.load(deadline)?;
         self.cancel.cancelled.set(true);
         Ok(loaded)
     }
 
-    fn commit(&self, record: &CommittedCredential, timeout: Duration) -> Result<(), Self::Error> {
-        self.inner.commit(record, timeout)
+    fn commit(&self, record: &CommittedCredential, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.commit(record, deadline)
     }
 
-    fn preserve_corrupt(&self, timeout: Duration) -> Result<(), Self::Error> {
-        self.inner.preserve_corrupt(timeout)
+    fn preserve_corrupt(&self, deadline: Instant) -> Result<(), Self::Error> {
+        self.inner.preserve_corrupt(deadline)
     }
 }
 

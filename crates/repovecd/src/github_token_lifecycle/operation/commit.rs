@@ -5,7 +5,7 @@
 //! then applies the recovery rule that retirement events are emitted only
 //! after their durable `NeedsDeviceFlow` commit succeeds.
 
-use std::time::Duration;
+use std::time::Instant;
 
 use repovec_core::github_oauth::lifecycle::CredentialStatus;
 
@@ -58,38 +58,39 @@ where
     A: DeviceFlowApi,
     S: Sleeper,
 {
-    /// Returns the remaining storage step limit or budget-exceeded.
-    pub(super) fn storage_limit<St>(
+    /// Returns the absolute storage step deadline or budget-exceeded.
+    pub(super) fn storage_deadline<St>(
         &self,
-    ) -> Result<Duration, LifecycleFailure<St::Error, A::Error>>
+    ) -> Result<Instant, LifecycleFailure<St::Error, A::Error>>
     where
         St: CredentialSession,
     {
         self.budget
-            .step_limit(STORAGE_TIMEOUT)
+            .step_deadline_limit(STORAGE_TIMEOUT)
             .ok_or(LifecycleFailure::BudgetExceeded)
     }
 
-    /// Checks cancellation and storage budget, then returns the storage timeout.
-    fn storage_step<St>(&self) -> Result<Duration, LifecycleFailure<St::Error, A::Error>>
+    /// Checks cancellation and storage budget, then returns the storage
+    /// deadline.
+    fn storage_step<St>(&self) -> Result<Instant, LifecycleFailure<St::Error, A::Error>>
     where
         St: CredentialSession,
     {
         check_cancel(self.runtime.cancellation)?;
-        self.storage_limit::<St>()
+        self.storage_deadline::<St>()
     }
 
     /// Runs one bounded storage effect after checking cancellation and budget.
     fn with_storage<St, Out>(
         &self,
         session: &St,
-        effect: impl FnOnce(&St, Duration) -> Result<Out, St::Error>,
+        effect: impl FnOnce(&St, Instant) -> Result<Out, St::Error>,
     ) -> Result<Out, LifecycleFailure<St::Error, A::Error>>
     where
         St: CredentialSession,
     {
-        let timeout = self.storage_step::<St>()?;
-        effect(session, timeout).map_err(LifecycleFailure::Storage)
+        let deadline = self.storage_step::<St>()?;
+        effect(session, deadline).map_err(LifecycleFailure::Storage)
     }
 
     /// Checks cancellation and storage budget, then commits a durable record.
@@ -101,7 +102,7 @@ where
     where
         St: CredentialSession,
     {
-        self.with_storage(session, |target, timeout| target.commit(record, timeout))
+        self.with_storage(session, |target, deadline| target.commit(record, deadline))
     }
 
     /// Commits `NeedsDeviceFlow` for a retired pair.

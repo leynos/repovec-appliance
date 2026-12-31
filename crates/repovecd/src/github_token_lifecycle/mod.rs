@@ -115,10 +115,10 @@ where
     witnesses
         .clear(reported)
         .map_err(|error| LifecycleFailure::Configuration(ConfigurationError::Witness(error)))?;
-    let lease_timeout = budget
-        .step_limit(STORAGE_TIMEOUT)
+    let lease_deadline = budget
+        .step_deadline_limit(STORAGE_TIMEOUT)
         .ok_or(LifecycleFailure::BudgetExceeded)?;
-    match store.acquire_lease_bounded(lease_timeout) {
+    match store.acquire_lease_by(lease_deadline) {
         Ok(lease) => {
             let session = LeaseSession::new(&lease);
             report_rejection_with_budget(&session, reported, budget).map_err(|report_error| {

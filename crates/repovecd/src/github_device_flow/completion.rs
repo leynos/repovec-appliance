@@ -79,9 +79,9 @@ where
     T: TokenStore,
     S: Sleeper,
 {
-    let timeout = runtime
+    let deadline = runtime
         .control
-        .step_limit()
+        .step_deadline()
         .ok_or(DeviceFlowRunError::Aborted)?;
     runtime
         .store
@@ -90,7 +90,7 @@ where
                 credential: pending.credential.clone(),
                 metadata: pending.metadata.clone(),
             },
-            timeout,
+            deadline,
         )
         .map_err(DeviceFlowRunError::Storage)?;
     record_storage_success();

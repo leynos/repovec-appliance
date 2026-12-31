@@ -31,6 +31,17 @@ const RECORD_VERSION: u32 = 1;
 /// Largest plaintext record accepted, in bytes.
 pub(crate) const MAX_RECORD_BYTES: usize = 64 * 1024;
 
+/// Allowance for an encryption header and base64 line wrapping beyond the
+/// base64 expansion of the largest plaintext record.
+pub(crate) const CIPHERTEXT_HEADER_ALLOWANCE: usize = 8 * 1024;
+
+/// Base64 expansion of the largest plaintext record, rounded up to four bytes.
+pub(crate) const BASE64_RECORD_BYTES: usize = MAX_RECORD_BYTES.div_ceil(3) * 4;
+
+/// Largest ciphertext accepted from storage, including a standard base64
+/// `systemd-creds` output and its header allowance.
+pub(crate) const MAX_CIPHERTEXT_BYTES: usize = BASE64_RECORD_BYTES + CIPHERTEXT_HEADER_ALLOWANCE;
+
 /// A credential record loaded from the encrypted store.
 pub(crate) enum LoadedRecord {
     /// No credential file exists.

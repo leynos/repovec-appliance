@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::record::MAX_RECORD_BYTES;
+use super::super::record::MAX_CIPHERTEXT_BYTES;
 
 /// Poll interval for child exit, stream progress, and the reader grace period.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -19,12 +19,10 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// How long outputs may drain after the direct child exits.
 pub(super) const READER_GRACE: Duration = Duration::from_millis(250);
 
-/// Base64 expansion of the largest plaintext record, rounded up to four bytes.
-const BASE64_RECORD_BYTES: usize = MAX_RECORD_BYTES.div_ceil(3) * 4;
-
-/// Standard output cap derived from the record limit: its base64 expansion,
-/// an 8 KiB encryption-header allowance, and one sentinel byte.
-pub(super) const MAX_STDOUT_BYTES: usize = BASE64_RECORD_BYTES + (8 * 1024) + 1;
+/// Standard output cap: the supported ciphertext limit plus one sentinel byte.
+/// The runner captures up to that sentinel; the storage layer then rejects a
+/// ciphertext that exceeds the supported limit.
+pub(super) const MAX_STDOUT_BYTES: usize = MAX_CIPHERTEXT_BYTES + 1;
 
 /// Standard error cap; the remainder is drained and discarded.
 pub(super) const MAX_STDERR_BYTES: usize = 4 * 1024;

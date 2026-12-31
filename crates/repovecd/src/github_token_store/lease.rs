@@ -53,7 +53,7 @@ pub enum LeaseError {
     /// The operating system refused the advisory lock.
     #[error("failed to lock the GitHub credential file")]
     Lock(#[source] std::io::Error),
-    /// Opening or locking the lock file did not finish within its deadline.
+    /// Opening the lock file did not finish within its deadline.
     #[error("acquiring the GitHub credential lock exceeded its deadline")]
     TimedOut(#[source] StorageTimeout),
 }

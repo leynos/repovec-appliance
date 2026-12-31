@@ -332,6 +332,9 @@ mod encryptor_tests;
 #[path = "lease_tests.rs"]
 mod lease_tests;
 #[cfg(test)]
+#[path = "limit_tests.rs"]
+mod limit_tests;
+#[cfg(test)]
 mod record_tests;
 #[cfg(test)]
 #[path = "tests_support.rs"]

@@ -5,7 +5,10 @@
 //! the lock stays held until an in-flight read, write, or backup finishes, or
 //! is released after a timeout that occurs before any mutation begins.
 
-use std::time::Duration;
+use std::{
+    io::{ErrorKind, Read},
+    time::Duration,
+};
 
 use cap_std::fs_utf8::Dir;
 
@@ -16,11 +19,8 @@ use super::{
     TOKEN_CREDENTIAL_FILE,
     TokenStoreError,
     atomic_write::{WritePhase, write_atomically_checked},
-    record::{self, MAX_RECORD_BYTES},
+    record::{self, MAX_CIPHERTEXT_BYTES},
 };
-
-/// Overhead allowance added to the plaintext record limit for ciphertext.
-const CIPHERTEXT_OVERHEAD: usize = 1024;
 
 /// Adapts a claimed worker guard to the atomic-write phase boundary.
 struct LeasePhase<'a>(&'a StorageGuard);
@@ -73,19 +73,38 @@ where
         timeout,
     } = request;
     let _lease = lease;
-    match root.read(TOKEN_CREDENTIAL_FILE) {
-        Ok(ciphertext) => {
-            if ciphertext.len() > MAX_RECORD_BYTES + CIPHERTEXT_OVERHEAD {
-                return Err(TokenStoreError::RecordTooLarge);
-            }
-            encryptor
-                .decrypt(&ciphertext, timeout)
-                .map_err(TokenStoreError::Decrypt)
-                .and_then(record::decode)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(LoadedRecord::Missing),
+    match read_ciphertext_bounded(root) {
+        Ok(BoundedCiphertext::Read(ciphertext)) => encryptor
+            .decrypt(&ciphertext, timeout)
+            .map_err(TokenStoreError::Decrypt)
+            .and_then(record::decode),
+        Ok(BoundedCiphertext::TooLarge) => Err(TokenStoreError::RecordTooLarge),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(LoadedRecord::Missing),
         Err(error) => Err(TokenStoreError::Read(error)),
     }
+}
+
+/// Outcome of reading the credential file up to its supported limit.
+enum BoundedCiphertext {
+    /// The file fits within the supported limit.
+    Read(Vec<u8>),
+    /// The file contains at least one byte past the supported limit.
+    TooLarge,
+}
+
+/// Reads the credential ciphertext one byte past its supported limit and
+/// reports anything larger without allocating beyond that sentinel.
+fn read_ciphertext_bounded(root: &Dir) -> std::io::Result<BoundedCiphertext> {
+    let file = root.open(TOKEN_CREDENTIAL_FILE)?;
+    let mut ciphertext = Vec::with_capacity(MAX_CIPHERTEXT_BYTES.min(8 * 1024));
+    let limit = u64::try_from(MAX_CIPHERTEXT_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    file.take(limit).read_to_end(&mut ciphertext)?;
+    if ciphertext.len() > MAX_CIPHERTEXT_BYTES {
+        return Ok(BoundedCiphertext::TooLarge);
+    }
+    Ok(BoundedCiphertext::Read(ciphertext))
 }
 
 /// Encodes, encrypts, and atomically writes one durable record within its
@@ -106,6 +125,9 @@ where
     let ciphertext = encryptor
         .encrypt(&plaintext, timeout)
         .map_err(TokenStoreError::Encrypt)?;
+    if ciphertext.len() > MAX_CIPHERTEXT_BYTES {
+        return Err(TokenStoreError::RecordTooLarge);
+    }
     let mut phase = LeasePhase(&guard);
     let committed = write_atomically_checked(root, TOKEN_CREDENTIAL_FILE, &ciphertext, &mut phase)
         .map_err(TokenStoreError::Write)?;

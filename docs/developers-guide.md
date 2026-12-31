@@ -1813,6 +1813,13 @@ application adapter, not parts of the pure policy kernel. Adjust them in
 bridge, and the polling loop when operating conditions change; changing them
 requires no Verus model change.
 
+The plaintext record limit is 64 KiB; the supported ciphertext limit is its
+base64 expansion plus an 8 KiB encryption-header allowance. `write_record`
+rejects a larger ciphertext before writing, and `read_record` reads at most
+that limit plus one sentinel byte before returning `RecordTooLarge`, so a large
+corrupt file cannot cause an unbounded allocation. The command runner's stdout
+cap is that ciphertext limit plus one sentinel byte.
+
 The encrypted record is versioned, and a successful live validation migrates a
 legacy bare bearer atomically. The writer lease is a stable sibling file taken
 with a non-blocking advisory lock; it is created once and never deleted, and

@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-Status: BLOCKED — implementation and the round-10 sequential local gates are
+Status: BLOCKED — implementation and the round-11 sequential local gates are
 complete, but `A-BOUNDED` requires explicit plan-owner approval of the bounded
 uninterruptible mutation-closure exception (complete atomic write and backup
 rename with directory sync) or an approved persistence change. The 2026-12-14
@@ -266,12 +266,14 @@ come from the source and the verifier.
       Storage workers now share a per-lease in-flight claim
       (`TokenStoreError::InFlight`) and a phase-controlled lease duplicate
       (`OperationControl`, `StorageGuard`, `ClaimedGuard`): a timeout before
-      the atomic rename aborts the worker, closes the duplicate, and releases
-      the advisory lock, while a timeout during the rename syscall retains the
-      duplicate so no write can be in flight after release. The duplicate is
-      released as soon as rename returns, before the independent directory
-      sync; `write_atomically_checked` cleans up the unpublished temporary file
-      and refuses to rename after an abort. The stalled-load/commit test now
+      a mutation closure starts aborts the worker, closes the duplicate, and
+      releases the advisory lock, while a timeout during an in-flight mutation
+      closure retains the duplicate so no write can be in flight after release.
+      In the round-11 repair the complete atomic-write sequence (including
+      temporary create, write, flush, sync, rename, cleanup, and directory
+      sync) and each backup rename attempt with its directory sync are one
+      mutation closure; `write_atomically_checked` cleans up the unpublished
+      temporary file before returning. The stalled-load/commit test now
       proves same-lease reuse returns `InFlight`, that a competing acquisition
       succeeds after the original lease is dropped, and that an aborted commit
       does not publish its replacement record. The namespace probe reports
@@ -286,10 +288,11 @@ come from the source and the verifier.
       `50 verified, 0 errors`. The Rust trace model mirrors the validation
       acceptance, current-grant, and post-commit refusal cases, with deterministic
       coverage labels and regenerated histories. The lease contract deviates
-      only for an uninterruptible rename syscall: the lock cannot be released
-      while that kernel call is in flight without allowing an overlapping write
-      after release; every pre-rename stall, including encryption, temporary
-      write, and temporary sync, releases the lock at the deadline.
+      for an uninterruptible mutation closure (the complete atomic write and a
+      backup rename with its directory sync): the lock cannot be released while
+      that filesystem sequence is in flight without allowing an overlapping
+      write after release; a timeout before a closure starts releases the lock
+      at the deadline.
 
 ## Surprises & discoveries
 
@@ -564,16 +567,17 @@ evidence must distinguish the two.
   host-scope test accepts only explicit unsupported-host diagnostics. All
   changed Rust modules now carry at least three module-documentation lines, and
   runtime documentation examples take the store timeout.
-- 2026-12-30 (review round 8): Chose a per-lease in-flight claim and
-  phase-controlled duplicate over releasing the advisory lock unconditionally
-  at the deadline. Unconditional release would let a later write start while an
-  earlier worker was still inside an uninterruptible filesystem call, so the
-  earlier write could overwrite the later one. Preparatory work (encode,
-  encrypt, temporary write, temporary flush and sync) stays outside the lock's
-  mutation phase so a stalled transform releases the lease at its deadline;
-  only the atomic rename retains it, and `finish_mutation` releases it before
-  the directory sync. This preserves exclusion while narrowing the unbounded
-  hold to the single rename syscall, which filesystem APIs cannot cancel. This
+- 2026-12-30 (review round 8, updated round 11): Chose a per-lease in-flight
+  claim and phase-controlled duplicate over releasing the advisory lock
+  unconditionally at the deadline. Unconditional release would let a later
+  write start while an earlier worker was still inside an uninterruptible
+  filesystem call, so the earlier write could overwrite the later one. In the
+  round-11 repair the complete atomic-write sequence (temporary create, write,
+  flush, sync, rename, cleanup, and directory sync) and each backup rename
+  attempt with its directory sync are single mutation closures; a timeout
+  before a closure starts aborts the worker and releases the duplicate, while a
+  timeout during a closure retains it until the closure returns. This preserves
+  exclusion and ensures no filesystem write runs after lease release. This
   narrower contract is recorded in the decision log and submitted for
   assessment approval. The proof model was strengthened rather than weakened:
   validation requests record no witness until an `Accepted` result is observed,
@@ -583,27 +587,25 @@ evidence must distinguish the two.
   described as a corollary of the transition relation, not independent
   persistence evidence.
 
-- 2026-12-30 (review round 8, proposed narrower lease contract):
-  `A-BOUNDED` says every lease hold is bounded by the operation budget. The
-  implementation now aborts any storage worker that times out while reading,
-  decrypting, encoding, encrypting, writing its temporary file, syncing that
-  temporary file, inspecting metadata, or renaming a corrupt backup, and it
-  closes the duplicated lease descriptor so the advisory lock is released at
-  the deadline. In the round-10 repair the complete temporary-write, rename,
-  and directory-sync sequence is one mutation closure, so the temporary write
-  and sync are no longer outside the retained window. The only exception is a
-  worker already inside an uninterruptible mutation closure: the complete
-  atomic write (temporary create, write, flush, sync, rename, cleanup, and
-  directory sync) or a backup rename attempt and its directory sync. That
-  syscall sequence cannot be cancelled through Rust or `cap_std` APIs.
-  Releasing the lock while it is in flight would allow a later writer to commit
-  first and the older rename to overwrite it, violating the plan's "no write
-  may be in flight after the lease is released" rule. The duplicate is
-  therefore retained across the closure and closed immediately when it returns.
-  This is a proposed narrowing of the approved lease-bound contract, not a
-  claim that an uninterruptible kernel rename can be aborted; approval is
-  requested through the round-8 assessment. The alternative of abandoning
-  exclusion was rejected.
+- 2026-12-30 (review round 8, proposed narrower lease contract, updated in
+  round 11): `A-BOUNDED` says every lease hold is bounded by the operation
+  budget. The implementation aborts any storage worker that times out while
+  reading, decrypting, encoding, encrypting, inspecting metadata, or before it
+  claims its mutation closure, and closes the duplicated lease descriptor so
+  the advisory lock is released at the deadline. The complete atomic-write
+  sequence (temporary create, write, flush, sync, rename, cleanup, and
+  directory sync) and each backup rename attempt with its directory sync are
+  single mutation closures that cannot be cancelled through Rust or `cap_std`
+  APIs. An in-flight mutation closure retains the duplicate until that closure
+  returns; a timeout before a closure starts releases the duplicate and
+  prevents the closure. Releasing the lock while a closure is in flight would
+  allow a later writer to commit first and the older rename to overwrite it,
+  violating the plan's "no write may be in flight after the lease is released"
+  rule. The duplicate is therefore retained across the closure and closed
+  immediately when it returns. This is a proposed narrowing of the approved
+  lease-bound contract for the complete mutation closure, not a claim that an
+  uninterruptible kernel rename can be aborted; approval is requested through
+  the assessments. The alternative of abandoning exclusion was rejected.
 
 - 2026-12-30 (review round 9): Addressed the round-8 assessment findings.
   `preserve_corrupt` now checks `is_aborted` before every numbered backup
@@ -617,12 +619,12 @@ evidence must distinguish the two.
   stalled worker, waits for it to finish, and only then decodes the stored
   record, proving the aborted commit leaves the original credential rather than
   checking before the worker unwinds. The only remaining hold past a deadline
-  is the single atomic `rename(2)` syscall; temporary-file cleanup also waits
-  for a stalled syscall to return, and the round-10 repair brings temporary
-  writes and backup directory syncs into the same retained mutation closure so
-  no write runs after release. The proof model now tracks consumed grants: a
-  replacement consumes the latest observed grant, a retired pair cannot be
-  re-committed under a fresh generation without a new grant, and
+  is the complete atomic-write mutation closure or a backup rename closure with
+  its directory sync; the round-10 repair brings temporary writes and backup
+  directory syncs into the same retained mutation closure so no write runs
+  after release. The proof model now tracks consumed grants: a replacement
+  consumes the latest observed grant, a retired pair cannot be re-committed
+  under a fresh generation without a new grant, and
   `replacement_requires_unconsumed_grant` plus
   `retired_pair_requires_new_grant` provide proof-level negative controls.
   `make verus` reports `53 verified, 0 errors`. The narrower lease contract
@@ -657,6 +659,14 @@ evidence must distinguish the two.
     exposes a pre-rename abort gap. The old claim that every filesystem
     mutation uses `run_mutation` is corrected and the developer guide records
     the complete closure.
+  - Ciphertext limits reconciled. `record.rs` defines the supported ciphertext
+    limit as the base64 expansion of the 64 KiB plaintext limit plus an 8 KiB
+    header allowance; the command runner's stdout cap uses that ciphertext
+    limit plus one sentinel byte. `write_record` rejects ciphertext above the
+    limit before writing, and `read_record` reads at most the limit plus one
+    sentinel byte before returning `RecordTooLarge`, so a large corrupt file
+    cannot cause an unbounded allocation. Near-limit base64 round-trip and
+    oversized read/write rejection tests cover the boundary.
   - Lease acquisition and store opening are inside the operation budget. The
     production composition root creates one `OperationBudget` before opening
     the store and uses bounded store open and bounded lease acquisition
@@ -722,6 +732,38 @@ evidence must distinguish the two.
   - Hosted CodeScene dedup: the `tests_budget.rs` duplication reported on
     `467d9a7` was removed with shared assertion and device-flow helpers in
     commit `0478f04`; hosted CI on that commit is green.
+  - Round-11 assessment reply fixes: the round-10 ExecPlan reply identified the
+    ciphertext-read limit and unbounded read issues; both limits now derive
+    from the plaintext limit plus the encryption header allowance and the read
+    path reads one sentinel byte past the limit. The execution record above is
+    corrected to state that an in-flight mutation closure retains the lease
+    until it returns.
+
+- 2026-12-30 (review round 11): Addressed the round-10 assessment findings.
+  - Lease-acquisition race closed by bounding only the lock-file open worker;
+    non-blocking `flock` and in-flight checks run in the caller. A delayed
+    open worker cannot acquire or retain the lock after a timeout, and a
+    deterministic delayed-open test covers the boundary.
+  - Temporary-write gap closed by claiming the complete atomic-write sequence
+    and each backup rename with its directory sync as single mutation
+    closures. No temporary-file create, write, flush, sync, cleanup, or
+    directory sync runs after lease release; the developer guide and decision
+    log record the complete closure. `A-BOUNDED` remains a proposed deviation
+    requiring plan-owner approval for this wider retained closure.
+  - Ciphertext limits aligned with `systemd-creds` base64 output: the supported
+    ciphertext limit is the base64 expansion of the 64 KiB plaintext limit plus
+    an 8 KiB header allowance; the write path rejects larger ciphertext, the
+    read path reads at most the limit plus one sentinel byte, and a large
+    corrupt file cannot cause unbounded allocation. Near-limit base64 round-trip
+    and oversized read/write rejection tests cover the boundary.
+  - Proof inventory updated with the concrete
+    `initial_login_refresh_grant_publishes`
+    witness while keeping `initial_login_publishes_granted_refresh_presence`
+    as the conditional metadata lemma; `make verus` reports `55 verified,
+    0 errors`.
+  - Hosted CodeScene repair: `tests_budget.rs` deduplication in `0478f04`
+    cleared the hosted duplication failure; hosted CI passed on that commit and
+    on `72c61a1`.
 
 ## Outcomes & retrospective
 

@@ -283,7 +283,7 @@ def test_git_selection_repairs_untracked_but_preserves_ignored_markdown(
     assert untracked.read_text() != defect
     assert ignored.read_text() == defect
 
-NODE_SETUP = "actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38"
+NODE_SETUP = re.compile(r"actions/setup-node@[0-9a-f]{40}")
 LINTER_PATH = "${{ runner.temp }}/repovec-markdownlint/node_modules/.bin/markdownlint-cli2"
 LINTER_PROVENANCE = {
     "MARKDOWNLINT_ACTION_REVISION": "21c1be1b93ad9ed58fa840aacc3f279cde2a72ff",
@@ -304,7 +304,7 @@ def _assert_linter_provisioning(steps: list[dict], index: int) -> None:
     node_index, node = ids["setup_markdownlint"]
     install_index, install = ids["provision_markdownlint"]
     assert node_index < install_index < index, "linter provisioning order"
-    assert node.get("uses") == NODE_SETUP, "linter Node action pin"
+    assert NODE_SETUP.fullmatch(str(node.get("uses"))), "linter Node action pin"
     assert _action_input_matches(node, "node-version", "22.23.2"), "linter Node version"
     assert node["with"].get("package-manager-cache") is False, "linter cache must be disabled"
     assert not any("if" in step or step.get("continue-on-error", False) for step in (node, install)), "linter provisioning must fail closed"

@@ -30,7 +30,7 @@ fn run_shell(
     let started = Instant::now();
     let deadline = started
         .checked_add(timeout)
-        .unwrap_or_else(|| started + Duration::from_secs(24 * 60 * 60));
+        .unwrap_or_else(|| started + Duration::from_hours(24));
     let outcome = SystemCommandRunner.run(CommandInvocation {
         command: Utf8Path::new("/bin/sh"),
         args: ["-c", script],

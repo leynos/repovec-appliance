@@ -70,6 +70,18 @@ pub(super) struct Captured {
     pub(super) stdout_overflow: bool,
 }
 
+impl Captured {
+    /// Returns an empty capture for a child terminated before its streams
+    /// were taken.
+    pub(super) const fn empty() -> Self {
+        Self {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_overflow: false,
+        }
+    }
+}
+
 /// Nonblocking standard-input and output handles for one child process.
 pub(super) struct Streams {
     /// Pending standard input writer, closed once the payload is consumed.

@@ -1474,18 +1474,21 @@ process group so a timeout or output overflow terminates descendants that would
 otherwise keep the pipes open. Its private `streams` child drives the
 nonblocking standard-input, stdout, and stderr pipes from one event loop, owns
 the record-derived stdout cap, and closes every pipe before returning, so no
-reader or writer thread can remain blocked on a descendant's descriptor. The
-runner signals a process group only while the direct child is unreaped; it also
-signals on stdout overflow when the direct child has already exited or overflow
-surfaces during the post-exit grace wait, so a same-group descendant that
-redirects both output streams cannot outlive the run. Post-exit output draining
-is capped at the invocation deadline; if the deadline expires with output still
-open, the runner terminates the group and reports a timeout. If it terminates a
-group while standard output is still open, or a grace wait expires with
-standard output still open, it reports `StdoutCapture::Incomplete` rather than
-accepting an interrupted prefix as complete. The `credential_transform` child
-builds the `systemd-creds` arguments and maps command output and failures into
-the transform result. `SystemdCredsTransform`, its fields, and
+reader or writer thread can remain blocked on a descendant's descriptor. Its
+private `wait` child holds the deadline-bounded wait, process-group
+termination, and reaping helpers; its private `outcome` child maps a skipped
+spawn, a late-spawned child, and a normal child onto one `CommandOutput` shape.
+The runner signals a process group only while the direct child is unreaped; it
+also signals on stdout overflow when the direct child has already exited or
+overflow surfaces during the post-exit grace wait, so a same-group descendant
+that redirects both output streams cannot outlive the run. Post-exit output
+draining is capped at the invocation deadline; if the deadline expires with
+output still open, the runner terminates the group and reports a timeout. If it
+terminates a group while standard output is still open, or a grace wait expires
+with standard output still open, it reports `StdoutCapture::Incomplete` rather
+than accepting an interrupted prefix as complete. The `credential_transform`
+child builds the `systemd-creds` arguments and maps command output and failures
+into the transform result. `SystemdCredsTransform`, its fields, and
 `run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
 and decrypt implementations. The transform carries an absolute `deadline` and
 an optional cancellation predicate; it checks both immediately before invoking

@@ -14,14 +14,16 @@ use std::{
     ffi::OsStr,
     io,
     process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use camino::Utf8Path;
-use streams::{POLL_INTERVAL, Streams};
+use streams::Streams;
+use wait::{WaitContext, kill_and_reap, stop_interrupted, wait_for_child};
 
+mod outcome;
 mod streams;
+mod wait;
 
 /// Command runner boundary for invoking `systemd-creds`.
 pub trait CommandRunner {
@@ -100,21 +102,6 @@ pub struct CommandOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemCommandRunner;
 
-/// Time allowed to reap a killed child before handing it to a detached reaper.
-const REAP_ALLOWANCE: Duration = Duration::from_secs(2);
-
-/// The child's exit outcome.
-struct ChildOutcome {
-    /// Exit code, or `None` when terminated by a signal or left unreaped.
-    status: Option<i32>,
-    /// Whether the deadline expired before the child exited.
-    timed_out: bool,
-    /// Whether the child was reaped within the allowance.
-    reaped: bool,
-    /// Whether standard output was still open when the runner terminated.
-    interrupted_stdout: bool,
-}
-
 impl CommandRunner for SystemCommandRunner {
     type Error = io::Error;
 
@@ -124,57 +111,6 @@ impl CommandRunner for SystemCommandRunner {
         S: AsRef<OsStr>,
     {
         run_invocation(invocation, spawn_child)
-    }
-}
-
-/// Reports whether the invocation is cancelled or its deadline has passed.
-fn is_expired(deadline: Instant, cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>) -> bool {
-    let aborted = cancelled.is_some_and(|check| check());
-    aborted || Instant::now() >= deadline
-}
-
-/// Builds the timeout output for a command that was never spawned.
-fn skipped_timeout_output() -> CommandOutput {
-    CommandOutput {
-        status_code: None,
-        stderr: Vec::new(),
-        stdout: Vec::new(),
-        timed_out: true,
-        reaped: false,
-        stdout_capture: StdoutCapture::Incomplete,
-    }
-}
-
-/// Builds the timeout output for a child terminated after its spawn returned.
-fn timed_out_child_output(outcome: ChildOutcome) -> CommandOutput {
-    CommandOutput {
-        status_code: outcome.status,
-        stderr: Vec::new(),
-        stdout: Vec::new(),
-        timed_out: true,
-        reaped: outcome.reaped,
-        stdout_capture: StdoutCapture::Incomplete,
-    }
-}
-
-/// Builds the final command output from a child outcome and captured streams.
-fn command_output(outcome: ChildOutcome, captured: streams::Captured) -> CommandOutput {
-    let stdout_capture = if captured.stdout_overflow {
-        StdoutCapture::Overflow
-    } else if outcome.interrupted_stdout {
-        // A writer interrupted while stdout was still open may have lost a
-        // suffix, so its captured prefix is never reported as complete.
-        StdoutCapture::Incomplete
-    } else {
-        StdoutCapture::Complete
-    };
-    CommandOutput {
-        status_code: outcome.status,
-        stderr: captured.stderr,
-        stdout: captured.stdout,
-        timed_out: outcome.timed_out,
-        reaped: outcome.reaped,
-        stdout_capture,
     }
 }
 
@@ -199,14 +135,18 @@ where
         deadline,
         cancelled,
     } = invocation;
-    if is_expired(deadline, cancelled) {
-        return Ok(skipped_timeout_output());
+    let wait = WaitContext::new(deadline, cancelled);
+    if wait.is_expired() {
+        return Ok(outcome::skipped_timeout());
     }
     let mut child = spawn(command, args)?;
     let process_group = child.id();
-    if is_expired(deadline, cancelled) {
-        let outcome = kill_and_reap(child, true)?;
-        return Ok(timed_out_child_output(outcome));
+    if wait.is_expired() {
+        let child_outcome = kill_and_reap(child, true)?;
+        return Ok(outcome::late_spawn_timeout(
+            child_outcome,
+            streams::Captured::empty(),
+        ));
     }
     let mut streams = match Streams::spawn(&mut child, stdin) {
         Ok(streams) => streams,
@@ -215,18 +155,10 @@ where
             return Err(error);
         }
     };
-    if is_expired(deadline, cancelled) {
-        let outcome = match stop_interrupted(child, &mut streams, true) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                let _captured = streams.finish();
-                return Err(error);
-            }
-        };
-        let captured = streams.finish();
-        return Ok(command_output(outcome, captured));
+    if wait.is_expired() {
+        return stop_expired_child(child, streams);
     }
-    let outcome = match wait_for_child(child, deadline, &mut streams, process_group, cancelled) {
+    let outcome = match wait_for_child(child, &mut streams, process_group, &wait) {
         Ok(outcome) => outcome,
         Err(error) => {
             let _captured = streams.finish();
@@ -234,7 +166,20 @@ where
         }
     };
     let captured = streams.finish();
-    Ok(command_output(outcome, captured))
+    Ok(outcome::capture_output(outcome, captured))
+}
+
+/// Stops a child whose spawn and stream setup finished after the deadline.
+fn stop_expired_child(child: Child, mut streams: Streams) -> io::Result<CommandOutput> {
+    let outcome = match stop_interrupted(child, &mut streams, true) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _captured = streams.finish();
+            return Err(error);
+        }
+    };
+    let captured = streams.finish();
+    Ok(outcome::late_spawn_timeout(outcome, captured))
 }
 
 /// Spawns a child with piped standard streams.
@@ -256,203 +201,6 @@ where
         process.process_group(0);
     }
     process.spawn()
-}
-
-/// Waits for the child by `deadline` on Unix without reaping it early.
-#[cfg(unix)]
-fn wait_for_child(
-    child: Child,
-    deadline: Instant,
-    streams: &mut Streams,
-    pid: u32,
-    cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>,
-) -> io::Result<ChildOutcome> {
-    loop {
-        let progressed = streams.pump();
-        if streams.stdout_overflowed() {
-            return stop_interrupted(child, streams, false);
-        }
-        match child_exited_unreaped(pid) {
-            Ok(true) => return finish_exited_child(child, streams, pid, deadline),
-            Ok(false) => {}
-            Err(error) => {
-                let _ignored = kill_and_reap(child, false);
-                return Err(error);
-            }
-        }
-        if is_expired(deadline, cancelled) {
-            return stop_interrupted(child, streams, true);
-        }
-        if !progressed {
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-}
-
-/// Kills the child's process tree and records whether stdout was interrupted.
-fn stop_interrupted(
-    child: Child,
-    streams: &mut Streams,
-    timed_out: bool,
-) -> io::Result<ChildOutcome> {
-    let mut outcome = kill_and_reap(child, timed_out)?;
-    outcome.interrupted_stdout = streams.stdout_open();
-    Ok(outcome)
-}
-
-/// Waits for the child by `deadline` using the portable fallback.
-#[cfg(not(unix))]
-fn wait_for_child(
-    mut child: Child,
-    deadline: Instant,
-    streams: &mut Streams,
-    _pid: u32,
-    cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>,
-) -> io::Result<ChildOutcome> {
-    loop {
-        let progressed = streams.pump();
-        if streams.stdout_overflowed() {
-            return stop_interrupted(child, streams, false);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let complete = streams.wait_for_grace(deadline);
-                let interrupted_stdout = streams.stdout_open();
-                let timed_out = !complete && Instant::now() >= deadline;
-                streams.close_stdin();
-                return Ok(ChildOutcome {
-                    status: status.code(),
-                    timed_out,
-                    reaped: true,
-                    interrupted_stdout: !complete && interrupted_stdout,
-                });
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ignored = kill_and_reap(child, false);
-                return Err(error);
-            }
-        }
-        if is_expired(deadline, cancelled) {
-            return stop_interrupted(child, streams, true);
-        }
-        if !progressed {
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-}
-
-/// Finishes a child that has exited but is still unreaped.
-///
-/// Keeping the direct child unreaped until after group termination keeps its
-/// process-group identifier owned, so a reused identifier is never signalled.
-#[cfg(unix)]
-fn finish_exited_child(
-    child: Child,
-    streams: &mut Streams,
-    pid: u32,
-    deadline: Instant,
-) -> io::Result<ChildOutcome> {
-    streams.close_stdin();
-    let outputs_complete = streams.wait_for_grace(deadline);
-    let interrupted_stdout = streams.stdout_open();
-    let timed_out = !outputs_complete && Instant::now() >= deadline;
-    if streams.stdout_overflowed() || !outputs_complete {
-        terminate_process_group(pid);
-    }
-    let mut outcome = reap_exited_child(child, interrupted_stdout)?;
-    outcome.timed_out = timed_out;
-    Ok(outcome)
-}
-
-/// Reaps a child already known to have exited without signalling its group.
-#[cfg(unix)]
-fn reap_exited_child(mut child: Child, interrupted_stdout: bool) -> io::Result<ChildOutcome> {
-    match child.try_wait() {
-        Ok(Some(status)) => Ok(ChildOutcome {
-            status: status.code(),
-            timed_out: false,
-            reaped: true,
-            interrupted_stdout,
-        }),
-        Ok(None) => {
-            let mut outcome = kill_and_reap(child, false)?;
-            outcome.interrupted_stdout = interrupted_stdout;
-            Ok(outcome)
-        }
-        Err(error) => {
-            let _ignored = kill_and_reap(child, false);
-            Err(error)
-        }
-    }
-}
-
-/// Kills the child and its process group, then reaps it within the allowance
-/// or detaches the wait.
-fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<ChildOutcome> {
-    let pid = child.id();
-    terminate_process_group(pid);
-    let _ignored = child.kill();
-    let deadline = Instant::now() + REAP_ALLOWANCE;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(ChildOutcome {
-                status: status.code(),
-                timed_out,
-                reaped: true,
-                interrupted_stdout: false,
-            });
-        }
-        if Instant::now() >= deadline {
-            let _reaper = thread::spawn(move || {
-                drop(child.wait());
-            });
-            return Ok(ChildOutcome {
-                status: None,
-                timed_out,
-                reaped: false,
-                interrupted_stdout: false,
-            });
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
-}
-
-/// Reports whether the direct child has exited without reaping it.
-#[cfg(unix)]
-fn child_exited_unreaped(pid: u32) -> io::Result<bool> {
-    let Some(child_pid) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return Ok(false);
-    };
-    let options = rustix::process::WaitIdOptions::EXITED
-        | rustix::process::WaitIdOptions::NOHANG
-        | rustix::process::WaitIdOptions::NOWAIT;
-    let status = rustix::process::waitid(rustix::process::WaitId::Pid(child_pid), options)
-        .map_err(io::Error::from)?;
-    Ok(status.is_some())
-}
-
-/// Sends `SIGKILL` to the child's process group on Unix.
-///
-/// The child is spawned as its own group leader, and callers invoke this only
-/// while the direct child is unreaped, so the group identifier still belongs
-/// to the child's tree. This reaches descendants that would otherwise keep
-/// the output pipes open.
-fn terminate_process_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        if let Ok(raw) = i32::try_from(pid)
-            && let Some(group) = rustix::process::Pid::from_raw(raw)
-        {
-            let _ignored =
-                rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 #[cfg(test)]

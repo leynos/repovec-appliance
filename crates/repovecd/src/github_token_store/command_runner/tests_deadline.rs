@@ -4,9 +4,68 @@
 //! child, letting the test advance past the deadline before the exit is
 //! accepted.
 
-use std::time::{Duration, Instant};
+use std::{
+    process::Child,
+    thread,
+    time::{Duration, Instant},
+};
 
 use camino::Utf8Path;
+
+use super::super::streams::Streams;
+
+/// How long the pre-drain setup may take before the test fails.
+const SETUP_BOUND: Duration = Duration::from_secs(5);
+
+/// Kills and reaps a child when the test unwinds before handing it to the wait.
+struct ChildGuard {
+    child: Option<Child>,
+}
+
+impl ChildGuard {
+    /// Takes ownership of a spawned child.
+    const fn new(child: Child) -> Self { Self { child: Some(child) } }
+
+    /// Borrows the child for setup steps that do not consume the handle.
+    fn child_mut(&mut self) -> &mut Child {
+        self.child
+            .as_mut()
+            .expect("the guarded child is present until take")
+    }
+
+    /// Hands the child to the wait step.
+    fn take(&mut self) -> Child {
+        self.child
+            .take()
+            .expect("the guarded child is taken exactly once")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _kill = child.kill();
+            let _wait = child.wait();
+        }
+    }
+}
+
+/// Drains a child that must exit with its output closed within `SETUP_BOUND`.
+fn drain_exited_child(child: &mut Child, streams: &mut Streams) -> bool {
+    let pid = child.id();
+    let setup_deadline = Instant::now() + SETUP_BOUND;
+    while Instant::now() < setup_deadline {
+        let _progressed = streams.pump();
+        if super::super::wait::child_exited_unreaped(pid)
+            .expect("the test must observe the child's exit")
+            && !streams.outputs_open()
+        {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
 
 #[test]
 fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
@@ -15,24 +74,20 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
     // deadline. Only the expiry check can reject that late completion.
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let mut guard = ChildGuard::new(
+        super::super::spawn_child(Utf8Path::new("/bin/sh"), ["-c", "printf ok"])
+            .expect("the test shell must spawn"),
+    );
+    let pid = guard.child_mut().id();
+    let mut streams =
+        Streams::spawn(guard.child_mut(), b"").expect("the test shell pipes must open");
+    assert!(
+        drain_exited_child(guard.child_mut(), &mut streams),
+        "the test child must exit and close its outputs within {SETUP_BOUND:?}"
+    );
     let deadline = Instant::now() + Duration::from_secs(1);
-    let mut child = super::super::spawn_child(Utf8Path::new("/bin/sh"), ["-c", "printf ok"])
-        .expect("the test shell must spawn");
-    let pid = child.id();
-    let mut streams = super::super::streams::Streams::spawn(&mut child, b"")
-        .expect("the test shell pipes must open");
-    let exited = loop {
-        let _progressed = streams.pump();
-        if super::super::wait::child_exited_unreaped(pid)
-            .expect("the test must observe the child's exit")
-            && !streams.outputs_open()
-        {
-            break true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    assert!(exited, "the test child must exit before the gate opens");
-    let handle = std::thread::spawn(move || {
+    let child = guard.take();
+    let handle = thread::spawn(move || {
         let once = std::sync::atomic::AtomicBool::new(false);
         let entered = std::sync::Mutex::new(entered_tx);
         let release = std::sync::Mutex::new(release_rx);
@@ -55,10 +110,10 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
         (outcome, captured)
     });
     entered_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(SETUP_BOUND)
         .expect("the wait loop must reach the exit-observation gate");
     let sleep = Duration::from_millis(1200);
-    std::thread::sleep(sleep);
+    thread::sleep(sleep);
     release_tx
         .send(())
         .expect("the test must release the exit-observation gate");

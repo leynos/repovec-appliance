@@ -2,13 +2,16 @@
 
 ## Status and purpose
 
-Status: BLOCKED — implementation and the round-11 sequential local gates are
-complete, but `A-BOUNDED` requires explicit plan-owner approval of the bounded
-uninterruptible mutation-closure exception (complete atomic write and backup
-rename with directory sync) or an approved persistence change. The 2026-12-14
-milestone note recorded that the original host's compiler-admission queue
-prevented a full local gate run; hosted CI results and refreshed local evidence
-are recorded in the pull request.
+Status: BLOCKED — implementation and the sequential local gates are complete,
+but two plans-owner decisions remain: `A-BOUNDED` requires explicit approval of
+the bounded uninterruptible mutation-closure exception (complete atomic write
+and backup rename with directory sync) or an approved persistence change, and
+the subprocess contract requires approval of the blocking-spawn limitation
+(expiry is rechecked before spawning and the child is killed when spawn
+returns, but a blocked `spawn` call cannot be preempted in safe Rust). The
+2026-12-14 milestone note recorded that the original host's compiler-admission
+queue prevented a full local gate run; hosted CI results and refreshed local
+evidence are recorded in the pull request.
 
 This plan extends GitHub authentication so an expired credential is refreshed
 when possible and otherwise starts one new device authorization flow. Token
@@ -308,6 +311,15 @@ come from the source and the verifier.
       rechecked before spawning, a child whose spawn returns at or after the
       deadline is killed and reaped, and the wait stops at the deadline.
       `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
+- [x] 2027-01-01 (review round 16): Addressed the round-15 assessment finding
+      on the regression-test setup. `tests_deadline.rs` now drains the
+      completed child under a five-second setup bound before recording the
+      one-second deadline, holds the child in a `ChildGuard` that kills and
+      reaps it on any failure path, and gates entry with the same bound.
+      `A-BOUNDED` and the subprocess-bound limitation both remain proposed
+      deviations awaiting plan-owner approval; the documentation states the
+      precise spawn guarantee rather than claiming a bound the blocking spawn
+      call cannot meet.
 - [x] 2026-12-31 (review round 12): Replaced relative storage timeouts with
       absolute `Instant` deadlines threaded through the operation budget, lease,
       store, worker, encryptor, and command runner. Storage reads check the
@@ -852,6 +864,15 @@ evidence must distinguish the two.
   killed and reaped, and the wait stops at the deadline. The wait logic is
   unified across platforms and grouped behind `StopReason` and `ExitedChild`.
   `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
+- 2027-01-01 (review round 16): Bounded the exit-deadline regression-test
+  setup: the child is drained under a five-second setup bound before the
+  one-second deadline is recorded, a `ChildGuard` kills and reaps it on any
+  failure path, and gate entry uses the same bound. The subprocess-bound
+  limitation is recorded as a second proposed deviation awaiting plan-owner
+  approval: the approved plan puts spawn and exit under one deadline, while the
+  blocking `spawn` call cannot be preempted in safe Rust. The runner documents
+  the precise guarantee (expiry rechecked before spawning, a late child killed
+  and reaped when spawn returns, and the wait stopping at the deadline).
 
 ## Outcomes & retrospective
 

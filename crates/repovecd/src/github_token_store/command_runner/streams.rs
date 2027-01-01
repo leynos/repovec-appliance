@@ -108,9 +108,10 @@ impl Streams {
     /// # Errors
     ///
     /// Returns the I/O failure that prevented the descriptors from entering
-    /// nonblocking mode; the caller kills the still-running child and reaps it
-    /// within the bounded allowance, or detaches the wait and reports
-    /// `reaped = false`.
+    /// nonblocking mode. The caller kills the still-running child and reaps it
+    /// within the bounded allowance, detaching the wait when that allowance
+    /// expires, and then returns this original I/O error; the reaping outcome
+    /// is not reported on this error path.
     pub(super) fn spawn(child: &mut Child, stdin: &[u8]) -> io::Result<Self> {
         let mut stdin_handle = child.stdin.take();
         let stdout_handle = child.stdout.take();

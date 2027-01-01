@@ -175,6 +175,8 @@ where
             streams::Captured::empty(),
         ));
     }
+    #[cfg(test)]
+    wait.observe_stream_setup();
     let mut streams = match Streams::spawn(&mut child, stdin) {
         Ok(streams) => streams,
         Err(error) => {

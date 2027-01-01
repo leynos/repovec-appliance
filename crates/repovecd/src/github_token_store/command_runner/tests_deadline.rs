@@ -104,13 +104,77 @@ impl VirtualClock {
     fn advance_past_deadline(&self) { self.offset.store(120_000, Ordering::SeqCst); }
 }
 
+/// One-shot gate that reports entry and blocks until released.
+struct Gate {
+    entered: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+impl Gate {
+    /// Creates a gate with its paired test handle.
+    fn new() -> (Self, GateHandle) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        (
+            Self {
+                entered: entered_rx,
+                release: release_tx,
+            },
+            GateHandle {
+                entered_tx,
+                release_rx,
+            },
+        )
+    }
+
+    /// Waits for the runner to reach the gate.
+    fn wait_for_entry(&self) {
+        self.entered
+            .recv_timeout(SETUP_BOUND)
+            .expect("the runner must reach the test gate");
+    }
+
+    /// Releases the runner past the gate.
+    fn release(&self) {
+        self.release
+            .send(())
+            .expect("the test must release the gate");
+    }
+}
+
+/// Thread-side half of a [`Gate`].
+struct GateHandle {
+    entered_tx: mpsc::Sender<()>,
+    release_rx: mpsc::Receiver<()>,
+}
+
+impl GateHandle {
+    /// Blocks the runner at the gate once the first call is observed.
+    fn blocker(self) -> impl Fn() + Send + Sync + 'static {
+        let once = AtomicBool::new(false);
+        let entered = Mutex::new(self.entered_tx);
+        let release = Mutex::new(self.release_rx);
+        move || {
+            if !once.swap(true, Ordering::SeqCst) {
+                let _sent = entered
+                    .lock()
+                    .expect("the test gate must acquire its entry lock")
+                    .send(());
+                let _released = release
+                    .lock()
+                    .expect("the test gate must acquire its release lock")
+                    .recv();
+            }
+        }
+    }
+}
+
 #[test]
 fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
     // The child exits and drains its complete output before the deadline, but
     // the runner is gated just before it observes the exit until after the
     // deadline. Only the expiry check can reject that late completion.
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (gate, handle) = Gate::new();
     let mut guard = ChildGuard::new(
         super::super::spawn_child(Utf8Path::new("/bin/sh"), ["-c", "printf ok"])
             .expect("the test shell must spawn"),
@@ -126,37 +190,23 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
     let reader = clock.reader();
     let deadline = clock.deadline();
     let child = guard.take();
-    let handle = thread::spawn(move || {
-        let once = AtomicBool::new(false);
-        let entered = Mutex::new(entered_tx);
-        let release = Mutex::new(release_rx);
-        let gate = move || {
-            if !once.swap(true, Ordering::SeqCst) {
-                let _sent = entered
-                    .lock()
-                    .expect("the exit-observation gate must acquire its entry lock")
-                    .send(());
-                let _released = release
-                    .lock()
-                    .expect("the exit-observation gate must acquire its release lock")
-                    .recv();
-            }
+    let blocker = handle.blocker();
+    let worker = thread::spawn(move || {
+        let seams = super::super::wait::TestSeams {
+            gate: Some(&blocker),
+            stream_setup: None,
         };
         let wait =
-            super::super::wait::WaitContext::with_test_seams(deadline, None, &reader, Some(&gate));
+            super::super::wait::WaitContext::with_test_seams(deadline, None, &reader, &seams);
         let outcome = super::super::wait::wait_for_child(child, &mut streams, pid, &wait)
             .expect("the wait itself should not fail");
         let captured = streams.finish();
         (outcome, captured)
     });
-    entered_rx
-        .recv_timeout(SETUP_BOUND)
-        .expect("the wait loop must reach the exit-observation gate");
+    gate.wait_for_entry();
     clock.advance_past_deadline();
-    release_tx
-        .send(())
-        .expect("the test must release the exit-observation gate");
-    let (outcome, captured) = handle.join().expect("the wait thread must not panic");
+    gate.release();
+    let (outcome, captured) = worker.join().expect("the wait thread must not panic");
 
     assert!(
         outcome.timed_out,
@@ -174,13 +224,23 @@ fn a_spawn_delayed_past_the_deadline_terminates_the_child() {
     // The runner is gated inside its spawn step and the controllable clock is
     // advanced past the deadline only after the gate is entered, so the
     // post-spawn expiry check is reached regardless of thread scheduling.
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (gate, handle) = Gate::new();
     let clock = VirtualClock::new();
     let reader = clock.reader();
     let deadline = clock.deadline();
-    let handle = thread::spawn(move || {
-        let wait = super::super::wait::WaitContext::with_test_seams(deadline, None, &reader, None);
+    let stream_setup = Arc::new(AtomicBool::new(false));
+    let stream_setup_flag = Arc::clone(&stream_setup);
+    let blocker = handle.blocker();
+    let worker = thread::spawn(move || {
+        let mark_stream_setup = move || {
+            stream_setup_flag.store(true, Ordering::SeqCst);
+        };
+        let seams = super::super::wait::TestSeams {
+            gate: None,
+            stream_setup: Some(&mark_stream_setup),
+        };
+        let wait =
+            super::super::wait::WaitContext::with_test_seams(deadline, None, &reader, &seams);
         super::super::run_invocation_with_wait(
             CommandInvocation {
                 command: Utf8Path::new("/bin/sh"),
@@ -191,24 +251,15 @@ fn a_spawn_delayed_past_the_deadline_terminates_the_child() {
             },
             &wait,
             move |command, args| {
-                entered_tx
-                    .send(())
-                    .expect("the test must receive the spawn gate signal");
-                release_rx
-                    .recv()
-                    .expect("the test must release the spawn gate");
+                blocker();
                 super::super::spawn_child(command, args)
             },
         )
     });
-    entered_rx
-        .recv_timeout(SETUP_BOUND)
-        .expect("the spawn step must reach the test gate");
+    gate.wait_for_entry();
     clock.advance_past_deadline();
-    release_tx
-        .send(())
-        .expect("the test must release the spawn gate");
-    let outcome = handle
+    gate.release();
+    let outcome = worker
         .join()
         .expect("the runner thread must not panic")
         .expect("the runner itself should not fail");
@@ -216,6 +267,10 @@ fn a_spawn_delayed_past_the_deadline_terminates_the_child() {
     assert!(
         outcome.timed_out,
         "a child spawned after the deadline must be reported as timed out"
+    );
+    assert!(
+        !stream_setup.load(Ordering::SeqCst),
+        "a late-spawned child must be terminated before its streams are opened"
     );
     assert!(
         outcome.reaped,

@@ -46,6 +46,15 @@ pub(super) struct ChildOutcome {
     pub(super) interrupted_stdout: bool,
 }
 
+/// Test-only seams for gated deadline tests.
+#[cfg(test)]
+pub(super) struct TestSeams<'a> {
+    /// Runs just before the child's exit state is observed.
+    pub(super) gate: Option<&'a (dyn Fn() + Send + Sync)>,
+    /// Runs just before the child's streams are opened.
+    pub(super) stream_setup: Option<&'a (dyn Fn() + Send + Sync)>,
+}
+
 /// Deadline and cancellation state shared by one child wait.
 pub(super) struct WaitContext<'a> {
     /// Absolute deadline for the wait.
@@ -55,6 +64,9 @@ pub(super) struct WaitContext<'a> {
     /// Test-only gate run just before the child's exit state is observed.
     #[cfg(test)]
     gate: Option<&'a (dyn Fn() + Send + Sync)>,
+    /// Test-only hook run just before the child's streams are opened.
+    #[cfg(test)]
+    stream_setup: Option<&'a (dyn Fn() + Send + Sync)>,
     /// Test-only clock reading, overriding the system clock when present.
     clock: Option<&'a (dyn Fn() -> Instant + Send + Sync)>,
 }
@@ -70,22 +82,25 @@ impl<'a> WaitContext<'a> {
             cancelled,
             #[cfg(test)]
             gate: None,
+            #[cfg(test)]
+            stream_setup: None,
             clock: None,
         }
     }
 
-    /// Creates wait state with a test clock and an optional exit gate.
+    /// Creates wait state with a test clock and explicit test seams.
     #[cfg(test)]
     pub(super) const fn with_test_seams(
         deadline: Instant,
         cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
         clock: &'a (dyn Fn() -> Instant + Send + Sync),
-        gate: Option<&'a (dyn Fn() + Send + Sync)>,
+        seams: &TestSeams<'a>,
     ) -> Self {
         Self {
             deadline,
             cancelled,
-            gate,
+            gate: seams.gate,
+            stream_setup: seams.stream_setup,
             clock: Some(clock),
         }
     }
@@ -98,6 +113,14 @@ impl<'a> WaitContext<'a> {
     fn observe_exit(&self) {
         if let Some(gate) = self.gate {
             gate();
+        }
+    }
+
+    /// Runs the test hook, when present, before the child's streams are opened.
+    #[cfg(test)]
+    pub(super) fn observe_stream_setup(&self) {
+        if let Some(hook) = self.stream_setup {
+            hook();
         }
     }
 

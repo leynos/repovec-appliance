@@ -311,6 +311,19 @@ come from the source and the verifier.
       rechecked before spawning, a child whose spawn returns at or after the
       deadline is killed and reaped, and the wait stops at the deadline.
       `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
+- [x] 2027-01-01 (review round 20): Addressed the round-19 assessment findings
+      on the stream-setup error path and the delayed-spawn test. `Streams::spawn`
+      now documents that its caller kills and reaps the child with the bounded
+      allowance, detaching the wait when that allowance expires, and then
+      returns the original I/O error without reporting the reaping outcome,
+      matching the call site in `run_invocation_with_wait`. `WaitContext` gains
+      a test-only `stream_setup` seam in `TestSeams`, run through
+      `observe_stream_setup` immediately before `Streams::spawn`; the
+      delayed-spawn test records whether that seam ran and asserts it did not,
+      so the post-spawn expiry check is independently verified to prevent
+      stream use. Negative control: removing the post-spawn expiry check makes
+      the test fail on that assertion. `A-BOUNDED` and the subprocess-bound
+      limitation remain proposed deviations awaiting plan-owner approval.
 - [x] 2027-01-01 (review round 19): Addressed the round-18 assessment finding
       on subprocess documentation. The `AbortCheck`, `encryptor`,
       `credential_transform`, `storage`, `command_runner`, and `streams`
@@ -935,6 +948,16 @@ evidence must distinguish the two.
   the bounded allowance or reports `reaped = false` and hands the wait to a
   detached reaper thread. `A-BOUNDED` and the subprocess-bound limitation
   remain proposed deviations awaiting plan-owner approval.
+- 2027-01-01 (review round 20): Corrected the stream-setup error documentation
+  and independently verified the post-spawn check. `Streams::spawn` documents
+  that the caller kills and reaps within the allowance, detaching the wait when
+  that allowance expires, and returns the original I/O error without reporting
+  the reaping status. `WaitContext::with_test_seams` takes a `TestSeams` with
+  an optional `stream_setup` hook, invoked through `observe_stream_setup`
+  immediately before `Streams::spawn`; the delayed-spawn test asserts that hook
+  did not run, and removing the post-spawn expiry check makes that assertion
+  fail. `A-BOUNDED` and the subprocess-bound limitation remain proposed
+  deviations awaiting plan-owner approval.
 
 ## Outcomes & retrospective
 

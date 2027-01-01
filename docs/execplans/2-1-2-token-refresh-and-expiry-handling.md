@@ -311,6 +311,19 @@ come from the source and the verifier.
       rechecked before spawning, a child whose spawn returns at or after the
       deadline is killed and reaped, and the wait stops at the deadline.
       `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
+- [x] 2027-01-01 (review round 18): Addressed the round-17 assessment finding
+      on the delayed-spawn test's scheduling race. The test moved from
+      `command_runner/tests.rs` into `command_runner/tests_deadline.rs`, where
+      both gated deadline tests share a `VirtualClock` whose sixty-second
+      deadline cannot elapse before the gated boundary (spawn or exit
+      observation) is entered; the test advances the clock past the deadline
+      only after gate entry. `run_invocation_with_wait` accepts the explicit
+      `WaitContext` so the spawn test can inject the clock, while production
+      `run_invocation` builds the context from the invocation. The exit
+      observation test was reworked onto the same `VirtualClock`. Negative
+      control: reverting `completion_timed_out` to ignore `is_expired()` makes
+      the exit-observation test fail. `A-BOUNDED` and the subprocess-bound
+      limitation remain proposed deviations awaiting plan-owner approval.
 - [x] 2027-01-01 (review round 17): Addressed the round-16 assessment finding
       on the regression-test scheduling race. `WaitContext` accepts a
       test-only clock reading, and
@@ -892,6 +905,15 @@ evidence must distinguish the two.
   `completion_timed_out` to ignore `is_expired()` makes the test fail.
   `A-BOUNDED` and the subprocess-bound limitation remain proposed deviations
   awaiting plan-owner approval.
+- 2027-01-01 (review round 18): Removed the delayed-spawn test's scheduling
+  race. `a_spawn_delayed_past_the_deadline_terminates_the_child` moved into
+  `tests_deadline.rs` and uses the same `VirtualClock` as the exit-observation
+  test: the sixty-second deadline is virtual, the clock advances past it only
+  after the spawn gate is entered, and `run_invocation_with_wait` threads the
+  explicit `WaitContext` for the injected clock. Reverting
+  `completion_timed_out` to ignore `is_expired()` makes the exit-observation
+  test fail. `A-BOUNDED` and the subprocess-bound limitation remain proposed
+  deviations awaiting plan-owner approval.
 
 ## Outcomes & retrospective
 

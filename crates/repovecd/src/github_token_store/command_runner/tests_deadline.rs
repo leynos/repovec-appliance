@@ -1,18 +1,26 @@
-//! Gated regression tests for the command runner's exit-observation deadline.
+//! Gated regression tests for the command runner's deadline boundaries.
 //!
-//! The gate pauses the wait loop just before it observes an already-exited
-//! child, letting the test advance past the deadline before the exit is
-//! accepted.
+//! Each test pauses a real runner at one boundary (the spawn step or the exit
+//! observation) behind a gate, advances a controllable clock past the deadline
+//! only after the runner reaches that gate, and then releases the gate, so the
+//! test never depends on scheduling timing.
 
 use std::{
     process::Child,
+    sync::{
+        Arc,
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use camino::Utf8Path;
 
-use super::super::streams::Streams;
+use super::super::{CommandInvocation, streams::Streams};
+use crate::github_token_store::StdoutCapture;
 
 /// How long the pre-drain setup may take before the test fails.
 const SETUP_BOUND: Duration = Duration::from_secs(5);
@@ -67,13 +75,42 @@ fn drain_exited_child(child: &mut Child, streams: &mut Streams) -> bool {
     false
 }
 
+/// Virtual monotonic clock advanced explicitly by a gated test.
+struct VirtualClock {
+    base: Instant,
+    offset: Arc<AtomicU64>,
+}
+
+impl VirtualClock {
+    /// Starts the clock at the current instant with no offset.
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            offset: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Returns the deadline sixty seconds after the base instant.
+    fn deadline(&self) -> Instant { self.base + Duration::from_secs(60) }
+
+    /// Returns a clock reading closure for `WaitContext`.
+    fn reader(&self) -> impl Fn() -> Instant + Send + Sync + 'static {
+        let base = self.base;
+        let offset = Arc::clone(&self.offset);
+        move || base + Duration::from_millis(offset.load(Ordering::SeqCst))
+    }
+
+    /// Advances the clock past the deadline.
+    fn advance_past_deadline(&self) { self.offset.store(120_000, Ordering::SeqCst); }
+}
+
 #[test]
 fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
     // The child exits and drains its complete output before the deadline, but
     // the runner is gated just before it observes the exit until after the
     // deadline. Only the expiry check can reject that late completion.
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
     let mut guard = ChildGuard::new(
         super::super::spawn_child(Utf8Path::new("/bin/sh"), ["-c", "printf ok"])
             .expect("the test shell must spawn"),
@@ -85,20 +122,16 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
         drain_exited_child(guard.child_mut(), &mut streams),
         "the test child must exit and close its outputs within {SETUP_BOUND:?}"
     );
-    let base = Instant::now();
-    let offset = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let clock_offset = std::sync::Arc::clone(&offset);
-    let clock = move || {
-        base + Duration::from_millis(clock_offset.load(std::sync::atomic::Ordering::SeqCst))
-    };
-    let deadline = base + Duration::from_secs(60);
+    let clock = VirtualClock::new();
+    let reader = clock.reader();
+    let deadline = clock.deadline();
     let child = guard.take();
     let handle = thread::spawn(move || {
-        let once = std::sync::atomic::AtomicBool::new(false);
-        let entered = std::sync::Mutex::new(entered_tx);
-        let release = std::sync::Mutex::new(release_rx);
+        let once = AtomicBool::new(false);
+        let entered = Mutex::new(entered_tx);
+        let release = Mutex::new(release_rx);
         let gate = move || {
-            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            if !once.swap(true, Ordering::SeqCst) {
                 let _sent = entered
                     .lock()
                     .expect("the exit-observation gate must acquire its entry lock")
@@ -110,7 +143,7 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
             }
         };
         let wait =
-            super::super::wait::WaitContext::with_gate_and_clock(deadline, None, &gate, &clock);
+            super::super::wait::WaitContext::with_test_seams(deadline, None, &reader, Some(&gate));
         let outcome = super::super::wait::wait_for_child(child, &mut streams, pid, &wait)
             .expect("the wait itself should not fail");
         let captured = streams.finish();
@@ -119,7 +152,7 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
     entered_rx
         .recv_timeout(SETUP_BOUND)
         .expect("the wait loop must reach the exit-observation gate");
-    offset.store(120_000, std::sync::atomic::Ordering::SeqCst);
+    clock.advance_past_deadline();
     release_tx
         .send(())
         .expect("the test must release the exit-observation gate");
@@ -133,5 +166,68 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
         captured.stdout.as_slice(),
         b"ok",
         "the child's output must still be captured for the timed-out report"
+    );
+}
+
+#[test]
+fn a_spawn_delayed_past_the_deadline_terminates_the_child() {
+    // The runner is gated inside its spawn step and the controllable clock is
+    // advanced past the deadline only after the gate is entered, so the
+    // post-spawn expiry check is reached regardless of thread scheduling.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let clock = VirtualClock::new();
+    let reader = clock.reader();
+    let deadline = clock.deadline();
+    let handle = thread::spawn(move || {
+        let wait = super::super::wait::WaitContext::with_test_seams(deadline, None, &reader, None);
+        super::super::run_invocation_with_wait(
+            CommandInvocation {
+                command: Utf8Path::new("/bin/sh"),
+                args: ["-c", "sleep 30"],
+                stdin: b"",
+                deadline,
+                cancelled: None,
+            },
+            &wait,
+            move |command, args| {
+                entered_tx
+                    .send(())
+                    .expect("the test must receive the spawn gate signal");
+                release_rx
+                    .recv()
+                    .expect("the test must release the spawn gate");
+                super::super::spawn_child(command, args)
+            },
+        )
+    });
+    entered_rx
+        .recv_timeout(SETUP_BOUND)
+        .expect("the spawn step must reach the test gate");
+    clock.advance_past_deadline();
+    release_tx
+        .send(())
+        .expect("the test must release the spawn gate");
+    let outcome = handle
+        .join()
+        .expect("the runner thread must not panic")
+        .expect("the runner itself should not fail");
+
+    assert!(
+        outcome.timed_out,
+        "a child spawned after the deadline must be reported as timed out"
+    );
+    assert!(
+        outcome.reaped,
+        "a child terminated after its late spawn should be reaped"
+    );
+    assert_eq!(
+        outcome.status_code, None,
+        "the terminated child must not report an exit code"
+    );
+    assert_eq!(
+        outcome.stdout_capture,
+        StdoutCapture::Incomplete,
+        "a terminated late-spawned child must not report a complete capture"
     );
 }

@@ -134,14 +134,30 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let wait = WaitContext::new(invocation.deadline, invocation.cancelled);
+    run_invocation_with_wait(invocation, &wait, spawn)
+}
+
+/// Runs one invocation against an explicit wait context.
+///
+/// The production path builds the context from the invocation's deadline and
+/// cancellation predicate; the test seam supplies a virtual clock so expiry
+/// can be advanced only after a gated boundary is entered.
+fn run_invocation_with_wait<I, S>(
+    invocation: CommandInvocation<'_, I>,
+    wait: &WaitContext<'_>,
+    spawn: impl FnOnce(&Utf8Path, I) -> io::Result<Child>,
+) -> io::Result<CommandOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let CommandInvocation {
         command,
         args,
         stdin,
-        deadline,
-        cancelled,
+        ..
     } = invocation;
-    let wait = WaitContext::new(deadline, cancelled);
     if wait.is_expired() {
         return Ok(outcome::skipped_timeout());
     }
@@ -164,7 +180,7 @@ where
     if wait.is_expired() {
         return stop_expired_child(child, streams);
     }
-    let outcome = match wait_for_child(child, &mut streams, process_group, &wait) {
+    let outcome = match wait_for_child(child, &mut streams, process_group, wait) {
         Ok(outcome) => outcome,
         Err(error) => {
             let _captured = streams.finish();

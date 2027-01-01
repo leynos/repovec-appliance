@@ -74,18 +74,18 @@ impl<'a> WaitContext<'a> {
         }
     }
 
-    /// Creates wait state with a gate and an injected clock.
+    /// Creates wait state with a test clock and an optional exit gate.
     #[cfg(test)]
-    pub(super) const fn with_gate_and_clock(
+    pub(super) const fn with_test_seams(
         deadline: Instant,
         cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
-        gate: &'a (dyn Fn() + Send + Sync),
         clock: &'a (dyn Fn() -> Instant + Send + Sync),
+        gate: Option<&'a (dyn Fn() + Send + Sync)>,
     ) -> Self {
         Self {
             deadline,
             cancelled,
-            gate: Some(gate),
+            gate,
             clock: Some(clock),
         }
     }

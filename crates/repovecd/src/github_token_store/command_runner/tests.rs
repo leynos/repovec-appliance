@@ -213,62 +213,6 @@ fn a_successful_command_returns_its_captured_output() {
 }
 
 #[test]
-fn a_spawn_delayed_past_the_deadline_terminates_the_child() {
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let deadline = Instant::now() + Duration::from_millis(50);
-    let handle = std::thread::spawn(move || {
-        super::run_invocation(
-            CommandInvocation {
-                command: Utf8Path::new("/bin/sh"),
-                args: ["-c", "sleep 30"],
-                stdin: b"",
-                deadline,
-                cancelled: None,
-            },
-            move |command, args| {
-                entered_tx
-                    .send(())
-                    .expect("the test must receive the spawn gate signal");
-                release_rx
-                    .recv()
-                    .expect("the test must release the spawn gate");
-                super::spawn_child(command, args)
-            },
-        )
-    });
-    entered_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the spawn step must reach the test gate");
-    std::thread::sleep(Duration::from_millis(100));
-    release_tx
-        .send(())
-        .expect("the test must release the spawn gate");
-    let outcome = handle
-        .join()
-        .expect("the runner thread must not panic")
-        .expect("the runner itself should not fail");
-
-    assert!(
-        outcome.timed_out,
-        "a child spawned after the deadline must be reported as timed out"
-    );
-    assert!(
-        outcome.reaped,
-        "a child terminated after its late spawn should be reaped"
-    );
-    assert_eq!(
-        outcome.status_code, None,
-        "the terminated child must not report an exit code"
-    );
-    assert_eq!(
-        outcome.stdout_capture,
-        StdoutCapture::Incomplete,
-        "a terminated late-spawned child must not report a complete capture"
-    );
-}
-
-#[test]
 fn a_cancelled_invocation_does_not_spawn_a_child() {
     let spawned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let spawned_flag = std::sync::Arc::clone(&spawned);

@@ -456,9 +456,14 @@ Dependabot branch would flip the runner. Six jobs use `ubicloud-standard-2`;
 ```yaml
 runs-on: >-
   ${{ (github.event.pull_request.head.repo.fork
-  || github.event.pull_request.user.login == 'dependabot[bot]')
+  || github.event.pull_request.user.login == 'dependabot[bot]'
+  || vars.UBICLOUD_RUNNERS == 'off')
   && 'ubuntu-latest' || 'ubicloud-standard-2' }}
 ```
+
+Setting the repository variable `UBICLOUD_RUNNERS` to `off` sends every Ubicloud
+job, including the two in `coverage-main.yml`, to `ubuntu-latest`. While it is
+unset, nothing changes.
 
 The continuation line sits at the same indent as the line above it. A
 more-indented continuation in a folded scalar keeps its line break, putting a
@@ -473,10 +478,7 @@ minutes on GitHub-hosted runners.
 `.github/actionlint.yaml` registers the Ubicloud labels with the estate's
 `ubicloud-*` entry, because actionlint validates `runs-on` against GitHub's own
 label set and would otherwise report every migrated lane as an unknown runner.
-An entry is an exact label or ends in `*`. The contract compares the registry
-against the labels in use in both directions, so a label no entry covers fails,
-and so does an entry that covers no label in use; a wildcard stays in use while
-any label matches it.
+An entry is an exact label or ends in `*`.
 
 #### Why the lanes moved
 
@@ -558,23 +560,13 @@ against hosted timings as the nursery grows.
 
 #### The contract
 
-`tests/workflow_contracts/ci_runner_placement_test.py` holds all of the above,
-and runs in the `lint` job through `make test-workflow-contracts`. It reads
-every job's `runs-on` from the parsed document, so an embedded line break is a
-failure rather than something only GitHub sees. It compares the guard
-expression and both arms against exact strings, so a sibling field such as
-`head.repo.private` cannot stand in for `head.repo.fork`, and `github.actor`
-cannot stand in for the Dependabot author. It pins placement by
-`(workflow, job id)` coordinate and compares the pinned set against the tree's
-jobs in both directions, so a new lane cannot appear unplaced. It requires a
-ceiling on every job that can select an Ubicloud label, whether or not that job
-is in the pinned table. It asserts that the two reusable callers declare no
-runner. Finally, it compares the actionlint registry against the labels
-actually in use in both directions, because a stale entry silently permits a
-runner family nobody reviewed, for whatever lane adopts it next.
-
-The module docstring records the mutation that proves each of those, with the
-failures observed rather than intended.
+`tests/workflow_contracts/ci_runner_placement_test.py` runs in the `lint` job
+through `make test-workflow-contracts`. It requires a `runs-on` expression to
+parse to one line, lists every job by `(workflow, job id)` coordinate with its
+ceiling, requires a ceiling on every job that can select an Ubicloud label,
+asserts that the reusable callers declare no runner, and refuses Windows, macOS
+or ad-hoc self-hosted lanes. It does not pin runner expressions: Concordat's
+`ubicloud-runner-toggle` rule reads those from the workflows.
 
 ### 2.3 Cancelling superseded pull-request runs
 

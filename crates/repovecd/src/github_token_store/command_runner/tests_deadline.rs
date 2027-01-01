@@ -85,7 +85,13 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
         drain_exited_child(guard.child_mut(), &mut streams),
         "the test child must exit and close its outputs within {SETUP_BOUND:?}"
     );
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let base = Instant::now();
+    let offset = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock_offset = std::sync::Arc::clone(&offset);
+    let clock = move || {
+        base + Duration::from_millis(clock_offset.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let deadline = base + Duration::from_secs(60);
     let child = guard.take();
     let handle = thread::spawn(move || {
         let once = std::sync::atomic::AtomicBool::new(false);
@@ -103,7 +109,8 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
                     .recv();
             }
         };
-        let wait = super::super::wait::WaitContext::with_gate(deadline, None, &gate);
+        let wait =
+            super::super::wait::WaitContext::with_gate_and_clock(deadline, None, &gate, &clock);
         let outcome = super::super::wait::wait_for_child(child, &mut streams, pid, &wait)
             .expect("the wait itself should not fail");
         let captured = streams.finish();
@@ -112,8 +119,7 @@ fn completion_observed_after_the_deadline_is_reported_as_a_timeout() {
     entered_rx
         .recv_timeout(SETUP_BOUND)
         .expect("the wait loop must reach the exit-observation gate");
-    let sleep = Duration::from_millis(1200);
-    thread::sleep(sleep);
+    offset.store(120_000, std::sync::atomic::Ordering::SeqCst);
     release_tx
         .send(())
         .expect("the test must release the exit-observation gate");

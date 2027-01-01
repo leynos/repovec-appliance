@@ -55,6 +55,8 @@ pub(super) struct WaitContext<'a> {
     /// Test-only gate run just before the child's exit state is observed.
     #[cfg(test)]
     gate: Option<&'a (dyn Fn() + Send + Sync)>,
+    /// Test-only clock reading, overriding the system clock when present.
+    clock: Option<&'a (dyn Fn() -> Instant + Send + Sync)>,
 }
 
 impl<'a> WaitContext<'a> {
@@ -68,22 +70,28 @@ impl<'a> WaitContext<'a> {
             cancelled,
             #[cfg(test)]
             gate: None,
+            clock: None,
         }
     }
 
-    /// Creates wait state with a gate that runs before each exit observation.
+    /// Creates wait state with a gate and an injected clock.
     #[cfg(test)]
-    pub(super) const fn with_gate(
+    pub(super) const fn with_gate_and_clock(
         deadline: Instant,
         cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
         gate: &'a (dyn Fn() + Send + Sync),
+        clock: &'a (dyn Fn() -> Instant + Send + Sync),
     ) -> Self {
         Self {
             deadline,
             cancelled,
             gate: Some(gate),
+            clock: Some(clock),
         }
     }
+
+    /// Returns the current instant from the test clock seam or the system clock.
+    fn now(&self) -> Instant { self.clock.map_or_else(Instant::now, |clock| clock()) }
 
     /// Runs the test gate, when present, before the child exit is observed.
     #[cfg(test)]
@@ -94,15 +102,21 @@ impl<'a> WaitContext<'a> {
     }
 
     /// Reports whether the wait must stop because the invocation expired.
-    pub(super) fn is_expired(&self) -> bool { is_expired(self.deadline, self.cancelled) }
+    pub(super) fn is_expired(&self) -> bool {
+        let aborted = self.cancelled.is_some_and(|check| check());
+        aborted || self.now() >= self.deadline
+    }
 
     /// Reports whether a completion observed now counts as a deadline timeout.
     fn completion_timed_out(&self, outputs_complete: bool) -> bool {
         if self.is_expired() {
             return true;
         }
-        !outputs_complete && Instant::now() >= self.deadline
+        !outputs_complete && self.now() >= self.deadline
     }
+
+    /// Exposes the wait deadline to the stream grace period.
+    const fn deadline(&self) -> Instant { self.deadline }
 }
 
 /// Evidence that the direct child has exited.
@@ -114,12 +128,6 @@ struct ExitedChild {
     /// Exit status already reaped by the portable fallback.
     #[cfg(not(unix))]
     status: std::process::ExitStatus,
-}
-
-/// Reports whether the invocation is cancelled or its deadline has passed.
-fn is_expired(deadline: Instant, cancelled: Option<&(dyn Fn() -> bool + Send + Sync)>) -> bool {
-    let aborted = cancelled.is_some_and(|check| check());
-    aborted || Instant::now() >= deadline
 }
 
 /// Waits for the child by the wait deadline without reaping it early on Unix.
@@ -184,7 +192,7 @@ fn finish_exited_child(
     wait: &WaitContext<'_>,
 ) -> io::Result<ChildOutcome> {
     streams.close_stdin();
-    let outputs_complete = streams.wait_for_grace(wait.deadline);
+    let outputs_complete = streams.wait_for_grace(wait.deadline());
     let interrupted_stdout = streams.stdout_open();
     let timed_out = wait.completion_timed_out(outputs_complete);
     #[cfg(unix)]

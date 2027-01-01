@@ -300,7 +300,7 @@ and propagates the suite's own exit status. Its behaviour is covered by
 
 The suite is a rolling release and is deliberately not pinned. CI installs it
 through `leynos/shared-actions/.github/actions/install-whitaker` at a full
-commit SHA; that action's installer default is 0.2.12, it refuses
+commit SHA; that action's installer default is 0.4.1, it refuses
 `suite-version`, and it always passes `--no-source-fallback`. A local run on
 2026-11-02 observed suite revision `nightly-2026-05-28` under
 `$HOME/.local/share/whitaker/lints/`, as reported by `whitaker list`.

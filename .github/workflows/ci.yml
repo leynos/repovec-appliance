@@ -143,7 +143,7 @@ jobs:
       - name: Install build standard
         run: make install-build-tools
       - name: Install Whitaker
-        uses: leynos/shared-actions/.github/actions/install-whitaker@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
+        uses: leynos/shared-actions/.github/actions/install-whitaker@66f936f1cafbddc24cb19587aebdc7f4c8dbd555
       - name: Setup uv
         # Before the lint step: `make lint` runs interrogate through `uv`.
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951

@@ -60,7 +60,7 @@ where
 /// deadline and predicate so it can recheck both before spawning, terminate a
 /// child whose spawn returns at or after the deadline, and interrupt the wait
 /// when the deadline is reached. The blocking `spawn` call itself cannot be
-/// pre-empted in safe Rust, so a spawn that blocks past the deadline is
+/// preempted in safe Rust, so a spawn that blocks past the deadline is
 /// observed when it returns and its child is then terminated. For example,
 /// `encrypt` passes bytes through stdin; a failed process returns its error.
 pub(super) fn run_systemd_creds_file_transform<R>(

@@ -304,7 +304,7 @@ come from the source and the verifier.
       deadline before it observes the exit, and asserts the timeout report;
       removing the expiry checks makes that test fail. The runner, credential
       transform, and developer guide now state the precise guarantee: the
-      blocking `spawn` call cannot be pre-empted in safe Rust, so expiry is
+      blocking `spawn` call cannot be preempted in safe Rust, so expiry is
       rechecked before spawning, a child whose spawn returns at or after the
       deadline is killed and reaped, and the wait stops at the deadline.
       `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
@@ -847,7 +847,7 @@ evidence must distinguish the two.
   output, gates the runner across the deadline before the exit is observed, and
   asserts the timeout report; removing the expiry checks makes the test fail.
   The runner, credential transform, and developer guide now state that the
-  blocking `spawn` call cannot be pre-empted in safe Rust: expiry is rechecked
+  blocking `spawn` call cannot be preempted in safe Rust: expiry is rechecked
   before spawning, a child whose spawn returns at or after the deadline is
   killed and reaped, and the wait stops at the deadline. The wait logic is
   unified across platforms and grouped behind `StopReason` and `ExitedChild`.

@@ -38,7 +38,7 @@ pub trait CommandRunner {
     /// and again immediately after spawning returns; a child whose spawn
     /// returns at or after the deadline is killed and reaped before its
     /// streams are used, and the wait stops at the deadline. The blocking
-    /// `spawn` call itself is not pre-empted; a spawn delayed past the deadline
+    /// `spawn` call itself is not preempted; a spawn delayed past the deadline
     /// is observed when it returns and its child is terminated then. A timeout
     /// or an overflow is reported in the returned
     /// [`CommandOutput`], not as an error, so the credential transform can map
@@ -123,7 +123,7 @@ impl CommandRunner for SystemCommandRunner {
 /// The deadline and cancellation state are checked before the spawn step and
 /// again immediately after it returns, so a child whose spawn returns past the
 /// deadline is killed and reaped before its streams are used. The spawn step
-/// itself is a blocking call that cannot be pre-empted in safe Rust; the seam
+/// itself is a blocking call that cannot be preempted in safe Rust; the seam
 /// lets a gated regression test block at that boundary and assert the child is
 /// terminated once spawn returns.
 fn run_invocation<I, S>(

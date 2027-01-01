@@ -318,7 +318,9 @@ come from the source and the verifier.
       records a virtual sixty-second deadline, advances that clock past it
       only after the wait loop enters the exit-observation gate, and then
       releases the gate. Reverting `completion_timed_out` to ignore
-      `is_expired()` makes the test fail. `A-BOUNDED` and the subprocess-bound
+      `is_expired()` makes the test fail. The mdtablefix reflow of the
+      round-16 decision-log entry is applied in the following commit after
+      hosted `check-fmt` reported it. `A-BOUNDED` and the subprocess-bound
       limitation remain proposed deviations awaiting plan-owner approval.
 - [x] 2027-01-01 (review round 16): Addressed the round-15 assessment finding
       on the regression-test setup. `tests_deadline.rs` now drains the
@@ -875,13 +877,13 @@ evidence must distinguish the two.
   `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
 - 2027-01-01 (review round 16): Bounded the exit-deadline regression-test
   setup: the child is drained under a five-second setup bound before the
-  deadline is recorded, a `ChildGuard` kills and reaps it on any failure
-  path, and gate entry uses the same bound. The subprocess-bound
-  limitation is recorded as a second proposed deviation awaiting plan-owner
-  approval: the approved plan puts spawn and exit under one deadline, while the
-  blocking `spawn` call cannot be preempted in safe Rust. The runner documents
-  the precise guarantee (expiry rechecked before spawning, a late child killed
-  and reaped when spawn returns, and the wait stopping at the deadline).
+  deadline is recorded, a `ChildGuard` kills and reaps it on any failure path,
+  and gate entry uses the same bound. The subprocess-bound limitation is
+  recorded as a second proposed deviation awaiting plan-owner approval: the
+  approved plan puts spawn and exit under one deadline, while the blocking
+  `spawn` call cannot be preempted in safe Rust. The runner documents the
+  precise guarantee (expiry rechecked before spawning, a late child killed and
+  reaped when spawn returns, and the wait stopping at the deadline).
 - 2027-01-01 (review round 17): Removed the scheduling race from
   `completion_observed_after_the_deadline_is_reported_as_a_timeout`.
   `WaitContext` takes a test-only clock reading; the test records a virtual

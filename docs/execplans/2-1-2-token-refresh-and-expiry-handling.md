@@ -814,6 +814,16 @@ evidence must distinguish the two.
   the absolute deadline and cancellation behaviour. `A-BOUNDED` remains a
   proposed deviation awaiting plan-owner approval; no human approval is
   recorded.
+- 2027-01-01 (review round 14): Cleared the hosted CodeScene failure on
+  `036bf6c` by extracting the command runner's wait, process-group, and reaping
+  helpers into `command_runner/wait.rs` and its timeout and capture outcome
+  construction into `command_runner/outcome.rs`, leaving
+  `command_runner/mod.rs` as the invocation and spawn sequence.
+  `wait_for_child` now takes the grouped `WaitContext` rather than five
+  separate arguments, and `Captured::empty()` supplies the empty capture for a
+  child killed immediately after a delayed spawn. The delayed-read regression
+  test waits for the worker's in-flight claim to clear before asserting decrypt
+  was not called. `cs delta origin/main` reports no issues.
 
 ## Outcomes & retrospective
 

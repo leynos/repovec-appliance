@@ -1,15 +1,19 @@
 //! Behavioural tests for GitHub OAuth device-flow policy.
+//!
+//! The scenarios exercise the policy through its public domain interface.
 
 use std::time::Duration;
 
 use repovec_core::github_oauth::{
     AccessToken,
     DeviceFlowErrorCode,
+    IssuedCredential,
     PollDecision,
     TerminalDeviceFlowError,
     TokenPollOutcome,
     apply_poll_outcome,
     classify_device_flow_error,
+    lifecycle::CredentialLifetime,
 };
 use rstest::fixture;
 use rstest_bdd_macros::{given, scenarios, then, when};
@@ -45,10 +49,11 @@ fn the_oauth_error_is_temporarily_unavailable(github_oauth_world: &mut GitHubOAu
 
 #[when("the token endpoint returns an access token")]
 fn the_token_endpoint_returns_an_access_token(github_oauth_world: &mut GitHubOAuthWorld) {
-    github_oauth_world.outcome = Some(TokenPollOutcome::Authorized(AccessToken::new(
-        "gho_secret",
-        ["repo"],
-    )));
+    github_oauth_world.outcome = Some(TokenPollOutcome::Authorized(IssuedCredential {
+        access_token: AccessToken::new("gho_secret", ["repo"]),
+        refresh_token: None,
+        lifetime: CredentialLifetime::default(),
+    }));
     apply_outcome(github_oauth_world);
 }
 
@@ -82,10 +87,11 @@ fn the_oauth_error_is_classified(github_oauth_world: &mut GitHubOAuthWorld) {
 
 #[then("polling completes successfully")]
 fn polling_completes_successfully(github_oauth_world: &GitHubOAuthWorld) {
-    assert!(matches!(
-        github_oauth_world.decision,
-        Some(PollDecision::Complete(_))
-    ));
+    assert!(
+        matches!(github_oauth_world.decision, Some(PollDecision::Complete(_))),
+        "an authorized poll must complete the device flow: {:?}",
+        github_oauth_world.decision
+    );
 }
 
 #[then("the next polling interval is 10 seconds")]
@@ -95,6 +101,7 @@ fn the_next_polling_interval_is_10_seconds(github_oauth_world: &GitHubOAuthWorld
         Some(PollDecision::Continue {
             next_interval: Duration::from_secs(10)
         }),
+        "slow_down must extend the polling interval to ten seconds"
     );
 }
 
@@ -103,6 +110,7 @@ fn polling_fails_because_access_was_denied(github_oauth_world: &GitHubOAuthWorld
     assert_eq!(
         github_oauth_world.decision,
         Some(PollDecision::Failed(TerminalDeviceFlowError::AccessDenied)),
+        "an access_denied poll must fail with AccessDenied"
     );
 }
 
@@ -111,13 +119,20 @@ fn polling_fails_because_the_device_code_expired(github_oauth_world: &GitHubOAut
     assert_eq!(
         github_oauth_world.decision,
         Some(PollDecision::Failed(TerminalDeviceFlowError::ExpiredToken)),
+        "an expired_token poll must fail with ExpiredToken"
     );
 }
 
 #[then("no device-flow polling outcome is produced")]
 fn no_device_flow_polling_outcome_is_produced(github_oauth_world: &GitHubOAuthWorld) {
-    assert!(github_oauth_world.has_classification);
-    assert_eq!(github_oauth_world.classified_outcome, None);
+    assert!(
+        github_oauth_world.has_classification,
+        "the scenario must classify the poll before checking its absence"
+    );
+    assert_eq!(
+        github_oauth_world.classified_outcome, None,
+        "a successful classification must not produce an error outcome"
+    );
 }
 
 fn apply_outcome(github_oauth_world: &mut GitHubOAuthWorld) {

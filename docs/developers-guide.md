@@ -763,7 +763,19 @@ file-reading boundary explicit and keeps the core policy logic
 (`evaluate_docs_gate_with`) free of ambient authority, making it
 straightforward to test with a stub closure.
 
-### 3.3 `repovec-ci` binary
+### 3.3 The credential-lease lock primitive
+
+`repovecd` takes its writer lease with `rustix::fs::flock` on the
+capability-rooted `cap_std::fs_utf8::File` for the sibling lock file, rather
+than `std::fs::File::try_lock`. `std::fs` would leave the capability-based
+filesystem policy, which Whitaker's `no_std_fs_operations` lint denies, and the
+lock is an advisory `flock(2)` operation on a descriptor the capability API
+already owns. `rustix` is therefore a Unix-only dependency of `repovecd`; the
+non-Unix build reports a typed lock failure instead of writing without
+exclusion. The appliance is a Linux system service, so no other platform is
+supported.
+
+### 3.4 `repovec-ci` binary
 
 ```text
 USAGE:
@@ -1449,11 +1461,46 @@ private.
 
 The `github_token_store` parent owns persistence and the `CredentialEncryptor`
 and `CommandRunner` traits. Its `command_runner` child implements
-`CommandRunner` for `SystemCommandRunner`. The `credential_transform` child
-builds the `systemd-creds` arguments and maps command output and failures into
-the transform result. `SystemdCredsTransform`, its fields, and
+`CommandRunner` for `SystemCommandRunner`, spawning each child in its own
+process group so a timeout or output overflow terminates descendants that would
+otherwise keep the pipes open. Its private `streams` child drives the
+nonblocking standard-input, stdout, and stderr pipes from one event loop, owns
+the record-derived stdout cap, and closes every pipe before returning, so no
+reader or writer thread can remain blocked on a descendant's descriptor. Its
+private `wait` child holds the deadline-bounded wait, process-group
+termination, and reaping helpers; its private `outcome` child maps a skipped
+spawn, a late-spawned child, and a normal child onto one `CommandOutput` shape.
+The runner signals a process group only while the direct child is unreaped; it
+also signals on stdout overflow when the direct child has already exited or
+overflow surfaces during the post-exit grace wait, so a same-group descendant
+that redirects both output streams cannot outlive the run. Post-exit output
+draining is capped at the invocation deadline; if the deadline expires with
+output still open, the runner terminates the group and reports a timeout. If it
+terminates a group while standard output is still open, or a grace wait expires
+with standard output still open, it reports `StdoutCapture::Incomplete` rather
+than accepting an interrupted prefix as complete. The `credential_transform`
+child builds the `systemd-creds` arguments and maps command output and failures
+into the transform result. `SystemdCredsTransform`, its fields, and
 `run_systemd_creds_file_transform` are `pub(super)` for the parent's encrypt
-and decrypt implementations.
+and decrypt implementations. The transform carries an absolute `deadline` and
+an optional cancellation predicate; it checks both immediately before invoking
+the command runner and passes the same absolute deadline and predicate in
+`CommandInvocation`. `SystemCommandRunner` rechecks the deadline and
+cancellation state before spawning and again immediately after spawning
+returns; a child whose spawn returns at or after the deadline is killed and its
+streams are not used, and the wait uses the original absolute deadline rather
+than a fresh timeout. Termination reaps the child within its allowance or
+reports `reaped = false` and hands the wait to a detached reaper thread; a
+child that blocks `spawn` past the deadline can still start, and is terminated
+only when spawn returns, with the same bounded reaping and possible
+`reaped = false` outcome. The wait also checks expiry and cancellation before
+each stream poll and after the child exit is observed, so a completion first
+observed at or after the deadline is reported as a timeout and its process
+group is terminated. The blocking `spawn` call cannot be preempted in safe
+Rust: a worker already aborted or past its deadline at the pre-spawn check
+starts no `systemd-creds`, while a spawn that blocks past the deadline is
+terminated as soon as it returns. The encryptor caps the deadline at the
+30-second `COMMAND_TIMEOUT`.
 
 These helpers were extracted before their private-item Rustdoc was added, so
 the documentation could stay beside each responsibility without pushing the
@@ -1474,9 +1521,15 @@ the injected clock by calling `Instant::now()` directly.
 Do not pass GitHub access tokens on command lines or include them in formatted
 diagnostics. The token-store adapter encrypts through `systemd-creds` with
 `--name=repovec-github-oauth-token`, writes `github-oauth-token.cred`
-atomically, and redacts known GitHub token prefixes in captured stderr. Persist
-only the bearer token secret; scopes returned by the OAuth server are response
-metadata and are not restored when a token is loaded from disk.
+atomically, and redacts known GitHub token prefixes in captured stderr. The
+decrypted plaintext is a magic-prefixed, versioned JSON record holding the
+access and refresh secrets, the conservative issuance time, the last recorded
+observation, the advertised lifetimes, the durable status, and the credential
+generation. Scopes returned by the OAuth server remain response metadata and
+are not persisted. A prefixed record that fails to decode is corrupt and is
+never retried as a legacy bare bearer; pre-2.1.2 bare bearers are accepted only
+through the explicit legacy branch and must be validated and migrated before
+release.
 
 Use dependency injection at every network, persistence, and time boundary. Unit
 tests should use `rstest` fixtures. Behavioural tests should use `rstest-bdd`
@@ -1485,6 +1538,340 @@ externally observable success criterion: it starts `oauth2-test-server`,
 completes a local device-flow exchange, stores the token through the
 encrypted-store boundary, reloads it, and verifies the same token secret is
 recovered.
+
+### 7.1 Token lifecycle policy and proof
+
+`repovec_core::github_oauth::lifecycle` owns the pure expiry, recovery,
+publication, and rejection-report policy for stored user tokens. Its
+`CredentialMetadata` predicates are the only definition of "expired": equality
+with a deadline counts as expiry, an unrepresentable lifetime fails closed, and
+a monotonic elapsed bound constrains use inside one process. The kernel is
+independent of clocks, I/O, `serde`, and tracing; adapters supply
+`TimeEvidence` and act on `LifecycleDecision`.
+
+ADR 0010 records the surrounding decision: one serialized lifecycle operation,
+credential generations, durable `Refreshing` and `NeedsDeviceFlow` retirement,
+and a single credential source. Do not add another token-returning load path.
+
+The proof inventory is:
+
+- `verus/github_token_lifecycle.rs` is the entry point and declares
+  `github_token_lifecycle_model` (decision relation and total shape),
+  `github_token_lifecycle_history` (durable transitions and invariants),
+  `github_token_lifecycle_trace` (events and emitted outputs),
+  `github_token_lifecycle_proof` (decision, release, rejection, and checked
+  arithmetic theorems), `github_token_lifecycle_mirror` (the executable branch
+  mirror), `github_token_lifecycle_history_proof` (commit and persistence
+  invariant preservation, retirement permanence, and rejection),
+  `github_token_lifecycle_step_proof` (event invariant and output safety), and
+  `github_token_lifecycle_trace_proof` (the finite-history induction).
+- The proved properties include the full decision relation and its uniqueness
+  (`allowed_decision_iff_spec`, `allowed_decision_is_unique`, and
+  `mirror_decide` including `ConfigurationRequired`); release safety
+  (`use_is_safe`); invariant initialization and preservation over applied and
+  failed durable commits (`empty_store_establishes_invariant`,
+  `decoded_store_establishes_invariant`, `commits_preserve_invariant`,
+  `intent_preserves_generation`, and `restart_preserves_invariant`); retirement
+  permanence (`retirement_is_permanent`); matching and stale rejection behaviour
+  (`matching_rejection_retires`, `stale_rejection_preserves_store`, and
+  `rejection_preserves_invariant`); applied-token invalidation safety
+  (`invalidation_blocks_release`); the output-history contract
+  (`step_preserves_invariant`, `step_outputs_safe`, `trace_safety`,
+  `failed_replacement_emits_nothing`, `publication_is_one_complete_pair`, and
+  `post_commit_refusal_leaves_ready_without_output`); conditional initial login
+  metadata binding (`initial_login_publishes_granted_refresh_presence`), with a
+  concrete empty-store refresh-grant publication witness
+  (`initial_login_refresh_grant_publishes`) that names the published generation
+  and pair; validation witness recording only after acceptance
+  (`step_accept_validation`); current-grant provenance with consumed-grant
+  tracking (`granted_current_contains`, `replacement_pair_matches`,
+  `consumed_push_contains_current`, `replacement_requires_unconsumed_grant`, and
+  `retired_pair_requires_new_grant`); and checked deadline arithmetic
+  (`checked_deadline_refines_math`,
+  `checked_deadline_rejects_oversized_duration`). `make verus` reports
+  `55 verified, 0 errors`.
+- The generation invariant tracks both issued (`used`) and `retired` labels.
+  A replacement or invalidation requires a non-zero label absent from both
+  histories, and invalidation records the previous label as retired as well as
+  issued. Production rejects the zero fold (`GenerationError::Zero`). A
+  collision with a previously issued 128-bit label is outside the model's
+  premise; under independent uniform draws its probability per draw is at most
+  `(labels issued so far) / 2^128`. The model also assumes atomic old-or-new
+  persistence of a complete record after a failed write, well-formed decodable
+  metadata, truthful clock adapters, exclusive store ownership, and fresh
+  external grant identities: `step_grant` records any pair supplied by the
+  issuer, so the model proves a grant is consumed at most once and cannot be
+  reused without a later grant event, but it does not prove that the external
+  issuer supplies a distinct pair for each new grant.
+- The proof does not cover HTTP, TLS, cryptography, filesystem durability,
+  journald delivery, or monotonic elapsed-time expiry. The model carries only
+  wall-clock deadline evidence; an absent access deadline is explicitly "no
+  advertised expiry", not a hidden unknown. Production also checks monotonic
+  elapsed time, which can only move a permitted release to recovery. The model
+  records a validation witness only on `AcceptValidation` with an `Accepted`
+  result, requires a replacement pair to match the most recent observed grant
+  and consumes that grant so a retired or rotated pair cannot be re-committed
+  under a fresh generation without a new grant, matches the replacement
+  record's refresh metadata to the newly granted pair rather than to the old
+  record (so an initial login from an empty store can publish a refresh-bearing
+  grant), and models a post-commit refusal that leaves a durable `Ready` record
+  without a witness or output. The Rust kernel is compared directly with the
+  independent relation in
+  `repovec_core::github_oauth::lifecycle::model_relation_tests`, and the
+  separate model over generated histories in `trace_model` applies both bounds,
+  generates histories of length 0 to 128 with failed persistence, validation
+  acceptance or rejection, post-commit refusal, grants with and without a
+  refresh credential, and restart, and records deterministic coverage of every
+  state and action, including an initial login with a refresh-bearing grant.
+
+Run `make install-verus` once, then `make verus`. Both `make install-verus` and
+`make install-z3` use `uv`; the solver environment is recreated with
+`uv venv --clear --python 3.13` so a repeated install succeeds. The Verus
+archive does not bundle a solver, so `make install-z3` creates the pinned
+`z3-solver` 4.16.0 environment and `make verus` points `VERUS_Z3_PATH` at it.
+The proof command is kept out of `make test`, `make lint`, and `make all`; run
+it as its own gate and record the reported verification counts. A missing
+solver or a skipped run is not a pass. The `verus` and `install-verus` recipes
+validate the pinned `tools/rust-prover-tools/REF` before running, so an
+unpinned source fails closed; the check is deferred to those recipes rather
+than evaluated at parse time, so an unrelated target never fails because the
+ref file is missing or the Makefile is invoked from another directory.
+`make verus` and `make install-verus` create a `.verus/` and `.uv-tools/` cache
+below the repository root; neither is tracked by Git, and a stale `.verus/`
+cache can be removed with `rm -rf .verus` when a proof run reports an
+inconsistent toolchain.
+
+`crates/repovecd/examples/token-lifecycle-test.rs` is the local demonstrator
+for this lifecycle. It never reaches GitHub. `--scenario workflow` drives the
+real lifecycle operation, OAuth and identity HTTP adapters, and encrypted store
+in one process against a scripted loopback server through login, expiry,
+refresh, restart, interactive reauthentication, and final validation;
+rebuilding the adapters and witnesses models each restart. The separate
+process-level integration test
+`crates/repovecd/tests/github_token_lifecycle_workflow.rs` spawns
+`repovecd-token-lifecycle-probe`
+(`crates/repovecd/src/bin/token_lifecycle_probe.rs`, built with the
+`test-support` feature) once per step, so every step opens the store, takes the
+lease, and runs the lifecycle operation in a fresh operating-system process
+against the same loopback server and shared store. Run it with
+`cargo test -p repovecd --all-features --test github_token_lifecycle_workflow`.
+`--scenario journal` uses scripted in-memory adapters to emit event output for
+a journal smoke test; `--scenario corrupt-recovery` preserves a corrupt record
+and runs one explicit recovery login. `--scenario systemd-workflow` uses the
+production system-scope `systemd-creds` encryptor and succeeds only on a host
+with usable system-scope key material. The token-store tests exercise the real
+`systemd-creds` boundary directly: one accepts only explicit unsupported-host
+diagnostics when the host scope lacks key material, and another binds a private
+credential-secret directory over `/var/lib/systemd` in a rootless
+user-and-mount namespace so the same system-scope encrypt/decrypt round trip
+runs on a Linux host without privileged configuration. The example is a
+diagnostics demonstration, not a supported administration command, so do not
+build operational tooling on it.
+
+The example needs the development build standard (see "Development build
+standard") and the pinned toolchain from `rust-toolchain.toml`; the store it
+writes is a temporary directory it creates and removes. Run the journal smoke
+and capture the unit's output:
+
+```sh
+systemd-run --user --unit=repovec-token-lifecycle-proof --wait \
+  --working-directory="$PWD" --property=StandardError=journal \
+  cargo run -p repovecd --example token-lifecycle-test -- --scenario journal
+journalctl --user -u repovec-token-lifecycle-proof -o cat
+```
+
+Run the local workflow directly; it needs no daemon or journal:
+
+```sh
+cargo run -p repovecd --example token-lifecycle-test -- --scenario workflow
+```
+
+Run the corrupt-recovery scenario directly; it does not need the journal:
+
+```sh
+cargo run -p repovecd --example token-lifecycle-test -- --scenario corrupt-recovery
+```
+
+### 7.2 The lifecycle operation and its ports
+
+`repovecd::github_token_lifecycle` is the one stored-user-credential source. Do
+not add a second read path: future consumers such as discovery and the TUI call
+`run_credential_lifecycle` and quote the returned generation when they report a
+rejection.
+
+- `CredentialSession` is a crate-private port over a held exclusive lease. The
+  operation never acquires or releases the lease, so no write can be in flight
+  after it is released. Public callers use `run_stored_credential_lifecycle` or
+  `recover_stored_credential`, which wrap the held `CredentialLease` in the
+  private `LeaseSession`; no public store type implements the token-bearing
+  load port. `CredentialLease::record_status` exposes only the non-secret
+  `StoredStatus` for inspection, and tests implement `CredentialSession` in
+  memory. A public lease therefore cannot bypass lifecycle checks by loading or
+  committing a `CredentialSession` directly.
+- `CredentialHttp` performs one refresh or one identity request per call, each
+  with the caller's step timeout. A terminal refresh rejection is an outcome; a
+  transport or protocol uncertainty is `HttpError::Uncertain` and retires the
+  pair, because GitHub rotates the refresh credential once an exchange
+  succeeds. An identity `401` is classified as a rejection independently of
+  draining its body, so a body-read failure cannot discard authenticated
+  rejection evidence; a `200` whose body cannot be drained stays uncertain. A
+  missing `REPOVEC_GITHUB_CLIENT_ID` is represented by the pure core as
+  `LifecycleDecision::ConfigurationRequired` whenever recovery would need a
+  client (an expired refreshable record or an interactive device recovery); the
+  adapter maps it to `ConfigurationError::ClientNotConfigured`, leaves the
+  stored record intact, and emits no retirement event, so it can be retried
+  after the operator supplies the client identifier. When live validation has
+  already rejected the access token and the client identifier is also missing,
+  the pure core selects `LifecycleDecision::InvalidateRejected` from the
+  observation's `client_configured` flag; the adapter only performs the
+  selected rotation. The operation commits the preserved pair under a fresh
+  `Ready` generation with its effective access lifetime set to zero before
+  returning the configuration failure: other processes' witnesses for the
+  rejected generation no longer authorize release, and even a later validation
+  reporting acceptance cannot release the known-rejected access token. The
+  refresh credential and its deadline are preserved, so a later invocation with
+  the client identifier refreshes directly. If a fresh generation cannot be
+  allocated, the operation retires the record with its existing generation
+  instead. If the durable commit fails because storage is unavailable, the
+  previous `Ready` record remains and the storage error is returned; persisting
+  the invalidation is impossible until the store can be written again, which is
+  the unavoidable limit of an unavailable store.
+- `WallClock`, `GenerationSource`, `MonotonicClock`, `Sleeper`, and
+  `Cancellation` are injected. Production adapters live beside the operation;
+  tests supply fixed values.
+- `WitnessRegistry` records generations this process committed or validated,
+  carrying the elapsed age from issuance to the witness mark so a wall-clock
+  rollback cannot shed the monotonic age bound. Losing a witness only causes
+  one extra validation; it never authorizes a release. Its operations are
+  fallible: a poisoned lock or other registry error returns
+  `WitnessRegistryError`, which maps to `ConfigurationError::Witness`. A
+  rejection report clears the witness before opening the store and acquiring
+  the lease, and fails closed when that clear fails, so an unreadable registry
+  can never leave a stale witness authorizing release and a store-open failure
+  cannot skip the clear.
+
+The order of checks is fixed: load, recorded clock evidence, known deadlines,
+one validation for an unwitnessed usable candidate, then one refresh or one
+device authorization. No step loops back, so one invocation performs at most
+one refresh and one fallback login. The operation budget is 120 seconds for a
+non-interactive run; an interactive run reaches device authorization through
+`FlowControl::on_authorization(expires_in)` immediately after the device-code
+response, which extends the deadline once by at most the advertised lifetime
+capped at 15 minutes, before prompting or polling. Every HTTP request and
+credential command receives the smaller of its fixed limit and the remaining
+budget, while every storage open, lease acquisition, load, commit, or
+corrupt-record preservation call receives an absolute deadline that is the
+earlier of its fixed limit (`STORAGE_TIMEOUT` is 30 seconds for storage) and
+the operation budget (`OperationBudget::step_deadline_limit`). A storage worker
+checks that absolute deadline after a blocking step and before each new effect:
+a file read that returns after the deadline, or a timed-out caller that has
+marked the worker aborted, yields a typed timeout instead of starting a
+credential command or filesystem mutation, and a command that does start
+receives only the time remaining before the deadline. `CredentialSession`,
+`TokenStore::store`, `CredentialEncryptor`, and the bounded storage worker all
+carry this absolute deadline; `CredentialLease::record_status(timeout)` and the
+test-only bounded helpers derive a deadline from a duration at the call. A step
+that cannot start in at least one second returns budget-exceeded without
+starting. The budget is rechecked after the durable `Refreshing` commit before
+a refresh request starts; if too little budget remains, the operation sends no
+request and leaves the durable `Refreshing` intent in place, so a later
+invocation requires a fresh login rather than replaying the exchange.
+Cancellation is checked before and after load, between steps, after a refresh
+intent commit and after the refresh HTTP response, before and after device-flow
+retirement and its final commit, after validation's HTTP response, and before
+and after legacy migration, as well as between device-flow polls; a polling
+wait runs in 250 ms slices, re-samples the remaining budget before each slice,
+and aborts without finishing the interval when cancellation or expiry leaves it
+unfit. A request already in flight ends at its own deadline. The composition
+root creates the budget before opening the store, then bounds opening the store
+root and opening the stable lock file on the storage worker within
+`STORAGE_TIMEOUT` capped by the remaining budget. The non-blocking advisory
+`flock(2)` runs in the caller after that open, so a timed-out lock-file open
+never leaves a worker that can later acquire or hold the lock: an abandoned
+worker closes its descriptor without locking. A timed store open is reported as
+storage; a timed lease acquisition is reported as budget-exceeded, while an
+in-flight claim from another worker is reported as busy. No lease is held after
+a lease timeout. The lease's longest hold is therefore the budget plus the
+bounded reap allowance of a killed credential command, except that a worker
+aborted at its deadline retains its duplicated lease descriptor while it is
+inside an uninterruptible filesystem mutation closure such as the complete
+atomic write (temporary create, write, flush, sync, rename, cleanup, and
+directory sync) or a backup rename attempt and its directory sync, and releases
+it immediately after that closure returns; every preparatory storage step
+before a mutation closure releases the duplicate at the deadline. An aborted
+worker therefore never removes its unpublished temporary file after release
+because the temporary file is created inside the retained closure, and a
+process-wide pool caps how many detached storage workers can be outstanding so
+repeated deadlines against a stalled filesystem cannot accumulate unbounded
+threads.
+
+Publication is checked before and after any new pair becomes durably `Ready`:
+the refresh and device paths run `publication_check` (wall clock and monotonic
+elapsed evidence through `decide_publication`) before committing, commit the
+complete `Ready` record, then recheck cancellation, budget, and publication
+freshness after persistence before marking a witness, emitting success, or
+releasing the pair. A pair that expires or cancels during encryption or write
+is never released or announced as successful, even though the complete new
+record is durable; the record has no witness and the next invocation validates
+it or applies a fresh freshness check. Device flow completes into a pending
+value through `complete_device_flow_pending`; the public `complete_device_flow`
+wrapper keeps the earlier pending-then-store contract for the standalone
+example. A retirement event is emitted only after its durable commit succeeds,
+and corrupt-record preservation renames with no-replace semantics so an
+existing backup is never overwritten. Each backup rename attempt and its
+directory sync run through the guard's mutation closure: the worker claims an
+in-flight slot before calling `rename`, and the timeout handler records the
+abort before checking that slot. A timeout before the next attempt releases the
+lease and the closure refuses to rename; a timeout inside a rename retains the
+lease until that rename and directory sync return, and repeated timeout checks
+during the same closure also retain. No gap exists between the abort check and
+a rename syscall, and every storage mutation (the complete atomic publication
+sequence and each backup attempt) uses the same protocol.
+
+The numeric budget values — `NON_INTERACTIVE_BUDGET`,
+`DEVICE_FLOW_EXTENSION_LIMIT`, `MINIMUM_STEP`, `STORAGE_TIMEOUT`, the 250 ms
+polling slice, and the 30-second step limits in `StepLimits::defaults()` and
+`ControlBridge::step_limit()` — are operational configuration of the
+application adapter, not parts of the pure policy kernel. Adjust them in
+`github_token_lifecycle/budget.rs`, the operation support and device-flow
+bridge, and the polling loop when operating conditions change; changing them
+requires no Verus model change.
+
+The plaintext record limit is 64 KiB; the supported ciphertext limit is its
+base64 expansion plus an 8 KiB encryption-header allowance. `write_record`
+rejects a larger ciphertext before writing, and `read_record` reads at most
+that limit plus one sentinel byte before returning `RecordTooLarge`, so a large
+corrupt file cannot cause an unbounded allocation. The command runner's stdout
+cap is that ciphertext limit plus one sentinel byte.
+
+The encrypted record is versioned, and a successful live validation migrates a
+legacy bare bearer atomically. The writer lease is a stable sibling file taken
+with a non-blocking advisory lock; it is created once and never deleted, and
+the kernel releases it when its holder exits. Every writer — login, refresh,
+recovery, and rejection reports — takes that same lease. Each storage operation
+runs on a bounded worker with a duplicated lease descriptor and a lease-wide
+in-flight claim: the claim refuses an overlapping call on the same lease with
+`TokenStoreError::InFlight`, and a timeout while the worker is still preparing
+(reading, decoding, encoding, or encrypting) aborts it and closes the duplicate
+so the advisory lock is released. A complete atomic write (temporary create,
+write, flush, sync, rename, cleanup, and directory sync) and each backup rename
+attempt with its directory sync run inside one claimed mutation closure; a
+timeout during that closure retains the duplicate so no mutation is in flight
+after release. A timed-out caller whose original lease descriptor remains open
+stays busy for other acquisitions until it drops that lease, and the same lease
+cannot start another operation while the worker claim is held.
+
+Lifecycle events are emitted after the corresponding durable commit:
+`token_loaded`, `token_expired`, `token_rejected`, `refresh_started`,
+`refresh_succeeded`, `refresh_failed`, `reauthentication_required`,
+`token_stored`, `token_rejection_stale`, and `token_rejection_unrecorded`.
+Events carry a stable `event` field, a bounded `reason` or `outcome`, and the
+credential generation. Never add a token, device code, authorization header, or
+upstream error body to an event.
+
+The listing example reads `REPOVEC_GITHUB_CLIENT_ID` once at its composition
+root, behind an item-scoped `#[expect(clippy::disallowed_methods)]`, to enable
+a refresh exchange. No library code reads the environment.
 
 ## 8. Environment access policy
 
@@ -1513,6 +1900,14 @@ Every member crate carries `[lints] workspace = true`, so the deny reaches
 every package. `make lint` runs Clippy with
 `--workspace --all-targets --all-features` and `-D warnings`, so test and
 benchmark code is covered as well as production code.
+
+The same `clippy.toml` sets `allow-expect-in-tests` for assertion diagnostics,
+but that exception is not recognized on an rstest `#[fixture]` function or a
+shared test helper. Fixtures and helpers must return `Result` and propagate
+setup failures. Where a fallible `Result`-returning test or helper must still
+assert on an observable outcome, attach a justified item-scoped
+`#[expect(clippy::panic_in_result_fn, reason = "...")]` to that item only; do
+not use a module-scoped `#![expect(...)]` or a blanket allowance.
 
 Process arguments are outside this policy. `std::env::args` and
 `std::env::args_os` remain available at executable entry points.
@@ -1727,13 +2122,39 @@ To add a listing:
 
 ### 9.4 Credential seams
 
-`repository_listing_command::UserTokenLoader` loads the user credential.
-Production composes `EncryptedGitHubTokenStore` with `SystemdCredsEncryptor` and
-`SystemCommandRunner`; tests use a reversible encryptor, or a loader that
-fails if it is called at all, which proves installation mode never reads the
-user store. Installation tokens arrive through the injected `Read` stream,
-bounded to `MAX_INSTALLATION_TOKEN_BYTES` and validated into
-`InstallationAccessToken` before the adapter is built.
+`repository_listing_command::UserCredentialSource` obtains the user credential.
+Production composes the lifecycle operation (`run_credential_lifecycle`) over
+`EncryptedGitHubTokenStore`, `GitHubCredentialHttp`, and the device-flow
+client; tests use a reversible encryptor with scripted endpoints, fake adapters
+injected through `UserTokenAdapters`, or a source that fails if it is called at
+all, which proves installation mode never reads the user store. The production
+implementation, `EncryptedUserTokens`, lives in
+`repository_listing_command::production` rather than a diagnostics example, so
+the wiring has a stable home and a future `repovectl` command can reuse it.
+`EncryptedUserTokens::with_adapters` receives the complete `UserTokenAdapters`
+bundle — encryptor, HTTP boundary, device API, monotonic clock, wall clock,
+generation source, sleeper, and cancellation source — once at construction. The
+acquisition path builds no clients and reads no clock or environment itself;
+`UserTokenAdapters::production` is only the production convenience that
+constructs that bundle. The source acquires the exclusive lease, runs one
+lifecycle invocation, and returns the token with its generation. The store
+exposes no token-returning reader: every release goes through the operation's
+recorded clock consistency, durable status, in-process witness, and
+known-deadline checks. A legacy, retired, or expired record maps to the
+credential failure with a bounded `LifecycleCategory` and a stable reason; it
+is never reinterpreted as usable. The listing run records that category as its
+failure slug, so the journal distinguishes `busy`, `retryable`, and
+`reauthentication_required` without reading source. Credential acquisition and
+traversal are separate: `run_listing` invokes the injected source through
+`credential::obtain_run_credential`, then passes only the acquired credential
+and endpoint to `run::traverse_listing`, a pure query with no credential
+source, lease, or store-write capability. An authenticated `401` from that
+traversal is reported afterwards against the generation the acquisition
+returned, and the operation retires only that generation; `report_rejection`
+returns a `Result<(), LifecycleCategory>` so a failed retirement is logged with
+its category rather than dropped. Installation tokens arrive through the
+injected `Read` stream, bounded to `MAX_INSTALLATION_TOKEN_BYTES` and validated
+into `InstallationAccessToken` before the adapter is built.
 
 Credential and listing errors carry fixed, secret-free `Display` strings. Keep
 them that way: diagnostics reach an operator terminal, and a captured

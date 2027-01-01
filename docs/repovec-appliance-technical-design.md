@@ -22,6 +22,9 @@ this revision:
   experimental crates under `crates/nursery/`.
 - [ADR 0009](adrs/adr-0009-rationalize-secret-persistence.md) separates secret
   protection, durable persistence, systemd delivery, and Podman synchronization.
+- [ADR 0010](adrs/adr-0010-github-token-lifecycle.md) records the stored-user
+  token lifecycle: one serialized credential source, generations, durable
+  retirement, and its proof scope.
 
 Sections that describe migration targets distinguish them from the current
 implementation. The current implementation remains authoritative until its
@@ -194,14 +197,23 @@ the credential directory supplied by systemd instead of spawning a second
 before local reader code is added. Write-side `systemd-creds` invocation
 remains an adapter only if no maintained crate provides the required operation.
 
-Reloaded tokens contain the bearer secret only; scope metadata is treated as
-server response metadata and is not persisted with the credential. Permission
-checks based on granted scopes are therefore login-time checks only in this
-adapter. The GitHub OAuth token reload flow infers no scope-derived
-authorization from the bearer secret alone. After a restart, the control plane
-must revalidate the reloaded token against GitHub before enforcing permissions
-that depend on granted scopes; if that lookup fails, permissions remain unknown
-and the operator must complete login again.
+The reloaded record carries the access and refresh secrets, the advertised
+lifetimes, the durable lifecycle status, and the credential generation; scope
+metadata is treated as server response metadata and is not persisted with the
+credential. Permission checks based on granted scopes are therefore login-time
+checks only in this adapter. The GitHub OAuth token reload flow infers no
+scope-derived authorization from the bearer secret alone. After a restart, the
+control plane must revalidate the reloaded token against GitHub before
+enforcing permissions that depend on granted scopes; if that lookup fails,
+permissions remain unknown and the operator must complete login again.
+
+Token expiry, refresh, retirement, and rejection reporting are governed by
+[ADR 0010](adrs/adr-0010-github-token-lifecycle.md). Its pure policy lives in
+`repovec_core::github_oauth::lifecycle`, and its machine-checked safety model is
+`verus/github_token_lifecycle.rs`. The lifecycle adapters that consume the
+policy are delivered under roadmap item `2.1.2`; this section describes the
+authentication boundary they extend, and the ADR records why a single
+credential source replaces direct store reads.
 
 ### Repository listing (2.2.1)
 
@@ -231,7 +243,12 @@ state, archive state, or privacy.
   exit code. Its completion event is emitted only after domain validation and
   the output write both succeeded; a failure event carries the sanitized
   category, elapsed time, and, for a traversal failure, the accepted page and
-  record counts supplied by the adapter that owns the traversal.
+  record counts supplied by the adapter that owns the traversal. A credential
+  failure carries the bounded `LifecycleCategory` of the lifecycle operation
+  that produced it, so the journal distinguishes a transient retry from a
+  required login. The production credential source,
+  `repository_listing_command::production::EncryptedUserTokens`, lives in the
+  library rather than a diagnostics example, so the wiring has a stable home.
 - The adapter records its own completion only after domain validation, carrying
   the accepted page and record counts and the total response-body bytes, so a
   completed run and a failed one report the same counts in the same vocabulary.

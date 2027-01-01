@@ -1,0 +1,16 @@
+---
+source: crates/repovecd/src/github_token_lifecycle/tests/event_cases.rs
+expression: json
+---
+{"level":"INFO","fields":{"message":"loaded a stored GitHub credential","event":"token_loaded","credential_generation":"00000000000000000000000000000007","status":"ready"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"the stored GitHub credential reached its known deadline","event":"token_expired","credential_generation":"00000000000000000000000000000007","reason":"known_deadline"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"WARN","fields":{"message":"GitHub rejected the stored credential","event":"token_rejected","credential_generation":"00000000000000000000000000000007","reason":"authentication_rejected"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"GitHub accepted the stored credential","event":"validation_accepted","credential_generation":"00000000000000000000000000000007"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"WARN","fields":{"message":"identity validation did not prove the stored credential usable","event":"validation_uncertain","reason":"uncertain_transport"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"exchanging the stored refresh credential","event":"refresh_started","credential_generation":"00000000000000000000000000000007"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"GitHub returned a replacement credential","event":"refresh_succeeded","credential_generation":"00000000000000000000000000000007","outcome":"committed"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"WARN","fields":{"message":"the refresh exchange did not produce a replacement","event":"refresh_failed","credential_generation":"00000000000000000000000000000007","reason":"refresh_uncertain"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"a fresh GitHub device authorization is required","event":"reauthentication_required","credential_generation":"00000000000000000000000000000007","reason":"device_flow_required"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"committed a usable GitHub credential","event":"token_stored","credential_generation":"00000000000000000000000000000007","outcome":"refreshed"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"INFO","fields":{"message":"ignored a rejection of a superseded GitHub credential","event":"token_rejection_stale","credential_generation":"00000000000000000000000000000007","current_generation":"none"},"target":"repovecd::github_token_lifecycle::events"}
+{"level":"WARN","fields":{"message":"a GitHub credential rejection could not be recorded","event":"token_rejection_unrecorded","credential_generation":"00000000000000000000000000000007","reason":"lease_busy"},"target":"repovecd::github_token_lifecycle::events"}

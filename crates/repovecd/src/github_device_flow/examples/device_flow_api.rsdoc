@@ -17,6 +17,7 @@ impl DeviceFlowApi for Api {
         &self,
         _client_id: &ClientId,
         _scopes: &[String],
+        _timeout: Duration,
     ) -> Result<DeviceAuthorization, Self::Error> {
         Ok(DeviceAuthorization {
             device_code: DeviceCode::new("device"),
@@ -31,12 +32,13 @@ impl DeviceFlowApi for Api {
         &self,
         _client_id: &ClientId,
         _authorization: &DeviceAuthorization,
+        _timeout: Duration,
     ) -> Result<TokenPollOutcome, Self::Error> {
         Ok(TokenPollOutcome::AuthorizationPending)
     }
 }
 
-let authorization = Api.request_device_code(&ClientId::new("client"), &[])?;
+let authorization = Api.request_device_code(&ClientId::new("client"), &[], Duration::from_secs(30))?;
 
 assert_eq!(authorization.user_code.as_str(), "ABCD-1234");
 # Ok::<(), Infallible>(())

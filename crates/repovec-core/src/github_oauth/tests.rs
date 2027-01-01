@@ -1,4 +1,6 @@
 //! Tests for GitHub OAuth device-flow policy.
+//!
+//! They check device authorization, polling outcomes, and error redaction.
 
 use std::time::Duration;
 
@@ -9,6 +11,7 @@ use super::{
     AccessToken,
     DeviceCode,
     DeviceFlowErrorCode,
+    IssuedCredential,
     PollDecision,
     SLOW_DOWN_EXTRA_DELAY,
     TerminalDeviceFlowError,
@@ -16,7 +19,17 @@ use super::{
     UserCode,
     apply_poll_outcome,
     classify_device_flow_error,
+    lifecycle::CredentialLifetime,
 };
+
+/// Builds one issued credential for outcome tests.
+fn issued(secret: &str) -> IssuedCredential {
+    IssuedCredential {
+        access_token: AccessToken::new(secret, ["repo"]),
+        refresh_token: None,
+        lifetime: CredentialLifetime::default(),
+    }
+}
 
 #[rstest]
 #[case(
@@ -37,7 +50,11 @@ fn device_code_errors_are_classified(
     #[case] error: DeviceFlowErrorCode,
     #[case] expected: Option<TokenPollOutcome>,
 ) {
-    assert_eq!(classify_device_flow_error(error), expected);
+    assert_eq!(
+        classify_device_flow_error(error),
+        expected,
+        "each device-flow error code must map to its expected poll outcome"
+    );
 }
 
 #[rstest]
@@ -56,6 +73,7 @@ fn active_outcomes_keep_or_extend_the_interval(
         PollDecision::Continue {
             next_interval: interval + extra_delay
         },
+        "an active outcome must keep or extend the polling interval"
     );
 }
 
@@ -67,7 +85,8 @@ fn slow_down_saturates_extreme_active_interval() {
         decision,
         PollDecision::Continue {
             next_interval: Duration::MAX
-        }
+        },
+        "slow_down must saturate at the maximum duration"
     );
 }
 
@@ -80,26 +99,46 @@ fn terminal_outcomes_stop_polling(
 ) {
     let decision = apply_poll_outcome(outcome, Duration::from_secs(5));
 
-    assert_eq!(decision, PollDecision::Failed(expected));
+    assert_eq!(
+        decision,
+        PollDecision::Failed(expected),
+        "a terminal outcome must stop polling with its expected error"
+    );
 }
 
 #[test]
 fn authorized_outcome_returns_redacted_token() {
-    let token = AccessToken::new("gho_secret", ["repo"]);
+    let decision = apply_poll_outcome(
+        TokenPollOutcome::Authorized(issued("gho_secret")),
+        Duration::from_secs(5),
+    );
 
-    let decision = apply_poll_outcome(TokenPollOutcome::Authorized(token), Duration::from_secs(5));
-
-    assert!(matches!(decision, PollDecision::Complete(_)));
-    assert!(!format!("{decision:?}").contains("gho_secret"));
+    assert!(
+        matches!(decision, PollDecision::Complete(_)),
+        "an authorized outcome must complete polling"
+    );
+    assert!(
+        !format!("{decision:?}").contains("gho_secret"),
+        "a completed decision must not render its access token"
+    );
 }
 
 #[test]
 fn secret_debug_output_is_redacted() {
     let token = AccessToken::new("gho_secret", ["repo"]);
 
-    assert!(!format!("{:?}", DeviceCode::new("device-secret")).contains("device-secret"));
-    assert!(!format!("{:?}", UserCode::new("ABCD-1234")).contains("ABCD-1234"));
-    assert!(!format!("{token:?}").contains("gho_secret"));
+    assert!(
+        !format!("{:?}", DeviceCode::new("device-secret")).contains("device-secret"),
+        "device codes must be redacted in debug output"
+    );
+    assert!(
+        !format!("{:?}", UserCode::new("ABCD-1234")).contains("ABCD-1234"),
+        "user codes must be redacted in debug output"
+    );
+    assert!(
+        !format!("{token:?}").contains("gho_secret"),
+        "access tokens must be redacted in debug output"
+    );
 }
 
 proptest! {

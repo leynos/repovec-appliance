@@ -47,6 +47,9 @@
 - [ADR 0009: Rationalize secret persistence](adrs/adr-0009-rationalize-secret-persistence.md):
   separates systemd credential delivery, protection codecs, durable storage,
   and Podman secret synchronization.
+- [ADR 0010: GitHub token lifecycle](adrs/adr-0010-github-token-lifecycle.md):
+  one serialized credential source, generations, durable retirement, and the
+  proof scope for stored user tokens.
 
 ## Plans and execution
 
@@ -58,6 +61,8 @@
   pre-implementation plan for roadmap item `2.1.1`.
 - [GitHub device-flow OAuth client retrospective](execplans/2-1-1-implement-device-flow-oauth-client-retrospective.md):
   execution evidence and validation notes for roadmap item `2.1.1`.
+- [Token refresh and expiry handling ExecPlan](execplans/2-1-2-token-refresh-and-expiry-handling.md):
+  completed implementation and verification record for roadmap item `2.1.2`.
 - [Qdrant API-key authentication ExecPlan](execplans/1-2-2-configure-qdrant-api-key-authentication.md):
   delivery plan and validation notes for roadmap item `1.2.2`.
 - [Qdrant liveness validation ExecPlan](execplans/1-2-3-validate-qdrant-liveness-from-rust.md):

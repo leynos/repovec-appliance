@@ -1,32 +1,71 @@
-//! Encrypted storage adapter for GitHub OAuth access tokens.
+//! Encrypted storage adapter for GitHub OAuth credentials.
+//!
+//! The adapter owns three things: the versioned plaintext record, the exclusive
+//! writer lease, and the `systemd-creds` boundary. A stored credential is
+//! written only through a held [`CredentialLease`], so no path can replace the
+//! record without excluding other writers. The record is encoded before it is
+//! encrypted, and a prefixed record that fails to decode is corrupt: it is
+//! never retried as a legacy bare bearer.
+//!
+//! Consumers obtain credentials through the lifecycle operation
+//! (`repovecd::github_token_lifecycle`), never through a store-level token
+//! reader. The store exposes only the record codec, the exclusive lease, and
+//! the `systemd-creds` encryption boundary.
 
-use std::{ffi::OsStr, time::Instant};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use repovec_core::{GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE, github_oauth::AccessToken};
-use thiserror::Error;
-use tracing::info_span;
-
-use crate::github_device_flow::TokenStore;
+use repovec_core::GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 
 mod atomic_write;
+mod backup;
+mod bounded_io;
+mod bounded_store;
 mod command_runner;
 mod credential_transform;
+mod encryptor;
+mod errors;
+mod lease;
+mod lease_acquisition;
 mod observability;
+mod record;
 mod redaction;
+mod storage;
+mod worker_pool;
 
-use atomic_write::write_atomically;
-use credential_transform::{SystemdCredsTransform, run_systemd_creds_file_transform};
+pub(crate) use bounded_io::AbortCheck;
+pub use bounded_io::StorageTimeout;
+#[cfg(test)]
+use bounded_io::deadline_after;
+use bounded_io::{StorageGuard, TimeoutAction, run_with_deadline};
+pub use command_runner::{
+    CommandInvocation,
+    CommandOutput,
+    CommandRunner,
+    StdoutCapture,
+    SystemCommandRunner,
+};
+pub use encryptor::SystemdCredsEncryptor;
+pub use errors::{SystemdCredsError, TokenStoreError};
+pub(crate) use lease::LeaseSession;
+pub use lease::{CredentialLease, LOCK_FILE, LeaseError, StoredStatus};
 use observability::{info_token_store_load, info_token_store_write};
+pub(crate) use record::{LoadedRecord, StoredRecord};
 pub use redaction::LossyStderr;
 
 /// Credential identity supplied to both systemd encryption and decryption.
 const TOKEN_CREDENTIAL_NAME: &str = "repovec-github-oauth-token";
 /// Relative encrypted credential filename shared with the appliance configuration.
 const TOKEN_CREDENTIAL_FILE: &str = GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
+/// Deadline covering one `systemd-creds` invocation, capped by any remaining
+/// operation budget by the caller.
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Encrypts and decrypts token material before filesystem persistence.
+/// Encrypts and decrypts record material before filesystem persistence.
 ///
 /// # Examples
 ///
@@ -41,13 +80,21 @@ const TOKEN_CREDENTIAL_FILE: &str = GITHUB_OAUTH_TOKEN_CREDENTIAL_FILE;
 /// impl CredentialEncryptor for PrefixEncryptor {
 ///     type Error = Infallible;
 ///
-///     fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+///     fn encrypt(
+///         &self,
+///         plaintext: &[u8],
+///         _deadline: std::time::Instant,
+///     ) -> Result<Vec<u8>, Self::Error> {
 ///         let mut ciphertext = b"encrypted:".to_vec();
 ///         ciphertext.extend_from_slice(plaintext);
 ///         Ok(ciphertext)
 ///     }
 ///
-///     fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
+///     fn decrypt(
+///         &self,
+///         ciphertext: &[u8],
+///         _deadline: std::time::Instant,
+///     ) -> Result<Vec<u8>, Self::Error> {
 ///         Ok(ciphertext
 ///             .strip_prefix(b"encrypted:")
 ///             .unwrap_or(ciphertext)
@@ -59,35 +106,93 @@ pub trait CredentialEncryptor {
     /// Error returned by the encryption adapter.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Encrypts plaintext token bytes.
+    /// Encrypts plaintext record bytes before `deadline`.
+    ///
+    /// Implementations must not start a new effect once `deadline` has been
+    /// reached and must bound any command or child operation to the time
+    /// remaining before it.
     ///
     /// # Errors
     ///
-    /// Returns the adapter error when encryption fails.
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error>;
+    /// Returns the adapter error when encryption fails or exceeds `deadline`.
+    fn encrypt(&self, plaintext: &[u8], deadline: Instant) -> Result<Vec<u8>, Self::Error>;
 
-    /// Decrypts ciphertext token bytes.
+    /// Decrypts ciphertext record bytes before `deadline`.
+    ///
+    /// Implementations must not start a new effect once `deadline` has been
+    /// reached and must bound any command or child operation to the time
+    /// remaining before it.
     ///
     /// # Errors
     ///
-    /// Returns the adapter error when decryption fails.
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error>;
+    /// Returns the adapter error when decryption fails or exceeds `deadline`.
+    fn decrypt(&self, ciphertext: &[u8], deadline: Instant) -> Result<Vec<u8>, Self::Error>;
+}
+
+// Thread-local abort check installed for the storage worker's encryptor call.
+//
+// The public encryptor trait carries only the absolute deadline. A
+// command-backed encryptor reads this scoped hook to refuse starting a child
+// when its pre-spawn check observes that the caller aborted; a `spawn` already
+// in progress cannot be preempted. The hook does not expose the crate-private
+// abort type in the public trait.
+thread_local! {
+    /// Active storage-worker abort check, if any.
+    static ACTIVE_ABORT: std::cell::RefCell<Option<AbortCheck>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs `abort` as the current worker's abort check while running `work`,
+/// restoring the previous value on all exits.
+pub(crate) fn with_abort<T>(abort: AbortCheck, work: impl FnOnce() -> T) -> T {
+    struct Restore<'a> {
+        /// Previous abort check to restore.
+        previous: Option<AbortCheck>,
+        /// Marker type tying restore lifetime.
+        _marker: std::marker::PhantomData<&'a ()>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            ACTIVE_ABORT.with(|slot| {
+                *slot.borrow_mut() = self.previous.take();
+            });
+        }
+    }
+    let previous = ACTIVE_ABORT.with(|slot| slot.borrow_mut().replace(abort));
+    let _restore = Restore {
+        previous,
+        _marker: std::marker::PhantomData,
+    };
+    work()
+}
+
+/// Returns whether the current worker's active abort check reports abort or an
+/// expired deadline.
+pub(crate) fn active_abort_cancelled() -> bool {
+    ACTIVE_ABORT.with(|slot| slot.borrow().as_ref().is_some_and(AbortCheck::is_cancelled))
 }
 
 /// Encrypted GitHub token store rooted below `/etc/repovec`.
-#[derive(Debug)]
 pub struct EncryptedGitHubTokenStore<E> {
-    /// Directory capability that roots all encrypted token file access.
+    /// Directory capability that roots all encrypted credential file access.
     root: Dir,
     /// Adapter responsible for encrypting writes and decrypting reads.
-    encryptor: E,
+    encryptor: Arc<E>,
+    /// Store-wide in-flight slot shared by every lease and worker on this
+    /// store, so a timed-out worker keeps later acquisitions busy until it
+    /// returns.
+    in_flight: Arc<AtomicBool>,
 }
 
 impl<E> EncryptedGitHubTokenStore<E>
 where
-    E: CredentialEncryptor,
+    E: CredentialEncryptor + Send + Sync + 'static,
 {
     /// Opens a token store rooted at the supplied directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory cannot be opened.
     ///
     /// # Examples
     ///
@@ -104,90 +209,107 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the directory cannot be opened.
     pub fn open(root: &Utf8Path, encryptor: E) -> Result<Self, TokenStoreError<E::Error>> {
         Dir::open_ambient_dir(root, ambient_authority())
-            .map(|opened_root| Self {
-                root: opened_root,
-                encryptor,
-            })
+            .map(|opened_root| Self::from_root(opened_root, encryptor))
             .map_err(TokenStoreError::OpenRoot)
     }
 
-    /// Stores a token encrypted at rest.
+    /// Opens a token store rooted at `root` before `deadline`.
     ///
-    /// # Examples
-    ///
-    /// ```rust,no_run
-    /// # use repovec_core::github_oauth::AccessToken;
-    /// # use repovecd::github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore};
-    /// # fn store<E>(store: &EncryptedGitHubTokenStore<E>) -> Result<(), Box<dyn std::error::Error>>
-    /// # where E: CredentialEncryptor {
-    /// store.store_token(&AccessToken::new("gho_secret", ["repo"]))?;
-    ///
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if encryption or atomic persistence fails.
-    pub fn store_token(&self, token: &AccessToken) -> Result<(), TokenStoreError<E::Error>> {
-        let span = info_span!("github_token_store.store");
-        let _entered = span.enter();
-        let started_at = Instant::now();
-        let ciphertext = self
-            .encryptor
-            .encrypt(token.secret().as_bytes())
-            .map_err(TokenStoreError::Encrypt)?;
-        write_atomically(&self.root, TOKEN_CREDENTIAL_FILE, &ciphertext)
-            .map_err(TokenStoreError::Write)?;
-        info_token_store_write(started_at);
-        Ok(())
+    /// Opening the directory can block on a stalled filesystem, so the work
+    /// runs on the bounded storage worker. A timeout returns
+    /// [`TokenStoreError::TimedOut`] without creating a usable store.
+    pub(crate) fn open_by(
+        root: Utf8PathBuf,
+        encryptor: E,
+        deadline: Instant,
+    ) -> Result<Self, TokenStoreError<E::Error>> {
+        let root_path = root;
+        let shared_encryptor = Arc::new(encryptor);
+        let worker_encryptor = Arc::clone(&shared_encryptor);
+        let outcome = run_with_deadline(
+            deadline,
+            || TimeoutAction::Release,
+            move || {
+                Dir::open_ambient_dir(&root_path, ambient_authority())
+                    .map(|opened_root| Self::from_root(opened_root, worker_encryptor))
+                    .map_err(TokenStoreError::OpenRoot)
+            },
+        );
+        match outcome {
+            Ok(Ok(store)) => Ok(store),
+            Ok(Err(error)) => Err(error),
+            Err(expired) => Err(TokenStoreError::TimedOut(expired)),
+        }
     }
 
-    /// Loads and decrypts a token from disk.
+    /// Wraps an already opened root capability and encryptor as a store.
+    fn from_root(root: Dir, encryptor: impl Into<Arc<E>>) -> Self {
+        Self {
+            root,
+            encryptor: encryptor.into(),
+            in_flight: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Acquires the exclusive writer lease without waiting.
     ///
-    /// Reloaded tokens contain the persisted bearer secret only. Scope
-    /// information is not persisted because GitHub authorization scope is
-    /// discovered during the live login response and should be revalidated by
-    /// callers that need it after process restart.
+    /// # Errors
+    ///
+    /// Returns [`LeaseError::Busy`] immediately when another operation holds
+    /// the lease, and a typed error when the lock file cannot be opened or
+    /// locked.
     ///
     /// # Examples
     ///
     /// ```rust,no_run
-    /// # use repovecd::github_token_store::{CredentialEncryptor, EncryptedGitHubTokenStore};
-    /// # fn load<E>(store: &EncryptedGitHubTokenStore<E>) -> Result<(), Box<dyn std::error::Error>>
-    /// # where E: CredentialEncryptor {
-    /// let token = store.load_token()?;
-    ///
-    /// assert!(token.scopes().is_empty());
+    /// # use repovecd::github_token_store::{EncryptedGitHubTokenStore, SystemCommandRunner, SystemdCredsEncryptor};
+    /// # fn lease(root: &camino::Utf8Path) -> Result<(), Box<dyn std::error::Error>> {
+    /// let store =
+    ///     EncryptedGitHubTokenStore::open(root, SystemdCredsEncryptor::new(SystemCommandRunner))?;
+    /// let lease = store.acquire_lease()?;
+    /// drop(lease);
     /// # Ok(())
     /// # }
     /// ```
+    pub fn acquire_lease(&self) -> Result<CredentialLease<'_, E>, LeaseError> {
+        CredentialLease::acquire(self)
+    }
+
+    /// Acquires the exclusive writer lease before `deadline`.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the file cannot be read, decrypted, or decoded as
-    /// UTF-8.
-    pub fn load_token(&self) -> Result<AccessToken, TokenStoreError<E::Error>> {
-        let span = info_span!("github_token_store.load");
-        let _entered = span.enter();
-        let started_at = Instant::now();
-        let ciphertext = self
-            .root
-            .read(TOKEN_CREDENTIAL_FILE)
-            .map_err(TokenStoreError::Read)?;
-        let plaintext = self
-            .encryptor
-            .decrypt(&ciphertext)
-            .map_err(TokenStoreError::Decrypt)?;
-        let token = String::from_utf8(plaintext).map_err(TokenStoreError::Decode)?;
-        info_token_store_load(started_at);
-        Ok(AccessToken::new(token, std::iter::empty::<String>()))
+    /// Only the potentially blocking `open(2)` of the stable lock file runs on
+    /// the storage worker. The advisory `flock(2)` call is non-blocking and
+    /// runs in the caller after the open completes, so a timeout cannot leave
+    /// a worker that later acquires or holds the lock: an abandoned worker
+    /// that resumes drops its descriptor without locking. An in-flight claim
+    /// from another worker returns [`LeaseError::Busy`], and an open that does
+    /// not finish before `deadline` returns [`LeaseError::TimedOut`].
+    pub(crate) fn acquire_lease_by(
+        &self,
+        deadline: Instant,
+    ) -> Result<CredentialLease<'_, E>, LeaseError> {
+        if self.in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(LeaseError::Busy);
+        }
+        CredentialLease::acquire_by(self, deadline)
+    }
+
+    /// Convenience wrapper computing a deadline `timeout` from now.
+    #[cfg(test)]
+    pub(crate) fn acquire_lease_bounded(
+        &self,
+        timeout: Duration,
+    ) -> Result<CredentialLease<'_, E>, LeaseError> {
+        self.acquire_lease_by(deadline_after(Instant::now(), timeout))
+    }
+
+    /// Reports whether a storage worker still holds this store's in-flight
+    /// claim.
+    #[cfg(test)]
+    pub(crate) fn has_in_flight_worker(&self) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns the relative credential filename.
@@ -195,152 +317,44 @@ where
     pub const fn credential_file() -> &'static str { TOKEN_CREDENTIAL_FILE }
 }
 
-impl<E> TokenStore for EncryptedGitHubTokenStore<E>
-where
-    E: CredentialEncryptor,
-{
-    type Error = TokenStoreError<E::Error>;
-
-    fn store(&self, token: &AccessToken) -> Result<(), Self::Error> { self.store_token(token) }
-}
-
-/// Runs `systemd-creds` for credential encryption and decryption.
-#[derive(Clone, Debug)]
-pub struct SystemdCredsEncryptor<R> {
-    /// Process boundary used to invoke the credential transformation command.
-    runner: R,
-    /// Executable path used for both encryption and decryption.
-    command: Utf8PathBuf,
-}
-
-impl<R> SystemdCredsEncryptor<R>
-where
-    R: CommandRunner,
-{
-    /// Creates an encryptor using the supplied command runner.
-    #[must_use]
-    pub fn new(runner: R) -> Self {
-        Self {
-            runner,
-            command: Utf8PathBuf::from("systemd-creds"),
-        }
-    }
-
-    /// Creates an encryptor with an explicit `systemd-creds` path.
-    #[must_use]
-    pub const fn with_command(runner: R, command: Utf8PathBuf) -> Self { Self { runner, command } }
-}
-
-impl<R> CredentialEncryptor for SystemdCredsEncryptor<R>
-where
-    R: CommandRunner,
-{
-    type Error = SystemdCredsError<R::Error>;
-
-    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation: "encrypt",
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input: plaintext,
-        })
-    }
-
-    fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        run_systemd_creds_file_transform(&SystemdCredsTransform {
-            runner: &self.runner,
-            command: &self.command,
-            operation: "decrypt",
-            name: Some(TOKEN_CREDENTIAL_NAME),
-            input: ciphertext,
-        })
+impl<E> std::fmt::Debug for EncryptedGitHubTokenStore<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EncryptedGitHubTokenStore")
+            .finish_non_exhaustive()
     }
 }
 
-/// Command runner boundary for invoking `systemd-creds`.
-pub trait CommandRunner {
-    /// Error returned by the runner.
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Runs a command and returns its output bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns the runner error when the process cannot be started, written to,
-    /// or waited on.
-    fn run<I, S>(
-        &self,
-        command: &Utf8Path,
-        args: I,
-        stdin: &[u8],
-    ) -> Result<CommandOutput, Self::Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>;
+/// Returns a fresh storage deadline `timeout` from the monotonic clock.
+#[cfg(test)]
+pub(super) fn test_deadline_after(timeout: Duration) -> Instant {
+    deadline_after(Instant::now(), timeout)
 }
 
-/// Output returned by a command runner.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CommandOutput {
-    /// Process exit code, or `None` if it was terminated by signal.
-    pub status_code: Option<i32>,
-    /// Captured standard error.
-    pub stderr: Vec<u8>,
-    /// Captured standard output.
-    pub stdout: Vec<u8>,
-}
-
-/// Production command runner backed by `std::process::Command`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemCommandRunner;
-
-/// Errors returned by encrypted token persistence.
-#[derive(Debug, Error)]
-pub enum TokenStoreError<E>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    /// The token store root could not be opened.
-    #[error("failed to open GitHub token store root")]
-    OpenRoot(#[source] std::io::Error),
-    /// The token could not be encrypted.
-    #[error("failed to encrypt GitHub OAuth token")]
-    Encrypt(#[source] E),
-    /// The encrypted token could not be written.
-    #[error("failed to write encrypted GitHub OAuth token")]
-    Write(#[source] std::io::Error),
-    /// The encrypted token could not be read.
-    #[error("failed to read encrypted GitHub OAuth token")]
-    Read(#[source] std::io::Error),
-    /// The encrypted token could not be decrypted.
-    #[error("failed to decrypt GitHub OAuth token")]
-    Decrypt(#[source] E),
-    /// The decrypted token was not UTF-8.
-    #[error("decrypted GitHub OAuth token was not UTF-8")]
-    Decode(#[source] std::string::FromUtf8Error),
-}
-
-/// Errors returned by the `systemd-creds` encryptor.
-#[derive(Debug, Error)]
-pub enum SystemdCredsError<E>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    /// The `systemd-creds` command failed to run.
-    #[error("failed to run systemd-creds")]
-    Run(#[source] E),
-    /// The `systemd-creds` command returned a non-zero exit status.
-    #[error("systemd-creds {operation} failed with status {status:?}: {stderr}")]
-    CommandFailed {
-        /// Operation name.
-        operation: &'static str,
-        /// Process exit status code.
-        status: Option<i32>,
-        /// Captured standard error.
-        stderr: LossyStderr,
-    },
-}
-
+#[cfg(test)]
+#[path = "bounded_io_tests.rs"]
+mod bounded_io_tests;
+#[cfg(test)]
+#[path = "bounded_storage_tests.rs"]
+mod bounded_storage_tests;
+#[cfg(test)]
+mod encryptor_tests;
+#[cfg(test)]
+#[path = "lease_tests.rs"]
+mod lease_tests;
+#[cfg(test)]
+#[path = "limit_tests.rs"]
+mod limit_tests;
+#[cfg(test)]
+#[path = "read_delay_tests.rs"]
+mod read_delay_tests;
+#[cfg(test)]
+mod record_tests;
+#[cfg(test)]
+#[path = "tests_support.rs"]
+mod support;
+#[cfg(test)]
+#[path = "systemd_creds_tests.rs"]
+mod systemd_creds_tests;
 #[cfg(test)]
 mod tests;

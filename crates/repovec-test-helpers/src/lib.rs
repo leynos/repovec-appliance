@@ -39,6 +39,7 @@ use repovec_core::appliance::systemd_units::{
 };
 use tracing_subscriber::fmt::MakeWriter;
 
+pub mod github_token_workflow;
 mod interest;
 pub mod recording_http;
 pub mod repository_listing;

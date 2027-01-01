@@ -1,0 +1,18 @@
+# Examples
+
+```
+use repovecd::github_device_flow::{FlowControl, NeverAbort};
+
+assert!(
+    !NeverAbort.should_abort(),
+    "an unconditioned control never asks to abort"
+);
+assert!(
+    NeverAbort.step_limit().is_some(),
+    "an unconditioned control allows a request"
+);
+assert!(
+    NeverAbort.sleep_limit().is_some(),
+    "an unconditioned control allows a polling wait"
+);
+```

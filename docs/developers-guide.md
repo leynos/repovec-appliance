@@ -461,9 +461,9 @@ runs-on: >-
   && 'ubuntu-latest' || 'ubicloud-standard-2' }}
 ```
 
-Setting the repository variable `UBICLOUD_RUNNERS` to `off` sends every Ubicloud
-job, including the two in `coverage-main.yml`, to `ubuntu-latest`. While it is
-unset, nothing changes.
+Setting the repository variable `UBICLOUD_RUNNERS` to `off` sends every
+Ubicloud job, including the two in `coverage-main.yml`, to `ubuntu-latest`.
+While it is unset, nothing changes.
 
 The continuation line sits at the same indent as the line above it. A
 more-indented continuation in a folded scalar keeps its line break, putting a

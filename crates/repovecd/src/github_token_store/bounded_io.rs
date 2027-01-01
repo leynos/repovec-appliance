@@ -167,9 +167,12 @@ impl Drop for OperationClaim {
 /// Predicate that reports a worker's abort state or reached deadline.
 ///
 /// The credential command boundary checks this immediately before spawning a
-/// child, so a worker that resumes after its caller timed out cannot start a
-/// command. The predicate borrows the shared guard control and is safe to
-/// send across the weak command threads.
+/// child, so a worker already aborted or past its deadline at that check
+/// returns a timeout without starting a command. The check is not atomic with
+/// the blocking `spawn` call: a worker that passes it can still start a child
+/// if the deadline expires before or during `spawn`, and that child is
+/// terminated when `spawn` returns. The predicate borrows the shared guard
+/// control and is safe to send across the weak command threads.
 #[derive(Clone)]
 pub(crate) struct AbortCheck {
     /// Control shared between the caller timeout and the worker.

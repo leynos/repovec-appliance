@@ -2,9 +2,10 @@
 //!
 //! Each test starts a real `/bin/sh` child, so the behaviour under test is the
 //! process contract rather than a mock: a stalled child must be killed and
-//! reaped, a flooding child must stop at its cap, and a stalled reader must not
-//! deadlock the caller. The assertions bound the elapsed time generously; the
-//! runner's own deadline is the small value supplied to it.
+//! reaped within the allowance, a flooding child must stop at its cap, and a
+//! stalled reader must not deadlock the caller. The assertions bound the
+//! elapsed time generously; the runner's own deadline is the small value
+//! supplied to it.
 
 use std::{
     io,

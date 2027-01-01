@@ -91,10 +91,12 @@ pub(crate) struct WriteRequest<'a, E> {
 /// Reads, decrypts, and decodes one durable record before its deadline.
 ///
 /// The absolute deadline is checked after the bounded file read and again
-/// immediately before decryption. A worker that resumes after its caller has
-/// timed out, or after the deadline, returns a typed timeout without starting
+/// immediately before decryption, so a worker that resumes after its caller
+/// timed out, or after the deadline, returns a typed timeout before starting
 /// the credential command. A decrypt that does start receives the deadline and
-/// therefore only the time remaining before it.
+/// a cancellation predicate; the command runner rechecks both immediately
+/// before spawning, and a child whose blocking `spawn` returns after the
+/// deadline is terminated when spawn returns.
 pub(super) fn read_record<E>(
     request: LoadedRecordCodec<'_, E>,
 ) -> Result<LoadedRecord, TokenStoreError<E::Error>>
@@ -175,7 +177,9 @@ fn decrypt_with_abort<E: CredentialEncryptor + 'static>(
 ///
 /// The deadline is checked before encryption starts and again before the
 /// atomic write begins, so a worker that resumes after the caller timed out
-/// cannot start a command or a filesystem mutation. The complete atomic write
+/// does not start encryption or a filesystem mutation. The encryption command's
+/// blocking `spawn` cannot be preempted, so a child whose spawn returns after
+/// the deadline is terminated when spawn returns. The complete atomic write
 /// remains one claimed mutation closure.
 pub(super) fn write_record<E>(request: WriteRequest<'_, E>) -> Result<(), TokenStoreError<E::Error>>
 where

@@ -1495,14 +1495,18 @@ an optional cancellation predicate; it checks both immediately before invoking
 the command runner and passes the same absolute deadline and predicate in
 `CommandInvocation`. `SystemCommandRunner` rechecks the deadline and
 cancellation state before spawning and again immediately after spawning
-returns; a child whose spawn returns at or after the deadline is killed and
-reaped before its streams are used, and the wait uses the original absolute
-deadline rather than a fresh timeout. The wait also checks expiry and
-cancellation before each stream poll and after the child exit is observed, so a
-completion first observed at or after the deadline is reported as a timeout and
-its process group is terminated. The blocking `spawn` call cannot be preempted
-in safe Rust: a worker that resumes past its storage deadline before calling
-`run` starts no `systemd-creds`, while a spawn that blocks past the deadline is
+returns; a child whose spawn returns at or after the deadline is killed and its
+streams are not used, and the wait uses the original absolute deadline rather
+than a fresh timeout. Termination reaps the child within its allowance or
+reports `reaped = false` and hands the wait to a detached reaper thread; a
+child that blocks `spawn` past the deadline can still start, and is terminated
+only when spawn returns, with the same bounded reaping and possible
+`reaped = false` outcome. The wait also checks expiry and cancellation before
+each stream poll and after the child exit is observed, so a completion first
+observed at or after the deadline is reported as a timeout and its process
+group is terminated. The blocking `spawn` call cannot be preempted in safe
+Rust: a worker already aborted or past its deadline at the pre-spawn check
+starts no `systemd-creds`, while a spawn that blocks past the deadline is
 terminated as soon as it returns. The encryptor caps the deadline at the
 30-second `COMMAND_TIMEOUT`.
 

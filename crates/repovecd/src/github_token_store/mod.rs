@@ -133,8 +133,9 @@ pub trait CredentialEncryptor {
 //
 // The public encryptor trait carries only the absolute deadline. A
 // command-backed encryptor reads this scoped hook to refuse starting a child
-// after its caller aborted, without exposing the crate-private abort type in
-// the public trait.
+// when its pre-spawn check observes that the caller aborted; a `spawn` already
+// in progress cannot be preempted. The hook does not expose the crate-private
+// abort type in the public trait.
 thread_local! {
     /// Active storage-worker abort check, if any.
     static ACTIVE_ABORT: std::cell::RefCell<Option<AbortCheck>> =

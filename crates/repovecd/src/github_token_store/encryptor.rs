@@ -2,9 +2,12 @@
 //!
 //! The encryptor caps every command by the 30-second command timeout and by
 //! the caller's absolute deadline. It checks the deadline and the storage
-//! worker's abort state immediately before spawning a child so a worker that
-//! resumes past its caller's deadline cannot start a credential command, and
-//! it passes only the time remaining before the deadline to the command runner.
+//! worker's abort state immediately before spawning a child, so a worker
+//! already past its deadline at that check returns a timeout without starting
+//! a credential command. The check is not atomic with the blocking `spawn`
+//! call: a child whose spawn returns after the deadline is terminated when
+//! spawn returns. The encryptor passes the absolute deadline and cancellation
+//! predicate to the command runner rather than restarting the timeout.
 
 use std::time::Instant;
 
@@ -53,10 +56,11 @@ where
     /// Runs one `systemd-creds` transformation over the credential payload
     /// before `deadline`, never exceeding the fixed command limit.
     ///
-    /// The deadline, and the caller's abort state when supplied by a storage
-    /// worker, are checked immediately before the command starts. The runner
-    /// receives only the time left before the deadline, capped at the fixed
-    /// command limit.
+    /// The runner receives the absolute deadline capped at the fixed command
+    /// limit, and a cancellation predicate that reports the active storage
+    /// worker's abort state and the deadline. The deadline and predicate are
+    /// checked immediately before the runner is invoked; the runner terminates
+    /// a child whose spawn returns after the deadline.
     fn transform(
         &self,
         operation: &'static str,

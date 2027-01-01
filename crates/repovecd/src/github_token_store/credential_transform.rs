@@ -26,9 +26,11 @@ where
     /// Absolute deadline covering spawn, input, output, and exit.
     pub(super) deadline: Instant,
     /// Optional cancellation predicate consulted again immediately before the
-    /// command starts. A command boundary that observes cancellation or a
-    /// reached deadline returns [`SystemdCredsError::Timeout`] with
-    /// `reaped = false` because no child was spawned.
+    /// command runner is invoked. A pre-run check that observes cancellation
+    /// or a reached deadline returns [`SystemdCredsError::Timeout`] with
+    /// `reaped = false` because no child was spawned. A spawn already in
+    /// progress cannot be preempted; the runner terminates its child when
+    /// spawn returns.
     pub(super) cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
@@ -59,10 +61,13 @@ where
 /// before the runner is invoked, and the runner receives the same absolute
 /// deadline and predicate so it can recheck both before spawning, terminate a
 /// child whose spawn returns at or after the deadline, and interrupt the wait
-/// when the deadline is reached. The blocking `spawn` call itself cannot be
-/// preempted in safe Rust, so a spawn that blocks past the deadline is
-/// observed when it returns and its child is then terminated. For example,
-/// `encrypt` passes bytes through stdin; a failed process returns its error.
+/// when the deadline is reached. A child whose spawn returns late is
+/// terminated; reaping it then follows the runner's bounded allowance, which
+/// reports `reaped = false` and detaches the wait if the child cannot be
+/// reaped in time. The blocking `spawn` call itself cannot be preempted in
+/// safe Rust, so a spawn that blocks past the deadline is observed when it
+/// returns and its child is then terminated. For example, `encrypt` passes
+/// bytes through stdin; a failed process returns its error.
 pub(super) fn run_systemd_creds_file_transform<R>(
     transform: &SystemdCredsTransform<'_, R>,
 ) -> Result<Vec<u8>, SystemdCredsError<R::Error>>

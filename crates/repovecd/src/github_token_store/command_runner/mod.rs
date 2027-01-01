@@ -6,7 +6,9 @@
 //! credential lease indefinitely, and writing all of standard input before
 //! reading any output deadlocks once the child's stdout pipe fills. Each stream
 //! is therefore nonblocking and driven by one event loop, every wait is
-//! bounded, and a killed child is reaped through the handle that owns it.
+//! bounded, and a killed child is reaped through the handle that owns it,
+//! within a bounded allowance after which the wait is detached and reported as
+//! `reaped = false`.
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -36,14 +38,15 @@ pub trait CommandRunner {
     /// both output streams, and reaping the child. The runner checks it, and
     /// the invocation's cancellation predicate, immediately before spawning
     /// and again immediately after spawning returns; a child whose spawn
-    /// returns at or after the deadline is killed and reaped before its
-    /// streams are used, and the wait stops at the deadline. The blocking
-    /// `spawn` call itself is not preempted; a spawn delayed past the deadline
-    /// is observed when it returns and its child is terminated then. A timeout
-    /// or an overflow is reported in the returned
-    /// [`CommandOutput`], not as an error, so the credential transform can map
-    /// it to its own typed failure. Only an I/O failure of the runner itself
-    /// is returned as an error.
+    /// returns at or after the deadline is killed and its streams are not
+    /// used, and the wait stops at the deadline. Termination reaps the child
+    /// within the allowance or reports `reaped = false` and hands the wait to
+    /// a detached reaper thread. The blocking `spawn` call itself is not
+    /// preempted; a spawn delayed past the deadline is observed when it
+    /// returns and its child is terminated then. A timeout or an overflow is
+    /// reported in the returned [`CommandOutput`], not as an error, so the
+    /// credential transform can map it to its own typed failure. Only an I/O
+    /// failure of the runner itself is returned as an error.
     ///
     /// # Errors
     ///
@@ -66,8 +69,9 @@ pub struct CommandInvocation<'a, I> {
     /// Absolute deadline covering spawn, input, output, and exit.
     pub deadline: Instant,
     /// Optional cancellation predicate checked before spawning and while
-    /// waiting. A predicate that reports cancellation before the spawn prevents
-    /// the child from starting.
+    /// waiting. A predicate that reports cancellation at the pre-spawn check
+    /// stops the child from starting; a `spawn` already in progress cannot be
+    /// preempted and is terminated when it returns.
     pub cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
@@ -122,10 +126,11 @@ impl CommandRunner for SystemCommandRunner {
 ///
 /// The deadline and cancellation state are checked before the spawn step and
 /// again immediately after it returns, so a child whose spawn returns past the
-/// deadline is killed and reaped before its streams are used. The spawn step
-/// itself is a blocking call that cannot be preempted in safe Rust; the seam
-/// lets a gated regression test block at that boundary and assert the child is
-/// terminated once spawn returns.
+/// deadline is killed and its streams are not used; termination reaps within
+/// the allowance or reports `reaped = false`. The spawn step itself is a
+/// blocking call that cannot be preempted in safe Rust; the seam lets a gated
+/// regression test block at that boundary and assert the child is terminated
+/// once spawn returns.
 fn run_invocation<I, S>(
     invocation: CommandInvocation<'_, I>,
     spawn: impl FnOnce(&Utf8Path, I) -> io::Result<Child>,

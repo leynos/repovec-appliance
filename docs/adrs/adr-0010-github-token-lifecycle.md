@@ -193,11 +193,13 @@ The migration is one-way.
   bound therefore awaits plan-owner approval of this bounded exception.
 - The credential command's blocking `spawn` step cannot be preempted in safe
   Rust. The runner rechecks the absolute deadline and cancellation state before
-  spawning, kills and reaps a child whose spawn returns at or after the
-  deadline, and stops the wait at the deadline, but a spawn that blocks past
-  the deadline can still start a child that is terminated only when spawn
-  returns. The approved plan's single spawn-and-exit deadline therefore also
-  awaits plan-owner approval for this limitation.
+  spawning, kills a child whose spawn returns at or after the deadline without
+  using its streams, and stops the wait at the deadline, but a spawn that
+  blocks past the deadline can still start a child that is terminated only when
+  spawn returns. Termination reaps the child within its bounded allowance or
+  reports `reaped = false` and hands the wait to a detached reaper thread. The
+  approved plan's single spawn-and-exit deadline therefore also awaits
+  plan-owner approval for this limitation.
 
 ## Architectural rationale
 

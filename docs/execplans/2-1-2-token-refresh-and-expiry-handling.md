@@ -311,6 +311,17 @@ come from the source and the verifier.
       rechecked before spawning, a child whose spawn returns at or after the
       deadline is killed and reaped, and the wait stops at the deadline.
       `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
+- [x] 2027-01-01 (review round 19): Addressed the round-18 assessment finding
+      on subprocess documentation. The `AbortCheck`, `encryptor`,
+      `credential_transform`, `storage`, `command_runner`, and `streams`
+      documentation now state that the pre-spawn abort/deadline check is not
+      atomic with the blocking `spawn`: a worker that passes the check can
+      start a child if the deadline expires before or during `spawn`, and that
+      child is terminated when spawn returns. They also state that termination
+      reaps within the bounded allowance or reports `reaped = false` and
+      detaches the wait, matching `kill_and_reap`. The developer guide and ADR
+      0010 carry the same wording. `A-BOUNDED` and the subprocess-bound
+      limitation remain proposed deviations awaiting plan-owner approval.
 - [x] 2027-01-01 (review round 18): Addressed the round-17 assessment finding
       on the delayed-spawn test's scheduling race. The test moved from
       `command_runner/tests.rs` into `command_runner/tests_deadline.rs`, where
@@ -914,6 +925,16 @@ evidence must distinguish the two.
   `completion_timed_out` to ignore `is_expired()` makes the exit-observation
   test fail. `A-BOUNDED` and the subprocess-bound limitation remain proposed
   deviations awaiting plan-owner approval.
+- 2027-01-01 (review round 19): Corrected the subprocess documentation for the
+  round-18 assessment. The `AbortCheck`, `encryptor`, `credential_transform`,
+  `storage`, `command_runner`, and `streams` documentation, the developer
+  guide, and ADR 0010 now state that the pre-spawn abort/deadline check is not
+  atomic with the blocking `spawn`: a worker that passes it can still start a
+  child when the deadline expires before or during `spawn`, and that child is
+  terminated when spawn returns. They also state that termination reaps within
+  the bounded allowance or reports `reaped = false` and hands the wait to a
+  detached reaper thread. `A-BOUNDED` and the subprocess-bound limitation
+  remain proposed deviations awaiting plan-owner approval.
 
 ## Outcomes & retrospective
 

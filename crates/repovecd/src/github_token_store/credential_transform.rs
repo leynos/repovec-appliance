@@ -57,10 +57,12 @@ where
 ///
 /// The deadline and cancellation predicate are checked again immediately
 /// before the runner is invoked, and the runner receives the same absolute
-/// deadline and predicate so it can recheck both at the spawn boundary and
-/// while waiting. A command therefore never starts after the deadline or
-/// outlives it. For example, `encrypt` passes bytes through stdin; a failed
-/// process returns its error.
+/// deadline and predicate so it can recheck both before spawning, terminate a
+/// child whose spawn returns at or after the deadline, and interrupt the wait
+/// when the deadline is reached. The blocking `spawn` call itself cannot be
+/// pre-empted in safe Rust, so a spawn that blocks past the deadline is
+/// observed when it returns and its child is then terminated. For example,
+/// `encrypt` passes bytes through stdin; a failed process returns its error.
 pub(super) fn run_systemd_creds_file_transform<R>(
     transform: &SystemdCredsTransform<'_, R>,
 ) -> Result<Vec<u8>, SystemdCredsError<R::Error>>

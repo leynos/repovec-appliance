@@ -293,6 +293,21 @@ come from the source and the verifier.
       that filesystem sequence is in flight without allowing an overlapping
       write after release; a timeout before a closure starts releases the lock
       at the deadline.
+- [x] 2027-01-01 (review round 15): Addressed the round-14 assessment
+      findings on the command runner. `wait_for_child` now checks expiry and
+      cancellation before each stream poll, again after the poll, and before
+      accepting a child exit; `finish_exited_child` treats a completion first
+      observed at or after the deadline as a timeout and terminates the
+      process group. The gated regression test
+      `completion_observed_after_the_deadline_is_reported_as_a_timeout`
+      pre-drains a completed child's output, gates the runner across the
+      deadline before it observes the exit, and asserts the timeout report;
+      removing the expiry checks makes that test fail. The runner, credential
+      transform, and developer guide now state the precise guarantee: the
+      blocking `spawn` call cannot be pre-empted in safe Rust, so expiry is
+      rechecked before spawning, a child whose spawn returns at or after the
+      deadline is killed and reaped, and the wait stops at the deadline.
+      `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
 - [x] 2026-12-31 (review round 12): Replaced relative storage timeouts with
       absolute `Instant` deadlines threaded through the operation budget, lease,
       store, worker, encryptor, and command runner. Storage reads check the
@@ -824,6 +839,19 @@ evidence must distinguish the two.
   child killed immediately after a delayed spawn. The delayed-read regression
   test waits for the worker's in-flight claim to clear before asserting decrypt
   was not called. `cs delta origin/main` reports no issues.
+- 2027-01-01 (review round 15): Addressed the round-14 assessment findings on
+  the command runner. The wait loop checks expiry and cancellation before and
+  after each stream poll and before accepting an observed exit; a completion
+  observed at or after the deadline is reported as a timeout and its process
+  group is terminated. A gated regression test pre-drains the completed child's
+  output, gates the runner across the deadline before the exit is observed, and
+  asserts the timeout report; removing the expiry checks makes the test fail.
+  The runner, credential transform, and developer guide now state that the
+  blocking `spawn` call cannot be pre-empted in safe Rust: expiry is rechecked
+  before spawning, a child whose spawn returns at or after the deadline is
+  killed and reaped, and the wait stops at the deadline. The wait logic is
+  unified across platforms and grouped behind `StopReason` and `ExitedChild`.
+  `A-BOUNDED` remains a proposed deviation awaiting plan-owner approval.
 
 ## Outcomes & retrospective
 

@@ -17,6 +17,22 @@ use super::streams::{POLL_INTERVAL, Streams};
 /// Time allowed to reap a killed child before handing it to a detached reaper.
 const REAP_ALLOWANCE: Duration = Duration::from_secs(2);
 
+/// Why a running child is being stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StopReason {
+    /// The deadline expired before the child exited.
+    Timeout,
+    /// Standard output exceeded its cap.
+    Overflow,
+    /// A child reported as exited failed to reap directly.
+    Cleanup,
+}
+
+impl StopReason {
+    /// Reports whether the stop reports a deadline timeout.
+    const fn is_timed_out(self) -> bool { matches!(self, Self::Timeout) }
+}
+
 /// The child's exit outcome.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ChildOutcome {
@@ -36,6 +52,9 @@ pub(super) struct WaitContext<'a> {
     deadline: Instant,
     /// Optional cancellation predicate checked while waiting.
     cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+    /// Test-only gate run just before the child's exit state is observed.
+    #[cfg(test)]
+    gate: Option<&'a (dyn Fn() + Send + Sync)>,
 }
 
 impl<'a> WaitContext<'a> {
@@ -47,11 +66,54 @@ impl<'a> WaitContext<'a> {
         Self {
             deadline,
             cancelled,
+            #[cfg(test)]
+            gate: None,
+        }
+    }
+
+    /// Creates wait state with a gate that runs before each exit observation.
+    #[cfg(test)]
+    pub(super) const fn with_gate(
+        deadline: Instant,
+        cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+        gate: &'a (dyn Fn() + Send + Sync),
+    ) -> Self {
+        Self {
+            deadline,
+            cancelled,
+            gate: Some(gate),
+        }
+    }
+
+    /// Runs the test gate, when present, before the child exit is observed.
+    #[cfg(test)]
+    fn observe_exit(&self) {
+        if let Some(gate) = self.gate {
+            gate();
         }
     }
 
     /// Reports whether the wait must stop because the invocation expired.
     pub(super) fn is_expired(&self) -> bool { is_expired(self.deadline, self.cancelled) }
+
+    /// Reports whether a completion observed now counts as a deadline timeout.
+    fn completion_timed_out(&self, outputs_complete: bool) -> bool {
+        if self.is_expired() {
+            return true;
+        }
+        !outputs_complete && Instant::now() >= self.deadline
+    }
+}
+
+/// Evidence that the direct child has exited.
+#[derive(Clone, Copy)]
+struct ExitedChild {
+    /// Process identifier of the child on Unix.
+    #[cfg(unix)]
+    pid: u32,
+    /// Exit status already reaped by the portable fallback.
+    #[cfg(not(unix))]
+    status: std::process::ExitStatus,
 }
 
 /// Reports whether the invocation is cancelled or its deadline has passed.
@@ -60,33 +122,116 @@ fn is_expired(deadline: Instant, cancelled: Option<&(dyn Fn() -> bool + Send + S
     aborted || Instant::now() >= deadline
 }
 
-/// Waits for the child by the wait deadline on Unix without reaping it early.
-#[cfg(unix)]
+/// Waits for the child by the wait deadline without reaping it early on Unix.
+///
+/// Expiry and cancellation are checked before each poll and again before the
+/// exit is accepted, so completion first observed at or after the deadline is
+/// reported as a timeout rather than a successful command.
 pub(super) fn wait_for_child(
-    child: Child,
+    mut child: Child,
     streams: &mut Streams,
     pid: u32,
     wait: &WaitContext<'_>,
 ) -> io::Result<ChildOutcome> {
     loop {
+        if wait.is_expired() {
+            return stop_interrupted(child, streams, StopReason::Timeout);
+        }
         let progressed = streams.pump();
         if streams.stdout_overflowed() {
-            return stop_interrupted(child, streams, false);
-        }
-        match child_exited_unreaped(pid) {
-            Ok(true) => return finish_exited_child(child, streams, pid, wait.deadline),
-            Ok(false) => {}
-            Err(error) => {
-                let _ignored = kill_and_reap(child, false);
-                return Err(error);
-            }
+            return stop_interrupted(child, streams, StopReason::Overflow);
         }
         if wait.is_expired() {
-            return stop_interrupted(child, streams, true);
+            return stop_interrupted(child, streams, StopReason::Timeout);
+        }
+        #[cfg(test)]
+        wait.observe_exit();
+        match check_child_exit(&mut child, pid) {
+            Ok(Some(exited)) => return finish_exited_child(child, streams, exited, wait),
+            Ok(None) => {}
+            Err(error) => {
+                let _ignored = kill_and_reap(child, StopReason::Cleanup);
+                return Err(error);
+            }
         }
         if !progressed {
             thread::sleep(POLL_INTERVAL);
         }
+    }
+}
+
+/// Checks whether the child has exited without reaping it on Unix.
+#[cfg(unix)]
+fn check_child_exit(_child: &mut Child, pid: u32) -> io::Result<Option<ExitedChild>> {
+    if child_exited_unreaped(pid)? {
+        Ok(Some(ExitedChild { pid }))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Checks whether the child has exited using the portable fallback.
+#[cfg(not(unix))]
+fn check_child_exit(child: &mut Child, _pid: u32) -> io::Result<Option<ExitedChild>> {
+    Ok(child.try_wait()?.map(|status| ExitedChild { status }))
+}
+
+/// Finishes a child that has exited, rejecting a completion observed late.
+fn finish_exited_child(
+    child: Child,
+    streams: &mut Streams,
+    exited: ExitedChild,
+    wait: &WaitContext<'_>,
+) -> io::Result<ChildOutcome> {
+    streams.close_stdin();
+    let outputs_complete = streams.wait_for_grace(wait.deadline);
+    let interrupted_stdout = streams.stdout_open();
+    let timed_out = wait.completion_timed_out(outputs_complete);
+    #[cfg(unix)]
+    {
+        let drain = DrainStatus {
+            outputs_complete,
+            stdout_overflowed: streams.stdout_overflowed(),
+            timed_out,
+        };
+        if drain.needs_termination() {
+            terminate_process_group(exited.pid);
+        }
+        let mut outcome = reap_exited_child(child, interrupted_stdout)?;
+        outcome.timed_out = timed_out;
+        Ok(outcome)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child;
+        Ok(ChildOutcome {
+            status: exited.status.code(),
+            timed_out,
+            reaped: true,
+            interrupted_stdout: !outputs_complete && interrupted_stdout,
+        })
+    }
+}
+
+/// Facts about a finished child's output drain on Unix.
+#[cfg(unix)]
+struct DrainStatus {
+    /// Whether both output readers reached EOF within the grace period.
+    outputs_complete: bool,
+    /// Whether standard output exceeded its cap.
+    stdout_overflowed: bool,
+    /// Whether the deadline expired before completion was accepted.
+    timed_out: bool,
+}
+
+#[cfg(unix)]
+impl DrainStatus {
+    /// Reports whether the finished child's process group must be terminated.
+    const fn needs_termination(&self) -> bool {
+        if self.timed_out || self.stdout_overflowed {
+            return true;
+        }
+        !self.outputs_complete
     }
 }
 
@@ -94,74 +239,10 @@ pub(super) fn wait_for_child(
 pub(super) fn stop_interrupted(
     child: Child,
     streams: &mut Streams,
-    timed_out: bool,
+    reason: StopReason,
 ) -> io::Result<ChildOutcome> {
-    let mut outcome = kill_and_reap(child, timed_out)?;
+    let mut outcome = kill_and_reap(child, reason)?;
     outcome.interrupted_stdout = streams.stdout_open();
-    Ok(outcome)
-}
-
-/// Waits for the child by the wait deadline using the portable fallback.
-#[cfg(not(unix))]
-pub(super) fn wait_for_child(
-    mut child: Child,
-    streams: &mut Streams,
-    _pid: u32,
-    wait: &WaitContext<'_>,
-) -> io::Result<ChildOutcome> {
-    loop {
-        let progressed = streams.pump();
-        if streams.stdout_overflowed() {
-            return stop_interrupted(child, streams, false);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let complete = streams.wait_for_grace(wait.deadline);
-                let interrupted_stdout = streams.stdout_open();
-                let timed_out = !complete && Instant::now() >= wait.deadline;
-                streams.close_stdin();
-                return Ok(ChildOutcome {
-                    status: status.code(),
-                    timed_out,
-                    reaped: true,
-                    interrupted_stdout: !complete && interrupted_stdout,
-                });
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ignored = kill_and_reap(child, false);
-                return Err(error);
-            }
-        }
-        if wait.is_expired() {
-            return stop_interrupted(child, streams, true);
-        }
-        if !progressed {
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-}
-
-/// Finishes a child that has exited but is still unreaped.
-///
-/// Keeping the direct child unreaped until after group termination keeps its
-/// process-group identifier owned, so a reused identifier is never signalled.
-#[cfg(unix)]
-fn finish_exited_child(
-    child: Child,
-    streams: &mut Streams,
-    pid: u32,
-    deadline: Instant,
-) -> io::Result<ChildOutcome> {
-    streams.close_stdin();
-    let outputs_complete = streams.wait_for_grace(deadline);
-    let interrupted_stdout = streams.stdout_open();
-    let timed_out = !outputs_complete && Instant::now() >= deadline;
-    if streams.stdout_overflowed() || !outputs_complete {
-        terminate_process_group(pid);
-    }
-    let mut outcome = reap_exited_child(child, interrupted_stdout)?;
-    outcome.timed_out = timed_out;
     Ok(outcome)
 }
 
@@ -176,12 +257,12 @@ fn reap_exited_child(mut child: Child, interrupted_stdout: bool) -> io::Result<C
             interrupted_stdout,
         }),
         Ok(None) => {
-            let mut outcome = kill_and_reap(child, false)?;
+            let mut outcome = kill_and_reap(child, StopReason::Cleanup)?;
             outcome.interrupted_stdout = interrupted_stdout;
             Ok(outcome)
         }
         Err(error) => {
-            let _ignored = kill_and_reap(child, false);
+            let _ignored = kill_and_reap(child, StopReason::Cleanup);
             Err(error)
         }
     }
@@ -189,11 +270,12 @@ fn reap_exited_child(mut child: Child, interrupted_stdout: bool) -> io::Result<C
 
 /// Kills the child and its process group, then reaps it within the allowance
 /// or detaches the wait.
-pub(super) fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<ChildOutcome> {
+pub(super) fn kill_and_reap(mut child: Child, reason: StopReason) -> io::Result<ChildOutcome> {
     let pid = child.id();
     terminate_process_group(pid);
     let _ignored = child.kill();
     let deadline = Instant::now() + REAP_ALLOWANCE;
+    let timed_out = reason.is_timed_out();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(ChildOutcome {
@@ -220,7 +302,7 @@ pub(super) fn kill_and_reap(mut child: Child, timed_out: bool) -> io::Result<Chi
 
 /// Reports whether the direct child has exited without reaping it.
 #[cfg(unix)]
-fn child_exited_unreaped(pid: u32) -> io::Result<bool> {
+pub(super) fn child_exited_unreaped(pid: u32) -> io::Result<bool> {
     let Some(child_pid) = i32::try_from(pid)
         .ok()
         .and_then(rustix::process::Pid::from_raw)

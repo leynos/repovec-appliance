@@ -1494,12 +1494,17 @@ and decrypt implementations. The transform carries an absolute `deadline` and
 an optional cancellation predicate; it checks both immediately before invoking
 the command runner and passes the same absolute deadline and predicate in
 `CommandInvocation`. `SystemCommandRunner` rechecks the deadline and
-cancellation state before spawning and again immediately after spawning; a
-child that starts at or after the deadline is killed and reaped, and the wait
-uses the original absolute deadline rather than a fresh timeout. A worker that
-resumes past its storage deadline therefore never starts `systemd-creds`, and a
-command that starts cannot outlive its deadline. The encryptor caps the
-deadline at the 30-second `COMMAND_TIMEOUT`.
+cancellation state before spawning and again immediately after spawning
+returns; a child whose spawn returns at or after the deadline is killed and
+reaped before its streams are used, and the wait uses the original absolute
+deadline rather than a fresh timeout. The wait also checks expiry and
+cancellation before each stream poll and after the child exit is observed, so a
+completion first observed at or after the deadline is reported as a timeout and
+its process group is terminated. The blocking `spawn` call cannot be pre-empted
+in safe Rust: a worker that resumes past its storage deadline before calling
+`run` starts no `systemd-creds`, while a spawn that blocks past the deadline is
+terminated as soon as it returns. The encryptor caps the deadline at the
+30-second `COMMAND_TIMEOUT`.
 
 These helpers were extracted before their private-item Rustdoc was added, so
 the documentation could stay beside each responsibility without pushing the

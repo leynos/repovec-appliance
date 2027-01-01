@@ -19,7 +19,7 @@ use std::{
 
 use camino::Utf8Path;
 use streams::Streams;
-use wait::{WaitContext, kill_and_reap, stop_interrupted, wait_for_child};
+use wait::{StopReason, WaitContext, kill_and_reap, stop_interrupted, wait_for_child};
 
 mod outcome;
 mod streams;
@@ -34,9 +34,13 @@ pub trait CommandRunner {
     ///
     /// The absolute deadline covers spawning, writing standard input, draining
     /// both output streams, and reaping the child. The runner checks it, and
-    /// the invocation's cancellation predicate, before spawning and again
-    /// after spawning; a child that starts at or after the deadline is
-    /// terminated. A timeout or an overflow is reported in the returned
+    /// the invocation's cancellation predicate, immediately before spawning
+    /// and again immediately after spawning returns; a child whose spawn
+    /// returns at or after the deadline is killed and reaped before its
+    /// streams are used, and the wait stops at the deadline. The blocking
+    /// `spawn` call itself is not pre-empted; a spawn delayed past the deadline
+    /// is observed when it returns and its child is terminated then. A timeout
+    /// or an overflow is reported in the returned
     /// [`CommandOutput`], not as an error, so the credential transform can map
     /// it to its own typed failure. Only an I/O failure of the runner itself
     /// is returned as an error.
@@ -117,9 +121,11 @@ impl CommandRunner for SystemCommandRunner {
 /// Runs one invocation with an injectable spawn step.
 ///
 /// The deadline and cancellation state are checked before the spawn step and
-/// again immediately after it returns, so a delayed spawn cannot start a
-/// command past the deadline. The spawn step is a seam for a gated regression
-/// test that blocks exactly at that boundary.
+/// again immediately after it returns, so a child whose spawn returns past the
+/// deadline is killed and reaped before its streams are used. The spawn step
+/// itself is a blocking call that cannot be pre-empted in safe Rust; the seam
+/// lets a gated regression test block at that boundary and assert the child is
+/// terminated once spawn returns.
 fn run_invocation<I, S>(
     invocation: CommandInvocation<'_, I>,
     spawn: impl FnOnce(&Utf8Path, I) -> io::Result<Child>,
@@ -142,7 +148,7 @@ where
     let mut child = spawn(command, args)?;
     let process_group = child.id();
     if wait.is_expired() {
-        let child_outcome = kill_and_reap(child, true)?;
+        let child_outcome = kill_and_reap(child, StopReason::Timeout)?;
         return Ok(outcome::late_spawn_timeout(
             child_outcome,
             streams::Captured::empty(),
@@ -151,7 +157,7 @@ where
     let mut streams = match Streams::spawn(&mut child, stdin) {
         Ok(streams) => streams,
         Err(error) => {
-            let _ignored = kill_and_reap(child, false);
+            let _ignored = kill_and_reap(child, StopReason::Cleanup);
             return Err(error);
         }
     };
@@ -171,7 +177,7 @@ where
 
 /// Stops a child whose spawn and stream setup finished after the deadline.
 fn stop_expired_child(child: Child, mut streams: Streams) -> io::Result<CommandOutput> {
-    let outcome = match stop_interrupted(child, &mut streams, true) {
+    let outcome = match stop_interrupted(child, &mut streams, StopReason::Timeout) {
         Ok(outcome) => outcome,
         Err(error) => {
             let _captured = streams.finish();

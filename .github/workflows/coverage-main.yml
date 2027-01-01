@@ -103,7 +103,7 @@ jobs:
     # the Ubicloud pull-request lane reads. It does no compiling. The action
     # publishes only on a push to `main`.
     needs: coverage-upload
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -120,7 +120,7 @@ jobs:
     # so their compiler-cache entries sit in main's Ubicloud scope, which a
     # pull request reads only if a main job on Ubicloud writes it. It runs no
     # test and uploads nothing.
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 25
     permissions:
       contents: read
